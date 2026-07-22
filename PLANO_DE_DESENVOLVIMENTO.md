@@ -268,22 +268,28 @@ graph TD
 
 ---
 
-## 🔄 Fase 14: Integração Final da Missão 1 (Em Andamento)
-*Unificar todos os sistemas na Missão 1 funcional e jogável do início ao fim.*
+## 🔄 Fase 14: Missão 1 — Batismo de Fogo: Ponte do Piave (Em Andamento)
+*Implementar a missão completa seguindo o design document em [`docs/MISSAO1_DESIGN.md`](./docs/MISSAO1_DESIGN.md).*
 
-- [x] GameManager com suporte a objetivos e checkpoints
-- [x] Cenário do Piave com ponte, rio, montanhas e vegetação
-- [x] Modelos Meshy para P-47, Bf 109, Flak 88, ponte
-- [x] IA boom & zoom + aim assist
-- [x] Boundary guard
-- [ ] **🐛 Unificar cena da missão:** escolher a melhor versão (v2/v3/v4/final) e consolidar
-- [ ] **Spawn de inimigos:** integrar spawn de Flak towers + Bf 109 fighters na cena da missão
-- [ ] **HUD funcional:** crosshair, objective HUD, status do piloto integrados na missão
-- [ ] **Briefing → Missão → Debriefing:** fluxo completo da Missão 1 com telas de transição
-- [ ] **Vitória condicional:** testar fluxo de destruir todos os objetivos → tela de missão cumprida
-- [ ] **Game Over:** testar morte de piloto → próximo piloto → Game Over após 6 pilotos
-- [ ] **Balanceamento:** ajustar HP da ponte, quantidade de inimigos, dificuldade
-- [ ] **Teste de gameplay completo:** jogar a missão do início ao fim
+### Estado 1 — Decolagem 🔄
+- [x] State machine da missão (`MissionState` enum)
+- [x] Rádio HUD com fade in/out e fila de mensagens
+- [x] Pista de decolagem procedural (800m, asfalto + marcações)
+- [x] Física de solo: aceleração, atrito, constrain ao chão
+- [x] Rotação de decolagem liberada a 35 m/s
+- [x] Transição automática para voo a 42 m/s + nariz acima
+- [x] Lift adaptativo (proporcional ao ângulo do nariz)
+- [x] Crash grace timer (1s imunidade pós-decolagem)
+- [x] Look sideways Q/E (±60°)
+- [x] Cena limpa (6KB) — só Ground + Player + Luz + Céu
+- [ ] **Tutorial HUD:** dicas de controle durante decolagem
+- [ ] **Ambientação:** hangares, torre, vegetação ao redor da pista
+- [ ] **Ajuste fino:** velocidades, física, sensação de peso
+
+### Estados 2–8
+- [ ] Ver design completo em `docs/MISSAO1_DESIGN.md`
+
+**Design doc:** `docs/MISSAO1_DESIGN.md`
 
 ---
 

@@ -68,19 +68,25 @@ Em vez disso, os objetivos devem evoluir conforme a situação da missão.
 
 ## Estados da Missão
 
-### Estado 1 — Decolagem
+### Estado 1 — Decolagem ✅
 
-**Objetivo:** Decolar da base.
+**Objetivo:** Decolar da base aérea.
 
-**Gameplay:**
-- Introdução aos controles
-- Tempo para ganhar altitude
-- Nenhum combate
+**Implementado:**
+- [x] Pista procedural (800m, asfalto com marcações)
+- [x] Física de solo: aceleração (W), freio (S), atrito
+- [x] Rotação de decolagem liberada a 35 m/s
+- [x] Transição automática para voo a 42 m/s + nariz acima do horizonte
+- [x] Imunidade de colisão por 1s pós-decolagem
+- [x] Rádio: "Senta a Púa, aqui Controle..."
+- [x] Cena limpa (6KB) — sem inimigos, só pista + P-47
+- [x] Look sideways com Q/E (±60°)
+- [x] Lift adaptativo (proporcional ao ângulo do nariz)
+- [ ] **🐛 Tutorial HUD:** dicas de controle durante decolagem
+- [ ] **🐛 Ambientação:** hangares, torre, vegetação ao redor da pista
+- [ ] **Ajuste fino:** velocidades, física, sensação de peso
 
-**Rádio:**  
-_"Senta a Púa, aqui Controle. Inteligência informa movimentação ferroviária inimiga sobre o Rio Piave. Sua missão é interromper esse tráfego."_
-
-**Checkpoint:** Após decolar.
+**Transição para Estado 2:** Altitude > 15m
 
 ---
 
@@ -201,13 +207,13 @@ Nenhum evento deve parecer "spawnado". Eles devem ser consequência das ações 
 
 ## Progresso da Implementação
 
-| Estado | Status |
-|---|---|
-| 1. Decolagem | 🔄 Em andamento |
-| 2. Navegação | ⏳ Pendente |
-| 3. Reconhecimento | ⏳ Pendente |
-| 4. Supressão das Defesas | ⏳ Pendente |
-| 5. Ataque à Ponte | ⏳ Pendente |
-| 6. Reação Alemã | ⏳ Pendente |
-| 7. Romper Contato | ⏳ Pendente |
-| 8. Debriefing | ⏳ Pendente |
+| Estado | Status | Checklist |
+|---|---|---|
+| 1. Decolagem | 🔄 Em andamento | Pista ✅ Física ✅ Rádio ✅ Transição ✅ / Tutorial ❌ Ambientação ❌ |
+| 2. Navegação | ⏳ Pendente | |
+| 3. Reconhecimento | ⏳ Pendente | |
+| 4. Supressão das Defesas | ⏳ Pendente | |
+| 5. Ataque à Ponte | ⏳ Pendente | |
+| 6. Reação Alemã | ⏳ Pendente | |
+| 7. Romper Contato | ⏳ Pendente | |
+| 8. Debriefing | ⏳ Pendente | |
