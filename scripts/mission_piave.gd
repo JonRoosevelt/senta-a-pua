@@ -32,6 +32,10 @@ var radio_active: bool = false
 @export_tool_button("Generate All")
 var generate_button = generate_scene
 
+@export var hud_scene: PackedScene
+
+var hud: HUD
+
 
 func _ready() -> void:
 	if Engine.is_editor_hint():
@@ -56,6 +60,13 @@ func generate_scene() -> void:
 
 
 func start_mission() -> void:
+	hud = hud_scene.instantiate()
+	print(hud)
+	add_child(hud)
+	hud.show_mission(
+		"MISSION",
+		"Take off from the airfield",
+	)
 	_setup_radio_hud()
 	_position_player()
 	_enter_state(MissionState.TAKEOFF)

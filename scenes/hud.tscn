@@ -1,0 +1,66 @@
+[gd_scene format=3 uid="uid://b7c10kg6tixbl"]
+
+[ext_resource type="Script" uid="uid://iu42yuvnrcpi" path="res://scenes/hud.gd" id="1_ahhtf"]
+[ext_resource type="Script" uid="uid://cy4ihoegl5y7p" path="res://scenes/objective_panel.gd" id="2_oo0fn"]
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_ahhtf"]
+content_margin_left = 20.0
+content_margin_top = 20.0
+content_margin_right = 14.0
+content_margin_bottom = 14.0
+bg_color = Color(0.17254902, 0.19215687, 0.15686275, 0.7058824)
+border_width_left = 2
+border_width_top = 2
+border_width_right = 2
+border_width_bottom = 2
+border_color = Color(0.49019608, 0.45882353, 0.32156864, 1)
+corner_radius_top_left = 4
+corner_radius_top_right = 4
+corner_radius_bottom_right = 4
+corner_radius_bottom_left = 4
+corner_detail = 5
+shadow_color = Color(0, 0, 0, 0.3137255)
+shadow_size = 6
+shadow_offset = Vector2(2, 2)
+
+[sub_resource type="SystemFont" id="SystemFont_r6b2o"]
+font_names = PackedStringArray("Franklin Gothic")
+subpixel_positioning = 0
+
+[sub_resource type="LabelSettings" id="LabelSettings_m3xq5"]
+font_size = 18
+font_color = Color(0.95686275, 0.9411765, 0.9019608, 1)
+
+[node name="Hud" type="CanvasLayer" unique_id=1812169486]
+script = ExtResource("1_ahhtf")
+
+[node name="ObjectivePanel" type="PanelContainer" parent="." unique_id=1513280233]
+custom_minimum_size = Vector2(100, 0)
+offset_right = 400.0
+offset_bottom = 68.0
+size_flags_vertical = 0
+offset_transform_enabled = true
+offset_transform_position = Vector2(24, 24)
+theme_override_styles/panel = SubResource("StyleBoxFlat_ahhtf")
+script = ExtResource("2_oo0fn")
+
+[node name="MarginContainer" type="MarginContainer" parent="ObjectivePanel" unique_id=44291475]
+layout_mode = 2
+
+[node name="VBoxContainer" type="VBoxContainer" parent="ObjectivePanel/MarginContainer" unique_id=985279554]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="Title" type="Label" parent="ObjectivePanel/MarginContainer/VBoxContainer" unique_id=1345437708]
+layout_mode = 2
+theme_override_fonts/font = SubResource("SystemFont_r6b2o")
+theme_override_font_sizes/font_size = 48
+text = "MISSION"
+label_settings = SubResource("LabelSettings_m3xq5")
+
+[node name="Objective" type="Label" parent="ObjectivePanel/MarginContainer/VBoxContainer" unique_id=889548850]
+layout_mode = 2
+size_flags_vertical = 0
+text = "Take off from the airfield"
+
+[node name="Timer" type="Timer" parent="ObjectivePanel" unique_id=1869374956]

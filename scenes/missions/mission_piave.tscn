@@ -2,6 +2,7 @@
 
 [ext_resource type="PackedScene" path="res://assets/meshy/p47_player.tscn" id="1_player"]
 [ext_resource type="PackedScene" path="res://scenes/environment/ground.tscn" id="2_ground"]
+[ext_resource type="PackedScene" uid="uid://b7c10kg6tixbl" path="res://scenes/hud.tscn" id="2_h7vad"]
 [ext_resource type="Script" uid="uid://dj57q5a81bm5b" path="res://scripts/mission_piave.gd" id="3_script"]
 [ext_resource type="PackedScene" uid="uid://vjp31k5gyaqe" path="res://assets/meshy/tower.glb" id="4_d703k"]
 [ext_resource type="PackedScene" uid="uid://nrk7go4soqe3" path="res://assets/meshy/hangar01.glb" id="5_i10hc"]
@@ -41,6 +42,7 @@ size = Vector3(0.6536865, 1.7890625, 1)
 
 [node name="MissionPiave" type="Node3D" unique_id=567382035]
 script = ExtResource("3_script")
+hud_scene = ExtResource("2_h7vad")
 
 [node name="WorldEnvironment" type="WorldEnvironment" parent="." unique_id=1132859760]
 environment = SubResource("Environment_piave")
@@ -127,3 +129,5 @@ transform = Transform3D(30, 0, 0, 0, 30, 0, 0, 0, 30, 95.14786, 8.80294, -364.46
 
 [node name="CollisionShape3D" type="CollisionShape3D" parent="hangar03/StaticBody3D" unique_id=956575613]
 shape = SubResource("BoxShape3D_r6b2o")
+
+[node name="CanvasLayer" type="CanvasLayer" parent="." unique_id=465331426]
