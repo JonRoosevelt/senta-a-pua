@@ -5,12 +5,12 @@ extends Node3D
 # ── Mission State Machine ──────────────────────────────────────
 enum MissionState {
 	TAKEOFF,
-	NAVIGATION,
-	RECON,
-	SUPPRESSION,
-	ATTACK,
-	REACTION,
-	DISENGAGE,
+	FORM_UP,
+	NAVIGATE,
+	TARGET_RUN,
+	ATTACK_TARGET,
+	EGRESS,
+	RETURN_TO_BASE,
 	DEBRIEFING,
 }
 
@@ -76,7 +76,7 @@ func start_mission() -> void:
 func advance_state() -> void:
 	match state:
 		MissionState.TAKEOFF:
-			_enter_state(MissionState.NAVIGATION)
+			_enter_state(MissionState.NAVIGATE)
 		# Future transitions
 
 
@@ -97,7 +97,7 @@ func _enter_state(new_state: MissionState) -> void:
 				"Senta a Púa, aqui Controle. Inteligência informa movimentação ferroviária inimiga sobre o Rio Piave. \nSua missão é interromper esse tráfego.",
 				6.0,
 			)
-		MissionState.NAVIGATION:
+		MissionState.NAVIGATE:
 			_radio("Mantenha o rumo. O alvo deve estar a poucos minutos.", 4.0)
 		# Future states will be filled in as we implement them
 
