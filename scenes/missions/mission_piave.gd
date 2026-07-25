@@ -32,6 +32,8 @@ var radio_active: bool = false
 # -- Points ---
 @onready var formation_point: Marker3D = $FormationPoint
 @export var formation_radius := 200.0
+@onready var ip_point: Marker3D = $IPPoint
+@export var ip_radius := 200.0
 
 
 @export_tool_button("Generate All")
@@ -47,6 +49,7 @@ var debug_hud: DebugHUD
 func _ready() -> void:
 	if Engine.is_editor_hint():
 		return
+
 	generate_scene()
 	start_mission()
 
@@ -57,7 +60,7 @@ func _ready() -> void:
 func _process(_delta: float) -> void:
 	var player = get_node_or_null("Player")
 
-	if player:
+	if player and debug_hud:
 		debug_hud.update_debug(
 			MissionState.keys()[state],
 			player.global_position,
@@ -71,6 +74,8 @@ func _process(_delta: float) -> void:
 			_process_takeoff()
 		MissionState.FORM_UP:
 			_process_form_up()
+		MissionState.NAVIGATE:
+			_process_navigate()
 
 
 func generate_scene() -> void:
@@ -322,3 +327,12 @@ func _process_form_up() -> void:
 
 	if player.global_position.distance_to(formation_point.global_position) <= formation_radius:
 		_enter_state(MissionState.NAVIGATE)
+
+
+func _process_navigate() -> void:
+	var player = get_node_or_null("Player")
+	if not player:
+		return
+
+	if player.global_position.distance_to(ip_point.global_position) <= ip_radius:
+		_enter_state(MissionState.TARGET_RUN)

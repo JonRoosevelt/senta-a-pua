@@ -1,7 +1,7 @@
 [gd_scene format=3 uid="uid://20vd77is4k0w"]
 
 [ext_resource type="PackedScene" path="res://assets/meshy/p47_player.tscn" id="1_player"]
-[ext_resource type="PackedScene" path="res://scenes/environment/ground.tscn" id="2_ground"]
+[ext_resource type="PackedScene" uid="uid://dthc4bhvcyup3" path="res://scenes/environment/ground.tscn" id="2_ground"]
 [ext_resource type="PackedScene" uid="uid://b7c10kg6tixbl" path="res://scenes/hud/hud.tscn" id="2_h7vad"]
 [ext_resource type="PackedScene" uid="uid://kbnlt8vxpli6" path="res://scenes/hud/debug_hud.tscn" id="3_dan6k"]
 [ext_resource type="Script" uid="uid://c5r3v1dpkboaj" path="res://scenes/missions/mission_piave.gd" id="3_script"]
@@ -132,7 +132,10 @@ transform = Transform3D(30, 0, 0, 0, 30, 0, 0, 0, 30, 95.14786, 8.80294, -364.46
 [node name="CollisionShape3D" type="CollisionShape3D" parent="hangar03/StaticBody3D" unique_id=956575613]
 shape = SubResource("BoxShape3D_r6b2o")
 
-[node name="CanvasLayer" type="CanvasLayer" parent="." unique_id=465331426]
-
 [node name="FormationPoint" type="Marker3D" parent="." unique_id=764894137]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 80, 975.778)
+
+[node name="IPPoint" type="Marker3D" parent="." unique_id=2140836469]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 80, 3500)
+
+[node name="CanvasLayer" type="CanvasLayer" parent="." unique_id=465331426]

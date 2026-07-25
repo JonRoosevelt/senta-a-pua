@@ -1,44 +1,44 @@
-[gd_scene load_steps=7 format=3]
+[gd_scene format=3 uid="uid://dthc4bhvcyup3"]
 
 [sub_resource type="StandardMaterial3D" id="ground_mat_green"]
-albedo_color = Color(0.32, 0.50, 0.20, 1)
-roughness = 0.92
-
-[sub_resource type="StandardMaterial3D" id="ground_mat_field"]
-albedo_color = Color(0.55, 0.50, 0.20, 1)
+albedo_color = Color(0.32, 0.5, 0.2, 1)
 roughness = 0.92
 
 [sub_resource type="PlaneMesh" id="ground_plane"]
-size = Vector2(3000, 3000)
 material = SubResource("ground_mat_green")
+size = Vector2(8000, 8000)
+
+[sub_resource type="StandardMaterial3D" id="ground_mat_field"]
+albedo_color = Color(0.55, 0.5, 0.2, 1)
+roughness = 0.92
 
 [sub_resource type="PlaneMesh" id="field_patch"]
-size = Vector2(200, 200)
 material = SubResource("ground_mat_field")
+size = Vector2(200, 200)
 
 [sub_resource type="BoxShape3D" id="ground_shape"]
-size = Vector3(3000, 2, 3000)
+size = Vector3(8000, 2, 8000)
 
-[node name="Ground" type="StaticBody3D"]
+[node name="Ground" type="StaticBody3D" unique_id=1561251187]
 
-[node name="GroundVisual" type="MeshInstance3D" parent="."]
+[node name="GroundVisual" type="MeshInstance3D" parent="." unique_id=1693695492]
 mesh = SubResource("ground_plane")
 
-[node name="PatchA" type="MeshInstance3D" parent="."]
+[node name="PatchA" type="MeshInstance3D" parent="." unique_id=1577915853]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -300, 0.05, -300)
 mesh = SubResource("field_patch")
 
-[node name="PatchB" type="MeshInstance3D" parent="."]
+[node name="PatchB" type="MeshInstance3D" parent="." unique_id=1632977084]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 300, 0.05, -300)
 mesh = SubResource("field_patch")
 
-[node name="PatchC" type="MeshInstance3D" parent="."]
+[node name="PatchC" type="MeshInstance3D" parent="." unique_id=506346499]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -300, 0.05, 300)
 mesh = SubResource("field_patch")
 
-[node name="PatchD" type="MeshInstance3D" parent="."]
+[node name="PatchD" type="MeshInstance3D" parent="." unique_id=1360011378]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 300, 0.05, 300)
 mesh = SubResource("field_patch")
 
-[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+[node name="CollisionShape3D" type="CollisionShape3D" parent="." unique_id=76356889]
 shape = SubResource("ground_shape")
