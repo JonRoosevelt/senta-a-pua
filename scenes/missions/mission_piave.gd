@@ -29,12 +29,19 @@ var radio_tween: Tween
 var radio_queue: Array = []
 var radio_active: bool = false
 
+# -- Points ---
+@onready var formation_point: Marker3D = $FormationPoint
+@export var formation_radius := 200.0
+
+
 @export_tool_button("Generate All")
 var generate_button = generate_scene
 
 @export var hud_scene: PackedScene
+@export var debug_hud_scene: PackedScene
 
 var hud: HUD
+var debug_hud: DebugHUD
 
 
 func _ready() -> void:
@@ -48,10 +55,22 @@ func _ready() -> void:
 # ── Process Loop ──────────────────────────────────────────────
 # ═══════════════════════════════════════════════════════════════
 func _process(_delta: float) -> void:
+	var player = get_node_or_null("Player")
+
+	if player:
+		debug_hud.update_debug(
+			MissionState.keys()[state],
+			player.global_position,
+			formation_point.global_position,
+			player.global_position.distance_to(formation_point.global_position),
+			formation_radius,
+		)
 	# Check for state transitions
 	match state:
 		MissionState.TAKEOFF:
-			_check_takeoff_complete()
+			_process_takeoff()
+		MissionState.FORM_UP:
+			_process_form_up()
 
 
 func generate_scene() -> void:
@@ -67,6 +86,12 @@ func start_mission() -> void:
 		"MISSION",
 		"Take off from the airfield",
 	)
+	if debug_hud_scene:
+		debug_hud = debug_hud_scene.instantiate()
+		add_child(debug_hud)
+
+		print(debug_hud)
+		print(debug_hud.get_script())
 	_setup_radio_hud()
 	_position_player()
 	_enter_state(MissionState.TAKEOFF)
@@ -89,6 +114,12 @@ func _enter_state(new_state: MissionState) -> void:
 			_radio(
 				"Senta a Púa, aqui Controle. Inteligência informa movimentação ferroviária inimiga sobre o Rio Piave. \nSua missão é interromper esse tráfego.",
 				6.0,
+			)
+		MissionState.FORM_UP:
+			hud.show_mission("MISSION", "Form up with your squadron")
+			_radio(
+				"Formem na minha asa. Rumo ao Piave",
+				4.0,
 			)
 		MissionState.NAVIGATE:
 			_radio("Mantenha o rumo. O alvo deve estar a poucos minutos.", 4.0)
@@ -266,7 +297,7 @@ func _show_next_radio() -> void:
 	radio_tween.tween_callback(_show_next_radio)
 
 
-func _check_takeoff_complete() -> void:
+func _process_takeoff() -> void:
 	var player = get_node_or_null("Player")
 	if not player:
 		return
@@ -276,3 +307,18 @@ func _check_takeoff_complete() -> void:
 	var airborne = player.get("is_on_ground") == false
 	if airborne and player.global_position.y > RUNWAY_POS.y + 15.0:
 		_enter_state(MissionState.FORM_UP)
+
+
+func _process_form_up() -> void:
+	var player = get_node_or_null("Player")
+	if not player:
+		return
+
+	print(
+		player.global_position,
+		formation_point.global_position,
+		player.global_position.distance_to(formation_point.global_position),
+	)
+
+	if player.global_position.distance_to(formation_point.global_position) <= formation_radius:
+		_enter_state(MissionState.NAVIGATE)
