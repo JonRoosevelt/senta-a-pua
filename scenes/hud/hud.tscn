@@ -1,7 +1,7 @@
 [gd_scene format=3 uid="uid://b7c10kg6tixbl"]
 
-[ext_resource type="Script" uid="uid://iu42yuvnrcpi" path="res://scenes/hud.gd" id="1_ahhtf"]
-[ext_resource type="Script" uid="uid://cy4ihoegl5y7p" path="res://scenes/objective_panel.gd" id="2_oo0fn"]
+[ext_resource type="Script" uid="uid://4od88rj11p0q" path="res://scenes/hud/hud.gd" id="1_ahhtf"]
+[ext_resource type="Script" uid="uid://e6fov1vp4y5v" path="res://scenes/hud/objective_panel.gd" id="2_oo0fn"]
 
 [sub_resource type="StyleBoxFlat" id="StyleBoxFlat_ahhtf"]
 content_margin_left = 20.0

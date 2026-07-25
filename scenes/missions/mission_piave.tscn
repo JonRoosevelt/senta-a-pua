@@ -2,8 +2,8 @@
 
 [ext_resource type="PackedScene" path="res://assets/meshy/p47_player.tscn" id="1_player"]
 [ext_resource type="PackedScene" path="res://scenes/environment/ground.tscn" id="2_ground"]
-[ext_resource type="PackedScene" uid="uid://b7c10kg6tixbl" path="res://scenes/hud.tscn" id="2_h7vad"]
-[ext_resource type="Script" uid="uid://dj57q5a81bm5b" path="res://scripts/mission_piave.gd" id="3_script"]
+[ext_resource type="PackedScene" uid="uid://b7c10kg6tixbl" path="res://scenes/hud/hud.tscn" id="2_h7vad"]
+[ext_resource type="Script" uid="uid://c5r3v1dpkboaj" path="res://scenes/missions/mission_piave.gd" id="3_script"]
 [ext_resource type="PackedScene" uid="uid://vjp31k5gyaqe" path="res://assets/meshy/tower.glb" id="4_d703k"]
 [ext_resource type="PackedScene" uid="uid://nrk7go4soqe3" path="res://assets/meshy/hangar01.glb" id="5_i10hc"]
 [ext_resource type="PackedScene" uid="uid://b7wewt0yj3uhf" path="res://assets/meshy/mini.glb" id="6_m3xq5"]
