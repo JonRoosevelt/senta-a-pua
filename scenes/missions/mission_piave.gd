@@ -73,13 +73,6 @@ func start_mission() -> void:
 	print("[Piave] Missão pronta — aguardando decolagem.")
 
 
-func advance_state() -> void:
-	match state:
-		MissionState.TAKEOFF:
-			_enter_state(MissionState.NAVIGATE)
-		# Future transitions
-
-
 func clear_generated() -> void:
 	var old = get_node_or_null("runaway")
 	if old:
@@ -282,4 +275,4 @@ func _check_takeoff_complete() -> void:
 	# Use get() to avoid placeholder instance errors with custom methods
 	var airborne = player.get("is_on_ground") == false
 	if airborne and player.global_position.y > RUNWAY_POS.y + 15.0:
-		advance_state()
+		_enter_state(MissionState.FORM_UP)
