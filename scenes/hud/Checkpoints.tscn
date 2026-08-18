@@ -1,0 +1,17 @@
+[gd_scene format=3 uid="uid://b6kjjkwxra4yp"]
+
+[ext_resource type="Script" uid="uid://dqbrtktjmjw16" path="res://scenes/hud/checkpoints.gd" id="1_24rsb"]
+
+[node name="Checkpoints" type="CanvasLayer" unique_id=1925934730]
+script = ExtResource("1_24rsb")
+
+[node name="PanelContainer" type="PanelContainer" parent="." unique_id=375523828]
+anchors_preset = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -40.0
+offset_bottom = 40.0
+grow_horizontal = 0
+
+[node name="OptionButton" type="OptionButton" parent="PanelContainer" unique_id=1156070985]
+layout_mode = 2

@@ -2,18 +2,6 @@
 @tool
 extends Node3D
 
-# ── Mission State Machine ──────────────────────────────────────
-enum MissionState {
-	TAKEOFF,
-	FORM_UP,
-	NAVIGATE,
-	TARGET_RUN,
-	ATTACK_TARGET,
-	EGRESS,
-	RETURN_TO_BASE,
-	DEBRIEFING,
-}
-
 const RUNWAY_POS: Vector3 = Vector3(0, 0.1, -300) # North end of map, facing south (away from mountains)
 const RUNWAY_HEADING: float = 0.0 # North = -Z in Godot
 
@@ -21,7 +9,7 @@ const RUNWAY_HEADING: float = 0.0 # North = -Z in Godot
 @export var runway_length: float = 800.0
 @export var runway_width: float = 40.0
 
-var state: MissionState = MissionState.TAKEOFF
+var state: PiaveConsts.MissionState = PiaveConsts.MissionState.TAKEOFF
 
 # ── Radio / HUD ───────────────────────────────────────────────
 var radio_label: Label
@@ -41,9 +29,12 @@ var generate_button = generate_scene
 
 @export var hud_scene: PackedScene
 @export var debug_hud_scene: PackedScene
+@export var checkpoints_scene: PackedScene
+
 
 var hud: HUD
 var debug_hud: DebugHUD
+var checkpoints: Checkpoints
 
 
 func _ready() -> void:
@@ -62,7 +53,7 @@ func _process(_delta: float) -> void:
 
 	if player and debug_hud:
 		debug_hud.update_debug(
-			MissionState.keys()[state],
+			PiaveConsts.MissionState.keys()[state],
 			player.global_position,
 			formation_point.global_position,
 			player.global_position.distance_to(formation_point.global_position),
@@ -70,11 +61,11 @@ func _process(_delta: float) -> void:
 		)
 	# Check for state transitions
 	match state:
-		MissionState.TAKEOFF:
+		PiaveConsts.MissionState.TAKEOFF:
 			_process_takeoff()
-		MissionState.FORM_UP:
+		PiaveConsts.MissionState.FORM_UP:
 			_process_form_up()
-		MissionState.NAVIGATE:
+		PiaveConsts.MissionState.NAVIGATE:
 			_process_navigate()
 
 
@@ -97,9 +88,13 @@ func start_mission() -> void:
 
 		print(debug_hud)
 		print(debug_hud.get_script())
+	checkpoints = checkpoints_scene.instantiate()
+	add_child(checkpoints)
+	
+	print(checkpoints)
 	_setup_radio_hud()
 	_position_player()
-	_enter_state(MissionState.TAKEOFF)
+	_enter_state(PiaveConsts.MissionState.TAKEOFF)
 	print("[Piave] Missão pronta — aguardando decolagem.")
 
 
@@ -112,21 +107,21 @@ func clear_generated() -> void:
 # ═══════════════════════════════════════════════════════════════
 # ── State Management ──────────────────────────────────────────
 # ═══════════════════════════════════════════════════════════════
-func _enter_state(new_state: MissionState) -> void:
+func _enter_state(new_state: PiaveConsts.MissionState) -> void:
 	state = new_state
 	match state:
-		MissionState.TAKEOFF:
+		PiaveConsts.MissionState.TAKEOFF:
 			_radio(
 				"Senta a Púa, aqui Controle. Inteligência informa movimentação ferroviária inimiga sobre o Rio Piave. \nSua missão é interromper esse tráfego.",
 				6.0,
 			)
-		MissionState.FORM_UP:
+		PiaveConsts.MissionState.FORM_UP:
 			hud.show_mission("MISSION", "Form up with your squadron")
 			_radio(
 				"Formem na minha asa. Rumo ao Piave",
 				4.0,
 			)
-		MissionState.NAVIGATE:
+		PiaveConsts.MissionState.NAVIGATE:
 			_radio("Mantenha o rumo. O alvo deve estar a poucos minutos.", 4.0)
 		# Future states will be filled in as we implement them
 
@@ -311,7 +306,7 @@ func _process_takeoff() -> void:
 	# Use get() to avoid placeholder instance errors with custom methods
 	var airborne = player.get("is_on_ground") == false
 	if airborne and player.global_position.y > RUNWAY_POS.y + 15.0:
-		_enter_state(MissionState.FORM_UP)
+		_enter_state(PiaveConsts.MissionState.FORM_UP)
 
 
 func _process_form_up() -> void:
@@ -326,7 +321,7 @@ func _process_form_up() -> void:
 	)
 
 	if player.global_position.distance_to(formation_point.global_position) <= formation_radius:
-		_enter_state(MissionState.NAVIGATE)
+		_enter_state(PiaveConsts.MissionState.NAVIGATE)
 
 
 func _process_navigate() -> void:
@@ -335,4 +330,4 @@ func _process_navigate() -> void:
 		return
 
 	if player.global_position.distance_to(ip_point.global_position) <= ip_radius:
-		_enter_state(MissionState.TARGET_RUN)
+		_enter_state(PiaveConsts.MissionState.TARGET_RUN)
