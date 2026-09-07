@@ -31,7 +31,6 @@ var generate_button = generate_scene
 @export var debug_hud_scene: PackedScene
 @export var checkpoints_scene: PackedScene
 
-
 var hud: HUD
 var debug_hud: DebugHUD
 var checkpoints: Checkpoints
@@ -43,6 +42,68 @@ func _ready() -> void:
 
 	generate_scene()
 	start_mission()
+
+
+# ═══════════════════════════════════════════════════════════════
+# ── Game State ──────────────────────────────────────────────
+# ═══════════════════════════════════════════════════════════════
+var mission: Dictionary = {
+	"name": "Piave",
+	"checkpoints": [
+		{
+			"id": PiaveConsts.MissionState.TAKEOFF,
+			"points": [
+				{
+					"name": "initial_position",
+					"value": Vector3(
+						RUNWAY_POS.x,
+						RUNWAY_POS.y + 1.5,
+						RUNWAY_POS.z - runway_length / 2.0 + 10,
+					),
+				},
+				{
+					"name": "rotation_degrees",
+					"value": Vector3(0, 180, 0),
+				},
+				{
+					"name": "takeoff_mode",
+					"value": RUNWAY_POS.y,
+				},
+			],
+		},
+		{
+			"id": PiaveConsts.MissionState.FORM_UP,
+			"handler": _handle_change_check_points,
+			"points": [
+				{
+					"name": "formation_point",
+					"value": formation_point,
+				},
+				{
+					"name": "formation_radius",
+					"value": formation_radius,
+				},
+			],
+		},
+		{
+			"id": PiaveConsts.MissionState.NAVIGATE,
+			"points": [
+				{
+					"name": "ip_point_global_position",
+					"value": "ip_point.global_position",
+				},
+				{
+					"name": "ip_radius",
+					"value": ip_radius,
+				},
+			],
+		},
+	],
+}
+
+
+func _handle_change_check_points() -> void:
+	print("HAAAAAAAAAAA")
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -90,7 +151,7 @@ func start_mission() -> void:
 		print(debug_hud.get_script())
 	checkpoints = checkpoints_scene.instantiate()
 	add_child(checkpoints)
-	
+
 	print(checkpoints)
 	_setup_radio_hud()
 	_position_player()
