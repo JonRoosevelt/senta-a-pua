@@ -62,7 +62,6 @@ func _ready() -> void:
 
 	# Find camera pivot (may have been added after script load)
 	camera_pivot = get_node_or_null("CameraPivot")
-	print("[Player] camera_pivot = ", camera_pivot, "  camera = ", camera)
 
 	var model = $P47Model
 	if model:
@@ -131,6 +130,45 @@ func is_airborne() -> bool:
 	return not is_on_ground
 
 
+# ── Checkpoint spawn ──────────────────────────────────────────
+# Reposiciona o P-47 para retomada de checkpoint, no solo ou no ar.
+# Zera o estado transitório para não herdar velocidade, dano, alvo ou câmera
+# da tentativa anterior. `health_value < 0` restaura a saúde cheia.
+func reset_for_spawn(
+	spawn_transform: Transform3D,
+	airborne: bool,
+	speed: float,
+	health_value: float = -1.0,
+) -> void:
+	global_transform = spawn_transform
+
+	health = max_health if health_value < 0.0 else clampf(health_value, 0.0, max_health)
+	is_dead = false
+
+	velocity = Vector3.ZERO
+	forward_speed = speed
+
+	takeoff_mode = not airborne
+	is_on_ground = not airborne
+	has_rotated = false
+	ground_level = spawn_transform.origin.y - wheel_height
+	takeoff_roll_timer = 0.0
+	crash_grace_timer = 2.5 if airborne else 0.0
+
+	fire_cooldown = 0.0
+	locked_target = null
+	shake_amount = 0.0
+
+	var model = get_node_or_null("P47Model")
+	if model:
+		model.visible = true
+
+	if is_instance_valid(camera_pivot):
+		camera_pivot.rotation = Vector3.ZERO
+	if camera:
+		camera.transform = camera_base_transform
+
+
 # ═══════════════════════════════════════════════════════════════
 # ── Combat ────────────────────────────────────────────────────
 # ═══════════════════════════════════════════════════════════════
@@ -174,6 +212,19 @@ func take_damage(amount: float) -> void:
 		crash()
 
 
+# Cópia profunda do snapshot com a saúde do player restaurada. A morte sempre
+# recomeça com o P-47 intacto, mesmo que o checkpoint tenha sido salvo danificado.
+# Não muta o snapshot original; campos ausentes são preservados.
+func prepare_death_snapshot(snapshot: Dictionary) -> Dictionary:
+	var result: Dictionary = snapshot.duplicate(true)
+	var player_section = result.get("player")
+	if typeof(player_section) != TYPE_DICTIONARY:
+		player_section = { }
+		result["player"] = player_section
+	player_section["health"] = max_health
+	return result
+
+
 func crash() -> void:
 	if is_dead:
 		return
@@ -187,15 +238,38 @@ func crash() -> void:
 	if model:
 		model.visible = false
 
-	if GameManager:
-		GameManager.checkpoint_death()
+	# O contador vivo de mortes prevalece sobre o snapshot: o restore não pode
+	# desfazer a morte atual, senão o limite de 3 nunca é atingido.
+	var _pilot_lost: bool = GameManager.checkpoint_death() if GameManager else false
+
+	# Persiste mortes/perda de piloto antes do reload: o snapshot do checkpoint
+	# não reflete eventos ocorridos depois dele. Falha não bloqueia a morte.
+	if GameManager and not GameManager.persist_death_state():
+		push_warning("[Player] Não foi possível persistir o estado de morte; continuando.")
 
 	await get_tree().create_timer(1.5).timeout
 
 	if GameManager and GameManager.is_campaign_over():
 		get_tree().change_scene_to_file("res://scenes/game_over.tscn")
-	else:
-		get_tree().reload_current_scene()
+		return
+
+	# Restaura somente player/objetivos via pendência. apply_save() reaplicaria
+	# campanha/piloto/score do snapshot e desfaria a morte atual.
+	var snapshot: Dictionary = SaveManager.load_save(true)
+	if not snapshot.is_empty():
+		# Vida cheia no restore pós-morte; "Continuar" lê o save sem este ajuste.
+		snapshot = prepare_death_snapshot(snapshot)
+		var checkpoint_value = snapshot.get("checkpoint_id", "")
+		if (
+			typeof(checkpoint_value) == TYPE_STRING
+			and GameManager.request_checkpoint_restore(checkpoint_value, snapshot)
+		):
+			get_tree().reload_current_scene()
+			return
+
+	# Sem save válido ou com checkpoint desabilitado: recomeça em TAKEOFF.
+	GameManager.clear_pending_checkpoint()
+	get_tree().reload_current_scene()
 
 
 # ── Takeoff (Ground Roll) ─────────────────────────────────────
@@ -244,7 +318,6 @@ func _transition_to_flight() -> void:
 	takeoff_mode = false
 	takeoff_roll_timer = 0.0
 	crash_grace_timer = 2.5 # 2.5 second immunity after takeoff
-	print("[Player] Decolagem! Transição para voo.")
 
 
 # ── Flight Physics ────────────────────────────────────────────
@@ -326,10 +399,8 @@ func _update_camera_shake(delta: float) -> void:
 func _look_to_the_side(delta: float) -> void:
 	var target_y = 0.0
 	if Input.is_key_pressed(KEY_Q):
-		print("pressed Q")
 		target_y = LOOK_ANGLE
 	if Input.is_key_pressed(KEY_E):
-		print("pressed E")
 		target_y = -LOOK_ANGLE
 
 	if camera:

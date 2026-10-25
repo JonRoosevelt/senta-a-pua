@@ -22,6 +22,7 @@ config/icon="res://icon.svg"
 [autoload]
 
 GameManager="*res://scripts/game_manager.gd"
+SaveManager="*res://scripts/save_manager.gd"
 
 [editor_plugins]
 

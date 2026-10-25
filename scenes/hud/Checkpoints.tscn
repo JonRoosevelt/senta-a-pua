@@ -1,17 +1,56 @@
-[gd_scene format=3 uid="uid://b6kjjkwxra4yp"]
+[gd_scene load_steps=4 format=3 uid="uid://b6kjjkwxra4yp"]
 
 [ext_resource type="Script" uid="uid://dqbrtktjmjw16" path="res://scenes/hud/checkpoints.gd" id="1_24rsb"]
+
+[sub_resource type="SystemFont" id="SystemFont_mono"]
+font_names = PackedStringArray("Monospace")
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_checkpoints"]
+content_margin_left = 10.0
+content_margin_top = 8.0
+content_margin_right = 10.0
+content_margin_bottom = 10.0
+bg_color = Color(0.0784314, 0.0862745, 0.0705882, 0.78431374)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.49019608, 0.45882353, 0.32156864, 1)
+corner_radius_top_left = 4
+corner_radius_top_right = 4
+corner_radius_bottom_right = 4
+corner_radius_bottom_left = 4
+corner_detail = 5
+shadow_color = Color(0, 0, 0, 0.3137255)
+shadow_size = 6
+shadow_offset = Vector2(2, 2)
 
 [node name="Checkpoints" type="CanvasLayer" unique_id=1925934730]
 script = ExtResource("1_24rsb")
 
 [node name="PanelContainer" type="PanelContainer" parent="." unique_id=375523828]
+custom_minimum_size = Vector2(240, 0)
 anchors_preset = 1
 anchor_left = 1.0
 anchor_right = 1.0
-offset_left = -40.0
-offset_bottom = 40.0
+offset_left = -260.0
+offset_top = 20.0
+offset_right = -20.0
+offset_bottom = 96.0
 grow_horizontal = 0
+theme_override_styles/panel = SubResource("StyleBoxFlat_checkpoints")
 
-[node name="OptionButton" type="OptionButton" parent="PanelContainer" unique_id=1156070985]
+[node name="VBoxContainer" type="VBoxContainer" parent="PanelContainer" unique_id=163945120]
 layout_mode = 2
+theme_override_constants/separation = 6
+
+[node name="Title" type="Label" parent="PanelContainer/VBoxContainer" unique_id=1320857311]
+layout_mode = 2
+theme_override_fonts/font = SubResource("SystemFont_mono")
+theme_override_font_sizes/font_size = 13
+text = "CHECKPOINTS (F9)"
+
+[node name="OptionButton" type="OptionButton" parent="PanelContainer/VBoxContainer" unique_id=1156070985]
+custom_minimum_size = Vector2(0, 28)
+layout_mode = 2
+theme_override_font_sizes/font_size = 16

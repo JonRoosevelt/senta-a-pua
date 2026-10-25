@@ -3,13 +3,18 @@
 extends Node3D
 
 const RUNWAY_POS: Vector3 = Vector3(0, 0.1, -300) # North end of map, facing south (away from mountains)
-const RUNWAY_HEADING: float = 0.0 # North = -Z in Godot
 
 # ── Runway ────────────────────────────────────────────────────
 @export var runway_length: float = 800.0
 @export var runway_width: float = 40.0
 
-var state: PiaveConsts.MissionState = PiaveConsts.MissionState.TAKEOFF
+# Máquina de estados única; HUD/rádio reagem ao sinal state_entered.
+var flow: MissionFlow
+# Checkpoint aplicado por último (restauração inicial ou jump de debug).
+var current_checkpoint_id: String = ""
+# Último banner de checkpoint exibido (usado por testes; não é API pública).
+var last_banner_title: String = ""
+var last_banner_text: String = ""
 
 # ── Radio / HUD ───────────────────────────────────────────────
 var radio_label: Label
@@ -41,93 +46,26 @@ func _ready() -> void:
 		return
 
 	generate_scene()
-	start_mission()
-
-
-# ═══════════════════════════════════════════════════════════════
-# ── Game State ──────────────────────────────────────────────
-# ═══════════════════════════════════════════════════════════════
-var mission: Dictionary = {
-	"name": "Piave",
-	"checkpoints": [
-		{
-			"id": PiaveConsts.MissionState.TAKEOFF,
-			"points": [
-				{
-					"name": "initial_position",
-					"value": Vector3(
-						RUNWAY_POS.x,
-						RUNWAY_POS.y + 1.5,
-						RUNWAY_POS.z - runway_length / 2.0 + 10,
-					),
-				},
-				{
-					"name": "rotation_degrees",
-					"value": Vector3(0, 180, 0),
-				},
-				{
-					"name": "takeoff_mode",
-					"value": RUNWAY_POS.y,
-				},
-			],
-		},
-		{
-			"id": PiaveConsts.MissionState.FORM_UP,
-			"handler": _handle_change_check_points,
-			"points": [
-				{
-					"name": "formation_point",
-					"value": formation_point,
-				},
-				{
-					"name": "formation_radius",
-					"value": formation_radius,
-				},
-			],
-		},
-		{
-			"id": PiaveConsts.MissionState.NAVIGATE,
-			"points": [
-				{
-					"name": "ip_point_global_position",
-					"value": "ip_point.global_position",
-				},
-				{
-					"name": "ip_radius",
-					"value": ip_radius,
-				},
-			],
-		},
-	],
-}
-
-
-func _handle_change_check_points() -> void:
-	print("HAAAAAAAAAAA")
+	_start_mission_scene()
 
 
 # ═══════════════════════════════════════════════════════════════
 # ── Process Loop ──────────────────────────────────────────────
 # ═══════════════════════════════════════════════════════════════
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
 	var player = get_node_or_null("Player")
 
-	if player and debug_hud:
+	if player and debug_hud and flow:
 		debug_hud.update_debug(
-			PiaveConsts.MissionState.keys()[state],
+			CheckpointRegistry.get_state_display_name(flow.state),
 			player.global_position,
 			formation_point.global_position,
 			player.global_position.distance_to(formation_point.global_position),
 			formation_radius,
 		)
-	# Check for state transitions
-	match state:
-		PiaveConsts.MissionState.TAKEOFF:
-			_process_takeoff()
-		PiaveConsts.MissionState.FORM_UP:
-			_process_form_up()
-		PiaveConsts.MissionState.NAVIGATE:
-			_process_navigate()
+
+	if flow:
+		flow.process(delta)
 
 
 func generate_scene() -> void:
@@ -135,42 +73,76 @@ func generate_scene() -> void:
 	_setup_runway()
 
 
-func start_mission() -> void:
+func _start_mission_scene() -> void:
+	# Detecta a pendência antes de consumi-la: só um início limpo grava o save
+	# inicial. Restore/Continue (pendência) preservam o save já existente.
+	var had_pending := GameManager.has_pending_checkpoint()
+	GameManager.start_mission()
+
 	hud = hud_scene.instantiate()
-	print(hud)
 	add_child(hud)
-	hud.show_mission(
-		"MISSION",
-		"Take off from the airfield",
-	)
-	if debug_hud_scene:
-		debug_hud = debug_hud_scene.instantiate()
-		add_child(debug_hud)
+	# Somente início limpo mostra o banner de missão; restore/Continue exibe o
+	# banner do checkpoint em _apply_checkpoint().
+	if not had_pending:
+		hud.show_mission(
+			"MISSION",
+			"Take off from the airfield",
+		)
 
-		print(debug_hud)
-		print(debug_hud.get_script())
-	checkpoints = checkpoints_scene.instantiate()
-	add_child(checkpoints)
+	# HUDs de debug só existem em builds de debug; em release as referências
+	# permanecem nulas e todos os acessos são protegidos.
+	if OS.is_debug_build():
+		if debug_hud_scene:
+			debug_hud = debug_hud_scene.instantiate()
+			add_child(debug_hud)
 
-	print(checkpoints)
+		if checkpoints_scene:
+			checkpoints = checkpoints_scene.instantiate()
+			add_child(checkpoints)
+			# A instância do HUD é nova a cada carga; conectar uma vez basta.
+			if not checkpoints.checkpoint_selected.is_connected(jump_to_checkpoint):
+				checkpoints.checkpoint_selected.connect(jump_to_checkpoint)
+
 	_setup_radio_hud()
-	_position_player()
-	_enter_state(PiaveConsts.MissionState.TAKEOFF)
-	print("[Piave] Missão pronta — aguardando decolagem.")
+	_setup_flow()
+	_restore_pending_checkpoint()
+
+	# Início limpo cria o save de takeoff para que "Continuar" exista desde já.
+	# Rodar a cena direto no editor (F6) não inicia campanha nem grava nada.
+	if not had_pending and GameManager.campaign_started:
+		_persist_checkpoint("takeoff")
+
+
+func _setup_flow() -> void:
+	flow = MissionFlow.new()
+	flow.setup(
+		get_node_or_null("Player") as Node3D,
+		formation_point,
+		ip_point,
+		formation_radius,
+		ip_radius,
+		RUNWAY_POS.y,
+	)
+	flow.state_entered.connect(_on_flow_state_entered)
 
 
 func clear_generated() -> void:
-	var old = get_node_or_null("runaway")
+	var old := get_node_or_null("Runway")
 	if old:
+		remove_child(old)
 		old.queue_free()
 
 
 # ═══════════════════════════════════════════════════════════════
 # ── State Management ──────────────────────────────────────────
 # ═══════════════════════════════════════════════════════════════
-func _enter_state(new_state: PiaveConsts.MissionState) -> void:
-	state = new_state
-	match state:
+# Reação da cena ao fluxo: transições normais repetem HUD/rádio; restaurações
+# e saltos de debug usam skip_transition e não repetem a mensagem.
+func _on_flow_state_entered(new_state: int, skip_transition: bool) -> void:
+	if skip_transition:
+		return
+
+	match new_state:
 		PiaveConsts.MissionState.TAKEOFF:
 			_radio(
 				"Senta a Púa, aqui Controle. Inteligência informa movimentação ferroviária inimiga sobre o Rio Piave. \nSua missão é interromper esse tráfego.",
@@ -185,6 +157,12 @@ func _enter_state(new_state: PiaveConsts.MissionState) -> void:
 		PiaveConsts.MissionState.NAVIGATE:
 			_radio("Mantenha o rumo. O alvo deve estar a poucos minutos.", 4.0)
 		# Future states will be filled in as we implement them
+
+	# Autosave apenas em transições naturais de checkpoints canônicos.
+	# Restore e jump de debug entram com skip_transition e nunca chegam aqui.
+	var def := CheckpointRegistry.get_enabled_by_state(new_state)
+	if def != null and def.savable:
+		_persist_checkpoint(def.id)
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -254,29 +232,210 @@ func _setup_runway() -> void:
 	runway_root.add_child(runway_col)
 
 	add_child(runway_root)
-	print("[Piave] Pista de decolagem criada em ", RUNWAY_POS)
 
 
-# ── Player Positioning ────────────────────────────────────────
-func _position_player() -> void:
-	var player = get_node_or_null("Player")
-	if not player:
-		print("[Piave] ⚠ Player node not found!")
+# ── Checkpoint Restore / Debug Jump ───────────────────────────
+# Consome a pendência do GameManager uma única vez. Id válido e habilitado usa
+# o spawn do def; ausência cai em takeoff; id inválido/desabilitado avisa e cai
+# em takeoff. A pendência é limpa por consume_pending_checkpoint().
+func _restore_pending_checkpoint() -> void:
+	var pending := GameManager.consume_pending_checkpoint()
+	var had_pending := not pending.is_empty()
+	var checkpoint_id: String = pending.get("checkpoint_id", "")
+	var snapshot_value = pending.get("snapshot", { })
+	var snapshot: Dictionary = (
+		snapshot_value if typeof(snapshot_value) == TYPE_DICTIONARY else { }
+	)
+
+	if not checkpoint_id.is_empty() and CheckpointRegistry.is_enabled(checkpoint_id):
+		_apply_checkpoint(CheckpointRegistry.get_by_id(checkpoint_id), snapshot, true)
 		return
 
-	# Position at north end of runway, facing south (away from mountains)
-	player.global_position = Vector3(
-		RUNWAY_POS.x,
-		RUNWAY_POS.y + 1.5,
-		RUNWAY_POS.z - runway_length / 2.0 + 10,
+	if not checkpoint_id.is_empty():
+		push_warning(
+			"[Piave] Checkpoint pendente inválido/desabilitado: '%s'. Usando takeoff."
+			% checkpoint_id
+		)
+	_apply_checkpoint(CheckpointRegistry.get_by_id("takeoff"), { }, had_pending)
+
+
+# Persiste o checkpoint canônico atual via GameManager (que decide se o id é
+# salvavel e zera mortes). Retorna false sem gravar se Player/flow ausentes.
+func _persist_checkpoint(checkpoint_id: String) -> bool:
+	# F6 (execução direta da cena) não inicia campanha e não pode sobrescrever o
+	# save real em transições naturais; apenas New Game/Continue habilitam isso.
+	if not GameManager.campaign_started:
+		return false
+
+	if flow == null:
+		push_warning("[Piave] Autosave ignorado: flow indisponível.")
+		return false
+
+	var player = get_node_or_null("Player")
+	if not player:
+		push_warning("[Piave] Autosave ignorado: Player ausente para '%s'." % checkpoint_id)
+		return false
+
+	var saved: bool = GameManager.save_checkpoint(
+		checkpoint_id,
+		flow.state,
+		player.global_transform,
+		player.forward_speed,
+		player.health,
 	)
-	player.rotation_degrees = Vector3(0, 180, 0) # Face south (+Z), away from mountains
+	if saved:
+		_update_debug_checkpoint(CheckpointRegistry.get_by_id(checkpoint_id))
+	return saved
 
-	# Tell player we're in takeoff mode
-	if player.has_method("set_takeoff_mode"):
-		player.set_takeoff_mode(RUNWAY_POS.y)
 
-	print("[Piave] Player posicionado na cabeceira da pista.")
+# Aplica spawn, saúde e objetivos de um checkpoint em memória, sem gravar save
+# e sem tocar em deaths_at_checkpoint, score, piloto ou campanha. O contador
+# vivo do GameManager prevalece sobre o snapshot: restaurar não desfaz a morte.
+func _apply_checkpoint(
+	def: CheckpointDef,
+	snapshot: Dictionary = { },
+	show_banner := false,
+) -> void:
+	if def == null:
+		push_warning("[Piave] CheckpointDef nulo; spawn ignorado.")
+		return
+
+	var player := get_node_or_null("Player")
+	if not player:
+		push_warning("[Piave] Player node not found!")
+		return
+
+	var spawn_transform := Transform3D(
+		Basis.from_euler(_degrees_to_radians(def.spawn_rotation_degrees)),
+		def.spawn_position,
+	)
+	var health_value := _get_player_max_health(player)
+	var speed_value := def.spawn_speed
+
+	# Snapshot em memória: position/rotation em graus, speed e health sobrescrevem
+	# o def quando presentes e válidos. Campanha não é restaurada aqui.
+	var snapshot_player = snapshot.get("player", { })
+	if typeof(snapshot_player) == TYPE_DICTIONARY:
+		var position = snapshot_player.get("position")
+		if _is_vector3(position):
+			spawn_transform.origin = Vector3(position[0], position[1], position[2])
+
+		var rotation_degrees = snapshot_player.get("rotation")
+		if _is_vector3(rotation_degrees):
+			spawn_transform.basis = Basis.from_euler(
+				_degrees_to_radians(
+					Vector3(rotation_degrees[0], rotation_degrees[1], rotation_degrees[2])
+				)
+			)
+
+		var snapshot_speed = snapshot_player.get("speed")
+		if typeof(snapshot_speed) == TYPE_INT or typeof(snapshot_speed) == TYPE_FLOAT:
+			speed_value = float(snapshot_speed)
+
+		var snapshot_health = snapshot_player.get("health")
+		if typeof(snapshot_health) == TYPE_INT or typeof(snapshot_health) == TYPE_FLOAT:
+			health_value = float(snapshot_health)
+
+	if player.has_method("reset_for_spawn"):
+		player.reset_for_spawn(
+			spawn_transform,
+			def.spawn_airborne,
+			speed_value,
+			health_value,
+		)
+	else:
+		push_warning("[Piave] Player sem reset_for_spawn().")
+
+	# `restore_flags` decide quais grupos do snapshot são aplicados. Todos os
+	# defs habilitados habilitam "objectives"; um def futuro pode restaurar spawn
+	# sem reaplicar objetivos. A campanha do snapshot NUNCA é aplicada aqui: no
+	# restore pós-morte o estado vivo (piloto/score/dead_pilots) prevalece, e só
+	# o Continuar (`GameManager.apply_save`) aplica `campaign`.
+	var snapshot_objectives = snapshot.get("objectives", { })
+	if def.restore_flags.get("objectives", false):
+		if typeof(snapshot_objectives) == TYPE_DICTIONARY:
+			var progress = snapshot_objectives.get("progress")
+			var completed = snapshot_objectives.get("completed")
+			if typeof(progress) == TYPE_DICTIONARY and typeof(completed) == TYPE_ARRAY:
+				GameManager.restore_objectives(progress, completed)
+
+	if flow:
+		flow.enter_state(def.state, { "skip_transition": true })
+
+	if show_banner:
+		_show_checkpoint_banner(def)
+
+	current_checkpoint_id = def.id
+	_update_debug_checkpoint(def)
+
+
+# Banner do restore/jump: apenas o painel de missão, sem duplicar rádio/HUD.
+func _show_checkpoint_banner(def: CheckpointDef) -> void:
+	last_banner_title = "CHECKPOINT"
+	last_banner_text = def.display_name
+	if hud and is_instance_valid(hud):
+		hud.show_mission(last_banner_title, last_banner_text)
+
+
+# Salto de debug: restaura em memória, sem recarregar a cena, sem gravar save,
+# sem mexer em deaths_at_checkpoint e sem consumir/alterar a pendência.
+func jump_to_checkpoint(checkpoint_id: String) -> bool:
+	if not CheckpointRegistry.is_enabled(checkpoint_id):
+		push_warning(
+			"[Piave] Jump ignorado: checkpoint inválido/desabilitado '%s'." % checkpoint_id
+		)
+		return false
+
+	_apply_checkpoint(CheckpointRegistry.get_by_id(checkpoint_id), { }, true)
+	return true
+
+
+func _degrees_to_radians(rotation_degrees: Vector3) -> Vector3:
+	return Vector3(
+		deg_to_rad(rotation_degrees.x),
+		deg_to_rad(rotation_degrees.y),
+		deg_to_rad(rotation_degrees.z),
+	)
+
+
+func _is_vector3(value) -> bool:
+	if typeof(value) != TYPE_ARRAY or value.size() != 3:
+		return false
+	for component in value:
+		var component_type := typeof(component)
+		if component_type != TYPE_INT and component_type != TYPE_FLOAT:
+			return false
+	return true
+
+
+func _get_player_max_health(player: Node) -> float:
+	var value = player.get("max_health")
+	if typeof(value) == TYPE_INT or typeof(value) == TYPE_FLOAT:
+		return float(value)
+	return 100.0
+
+
+# Atualiza a linha de checkpoint do DebugHUD. Chamado após aplicar um checkpoint
+# e após autosave canônico — nunca por frame, para evitar I/O de has_save().
+func _update_debug_checkpoint(def: CheckpointDef) -> void:
+	if def == null:
+		return
+	if not debug_hud or not is_instance_valid(debug_hud):
+		return
+	if not debug_hud.has_method("set_checkpoint"):
+		return
+
+	var max_deaths_value = GameManager.get_current_mission().get("checkpoint_deaths", 3)
+	var max_deaths := 3
+	if typeof(max_deaths_value) == TYPE_INT or typeof(max_deaths_value) == TYPE_FLOAT:
+		max_deaths = int(max_deaths_value)
+
+	debug_hud.set_checkpoint(
+		def.display_name,
+		GameManager.deaths_at_checkpoint,
+		max_deaths,
+		SaveManager.has_save(),
+	)
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -356,39 +515,3 @@ func _show_next_radio() -> void:
 	# Fade out
 	radio_tween.tween_property(radio_label, "modulate:a", 0.0, 0.5)
 	radio_tween.tween_callback(_show_next_radio)
-
-
-func _process_takeoff() -> void:
-	var player = get_node_or_null("Player")
-	if not player:
-		return
-
-	# Player is airborne and has some altitude — takeoff complete
-	# Use get() to avoid placeholder instance errors with custom methods
-	var airborne = player.get("is_on_ground") == false
-	if airborne and player.global_position.y > RUNWAY_POS.y + 15.0:
-		_enter_state(PiaveConsts.MissionState.FORM_UP)
-
-
-func _process_form_up() -> void:
-	var player = get_node_or_null("Player")
-	if not player:
-		return
-
-	print(
-		player.global_position,
-		formation_point.global_position,
-		player.global_position.distance_to(formation_point.global_position),
-	)
-
-	if player.global_position.distance_to(formation_point.global_position) <= formation_radius:
-		_enter_state(PiaveConsts.MissionState.NAVIGATE)
-
-
-func _process_navigate() -> void:
-	var player = get_node_or_null("Player")
-	if not player:
-		return
-
-	if player.global_position.distance_to(ip_point.global_position) <= ip_radius:
-		_enter_state(PiaveConsts.MissionState.TARGET_RUN)
