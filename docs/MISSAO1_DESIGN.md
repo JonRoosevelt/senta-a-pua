@@ -207,13 +207,15 @@ Nenhum evento deve parecer "spawnado". Eles devem ser consequência das ações 
 
 ## Progresso da Implementação
 
-| Estado | Status | Checklist |
-|---|---|---|
-| 1. Decolagem | 🔄 Em andamento | Pista ✅ Física ✅ Rádio ✅ Transição ✅ / Tutorial ❌ Ambientação ❌ |
-| 2. Navegação | ⏳ Pendente | |
-| 3. Reconhecimento | ⏳ Pendente | |
-| 4. Supressão das Defesas | ⏳ Pendente | |
-| 5. Ataque à Ponte | ⏳ Pendente | |
-| 6. Reação Alemã | ⏳ Pendente | |
-| 7. Romper Contato | ⏳ Pendente | |
-| 8. Debriefing | ⏳ Pendente | |
+| Estado | Status | Checklist | Checkpoint/save |
+|---|---|---|---|
+| 1. Decolagem | 🔄 Em andamento | Pista ✅ Física ✅ Rádio ✅ Transição ✅ / Tutorial ❌ Ambientação ❌ | `takeoff` ✅ (autosave) |
+| 2. Navegação | ⏳ Pendente | | `navigate` ✅ (autosave) |
+| 3. Reconhecimento | ⏳ Pendente | | `target_run` ✅ (parcial; análise/identificação sem lógica) |
+| 4. Supressão das Defesas | ⏳ Pendente | | — (sem enum/checkpoint) |
+| 5. Ataque à Ponte | ⏳ Pendente | | `attack_target` ⏳ (disabled) |
+| 6. Reação Alemã | ⏳ Pendente | | — (sem enum/checkpoint) |
+| 7. Romper Contato | ⏳ Pendente | | `egress`/`return_to_base` ⏳ (disabled) |
+| 8. Debriefing | ⏳ Pendente | | — (terminal, não é ponto de retomada) |
+
+> O código tem 10 enums (`TAKEOFF, FORM_UP, NAVIGATE, TARGET_RUN, TARGET_RUN_ANALYSIS, TARGET_IDENTIFIED, ATTACK_TARGET, EGRESS, RETURN_TO_BASE, DEBRIEFING`). `FORM_UP` é um checkpoint operacional interno que não existe no design de 8 estados; Reconhecimento foi subdividido; Supressão e Reação Alemã ainda não têm enum. Na v1, a perda de piloto e o contador de mortes são persistidos no save a cada morte; game over/vitória mantêm o arquivo em disco, porém **Continuar** fica oculto (apenas **Novo Jogo** apaga o save). A auditoria final cobre **576 checks em 8 suítes** (ver [`docs/EVIDENCIA_CHECKPOINTS.md`](EVIDENCIA_CHECKPOINTS.md)). Detalhes do registro e do backlog em [`docs/PLANO_CHECKPOINTS.md`](PLANO_CHECKPOINTS.md).
