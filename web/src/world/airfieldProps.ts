@@ -1,0 +1,628 @@
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import type { AssetLoader } from '../render/assetLoader.ts';
+import { PALETTE } from '../render/palette.ts';
+import { getPiaveCenterZ, samplePoValleyHeight } from './poValley.ts';
+
+function normalizeForMerge(geo: THREE.BufferGeometry): THREE.BufferGeometry {
+  const nonIndexed = geo.index ? geo.toNonIndexed() : geo.clone();
+  nonIndexed.deleteAttribute('uv');
+  if (!nonIndexed.attributes.normal) {
+    nonIndexed.computeVertexNormals();
+  }
+  return nonIndexed;
+}
+
+function mergeList(geos: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  const normalized = geos.map(normalizeForMerge);
+  const merged = mergeGeometries(normalized, false);
+  for (const g of normalized) g.dispose();
+  for (const g of geos) g.dispose();
+  if (!merged) {
+    throw new Error('Failed to merge airfield prop geometries');
+  }
+  return merged;
+}
+
+function disposeGroupGeometries(group: THREE.Object3D): void {
+  const geometries = new Set<THREE.BufferGeometry>();
+  group.traverse((child) => {
+    if (child instanceof THREE.Mesh) {
+      geometries.add(child.geometry);
+    }
+  });
+  for (const g of geometries) g.dispose();
+}
+
+function addTransformedBox(
+  target: THREE.BufferGeometry[],
+  w: number,
+  h: number,
+  d: number,
+  x: number,
+  y: number,
+  z: number,
+  rx = 0,
+  ry = 0,
+  rz = 0,
+): void {
+  const box = new THREE.BoxGeometry(w, h, d);
+  const m = new THREE.Matrix4().compose(
+    new THREE.Vector3(x, y, z),
+    new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, rz)),
+    new THREE.Vector3(1, 1, 1),
+  );
+  box.applyMatrix4(m);
+  target.push(box);
+}
+
+function addSandbagArc(
+  target: THREE.BufferGeometry[],
+  cx: number,
+  cz: number,
+  radius: number,
+  segments: number,
+): void {
+  for (let i = 0; i < segments; i += 1) {
+    const angle = (i / segments) * Math.PI * 1.45 - 0.3;
+    const bx = cx + Math.cos(angle) * radius;
+    const bz = cz + Math.sin(angle) * radius;
+    addTransformedBox(target, 1.8, 0.95, 0.85, bx, 0.48, bz, 0, -angle + Math.PI / 2, 0);
+  }
+}
+
+function addGableRoof(
+  target: THREE.BufferGeometry[],
+  w: number,
+  ridgeHeight: number,
+  d: number,
+  x: number,
+  baseY: number,
+  z: number,
+): void {
+  const shape = new THREE.Shape();
+  shape.moveTo(-w * 0.52, 0);
+  shape.lineTo(w * 0.52, 0);
+  shape.lineTo(0, ridgeHeight);
+  shape.closePath();
+
+  const extrude = new THREE.ExtrudeGeometry(shape, {
+    depth: d * 1.03,
+    bevelEnabled: false,
+  });
+  extrude.translate(x, baseY, z - d * 0.515);
+  target.push(extrude);
+}
+
+function colorGeometry(geo: THREE.BufferGeometry, hex: number): THREE.BufferGeometry {
+  const out = normalizeForMerge(geo);
+  geo.dispose();
+  const count = out.attributes.position!.count;
+  const col = new THREE.Color(hex);
+  const arr = new Float32Array(count * 3);
+  for (let i = 0; i < count; i += 1) {
+    arr[i * 3] = col.r;
+    arr[i * 3 + 1] = col.g;
+    arr[i * 3 + 2] = col.b;
+  }
+  out.setAttribute('color', new THREE.BufferAttribute(arr, 3));
+  return out;
+}
+
+function addColoredBox(
+  target: THREE.BufferGeometry[],
+  w: number,
+  h: number,
+  d: number,
+  x: number,
+  y: number,
+  z: number,
+  hex: number,
+  ry = 0,
+): void {
+  const box = new THREE.BoxGeometry(w, h, d);
+  if (ry !== 0) box.rotateY(ry);
+  box.translate(x, y, z);
+  target.push(colorGeometry(box, hex));
+}
+
+function createRedWhiteWindsockMesh(): THREE.Mesh {
+  const bands: THREE.BufferGeometry[] = [];
+  const colors = [0xc94a38, 0xe6dec8, 0xc94a38, 0xe6dec8];
+  const segLen = 3.1 / colors.length;
+  for (let i = 0; i < colors.length; i += 1) {
+    const r0 = THREE.MathUtils.lerp(0.48, 0.16, i / colors.length);
+    const r1 = THREE.MathUtils.lerp(0.48, 0.16, (i + 1) / colors.length);
+    const seg = new THREE.CylinderGeometry(r1, r0, segLen, 7, 1, true);
+    seg.rotateZ(-Math.PI / 2);
+    seg.translate(segLen * (i + 0.5), 0, 0);
+    bands.push(colorGeometry(seg, colors[i]!));
+  }
+  const merged = mergeGeometries(bands, false);
+  for (const b of bands) b.dispose();
+  if (!merged) {
+    throw new Error('Failed to merge striped windsock geometry');
+  }
+  const mat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.85,
+    metalness: 0.0,
+    flatShading: true,
+    side: THREE.DoubleSide,
+  });
+  return new THREE.Mesh(merged, mat);
+}
+
+function createAirfieldChurchAndProps(): THREE.Mesh {
+  // Italian church w/ terracotta bell spire + 2 cottages behind hangars, plus supply crates,
+  // yellow-black road barriers, and faceted boulders (1 merged vertex-colored mesh = +1 DC).
+  const parts: THREE.BufferGeometry[] = [];
+  const stucco = PALETTE.villagePlasterA;
+  const stuccoWarm = PALETTE.villagePlasterB;
+  const stoneBase = PALETTE.villageStoneBase;
+  const roofTerracotta = PALETTE.villageRoofA;
+  const roofDark = 0x5c4738;
+  const shutterGreen = PALETTE.villageTrim;
+  const crateWood = 0x9b7448;
+  const barrierYellow = 0xd19e2b;
+  const barrierBlack = 0x2a2826;
+  const boulderColor = 0x6b6958;
+
+  // 1) Airfield Italian church behind the primary hangar (+X = 82, z = -608)
+  const cx = 82;
+  const cz = -608;
+  addColoredBox(parts, 12.5, 1.4, 15.5, cx, 0.7, cz, stoneBase);
+  addColoredBox(parts, 12.0, 8.6, 15.0, cx, 5.7, cz, stucco);
+  const churchRoof = new THREE.ConeGeometry(10.8, 4.4, 4);
+  churchRoof.rotateY(Math.PI / 4);
+  churchRoof.scale(0.95, 1, 1.18);
+  churchRoof.translate(cx, 12.2, cz);
+  parts.push(colorGeometry(churchRoof, roofTerracotta));
+  // Dark wooden arched doorway facing runway (-X) + shutter accents
+  addColoredBox(parts, 0.5, 3.2, 2.4, cx - 6.0, 2.2, cz, 0x3b342e);
+  addColoredBox(parts, 12.3, 1.5, 7.2, cx, 6.2, cz, shutterGreen);
+  // Tiered bell tower spire rising above the nave
+  addColoredBox(parts, 3.6, 8.5, 3.6, cx - 2.6, 14.5, cz - 3.6, stuccoWarm);
+  addColoredBox(parts, 3.9, 1.2, 3.9, cx - 2.6, 18.8, cz - 3.6, roofDark);
+  const spire = new THREE.ConeGeometry(2.1, 7.2, 6);
+  spire.translate(cx - 2.6, 22.8, cz - 3.6);
+  parts.push(colorGeometry(spire, roofDark));
+
+  // 2) Two Italian stucco cottages flanking the church behind the hangars
+  const cottages = [
+    { x: 84, z: -584, w: 10.5, h: 6.0, d: 8.5, ry: 0.08 },
+    { x: 80, z: -562, w: 9.2, h: 5.4, d: 7.8, ry: -0.06 },
+  ];
+  for (const cot of cottages) {
+    addColoredBox(parts, cot.w + 0.4, 1.1, cot.d + 0.4, cot.x, 0.55, cot.z, stoneBase, cot.ry);
+    addColoredBox(parts, cot.w, cot.h, cot.d, cot.x, 1.1 + cot.h * 0.5, cot.z, stuccoWarm, cot.ry);
+    addColoredBox(parts, cot.w + 0.25, 1.3, cot.d * 0.55, cot.x, 1.1 + cot.h * 0.58, cot.z, shutterGreen, cot.ry);
+    const cRoof = new THREE.ConeGeometry(Math.max(cot.w, cot.d) * 0.78, 3.2, 4);
+    cRoof.rotateY(Math.PI / 4 + cot.ry);
+    cRoof.translate(cot.x, 1.1 + cot.h + 1.6, cot.z);
+    parts.push(colorGeometry(cRoof, roofTerracotta));
+  }
+
+  // 3) Stacked wooden supply crates (#9B7448) along hangar apron & watchtower
+  const crateStacks: Array<[number, number, number]> = [
+    [35, -618, 0.2],
+    [37, -598, -0.15],
+    [38, -578, 0.35],
+    [40, -548, 0.1],
+    [32, -634, -0.25],
+  ];
+  for (const [kx, kz, rot] of crateStacks) {
+    addColoredBox(parts, 1.8, 1.6, 1.8, kx, 0.8, kz, crateWood, rot);
+    addColoredBox(parts, 1.5, 1.3, 1.5, kx + 1.9, 0.65, kz + 0.4, 0x87643d, rot + 0.3);
+    addColoredBox(parts, 1.3, 1.2, 1.3, kx + 0.3, 2.2, kz + 0.1, crateWood, rot - 0.2);
+  }
+
+  // 4) Yellow-black striped road barriers (#D19E2B / #2A2826) marking apron edges
+  const barriers: Array<[number, number, number]> = [
+    [25, -622, 0.04],
+    [25, -592, -0.05],
+    [26, -556, 0.08],
+    [26, -520, -0.03],
+  ];
+  for (const [bx, bz, rot] of barriers) {
+    addColoredBox(parts, 0.9, 1.25, 4.4, bx, 0.62, bz, barrierYellow, rot);
+    for (const offset of [-1.2, 0, 1.2]) {
+      addColoredBox(parts, 0.96, 1.05, 0.55, bx, 0.68, bz + offset, barrierBlack, rot);
+    }
+  }
+
+  // 5) Faceted low-poly field boulders (#6B6958) along runway shoulders
+  const boulders: Array<[number, number, number]> = [
+    [23, -664, 1.35],
+    [25, -662, 0.95],
+    [24, -606, 1.2],
+    [23, -574, 1.4],
+    [25, -540, 1.1],
+    [-25, -646, 1.3],
+    [-27, -602, 1.45],
+    [-24, -550, 1.15],
+  ];
+  for (const [rx, rz, rs] of boulders) {
+    const rock = new THREE.DodecahedronGeometry(rs, 0);
+    rock.scale(1.15, 0.72, 1.0);
+    rock.rotateY(rx * 0.7);
+    rock.translate(rx, rs * 0.42, rz);
+    parts.push(colorGeometry(rock, boulderColor));
+  }
+
+  const merged = mergeGeometries(parts, false);
+  for (const p of parts) p.dispose();
+  if (!merged) {
+    throw new Error('Failed to merge airfield church and props');
+  }
+  const mat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.92,
+    metalness: 0.02,
+    flatShading: true,
+  });
+  const mesh = new THREE.Mesh(merged, mat);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  return mesh;
+}
+
+export function createAirfieldStructures(assetLoader?: AssetLoader): THREE.Group {
+  const group = new THREE.Group();
+
+  const woodMat = new THREE.MeshStandardMaterial({
+    color: 0xa89474,
+    roughness: 0.92,
+    metalness: 0.0,
+    flatShading: true,
+  });
+  const roofMat = new THREE.MeshStandardMaterial({
+    color: 0x4a4640,
+    roughness: 0.88,
+    metalness: 0.08,
+    flatShading: true,
+  });
+  const darkMat = new THREE.MeshStandardMaterial({
+    color: PALETTE.hangarDark,
+    roughness: 0.94,
+    metalness: 0.05,
+    flatShading: true,
+  });
+  const tentMat = new THREE.MeshStandardMaterial({
+    color: PALETTE.tentCanvas,
+    roughness: 0.92,
+    metalness: 0.0,
+    flatShading: true,
+  });
+
+  // Procedural canvas tents + parked airfield trucks + sandbag revetments + drums + windsock pole (2 DC)
+  const tentGeos: THREE.BufferGeometry[] = [];
+  const truckDarkGeos: THREE.BufferGeometry[] = [];
+  const tents = [
+    { x: 34, z: -644, w: 7.5, h: 2.2, d: 9.5 },
+    { x: 46, z: -640, w: 6.5, h: 2.0, d: 8.0 },
+    { x: 44, z: -504, w: 6.0, h: 1.9, d: 7.5 },
+  ];
+  for (const t of tents) {
+    addTransformedBox(tentGeos, t.w, t.h, t.d, t.x, t.h * 0.5, t.z);
+    addGableRoof(tentGeos, t.w, 1.8, t.d, t.x, t.h, t.z);
+  }
+  const trucks = [
+    { x: 30, z: -612, ry: 0.28 },
+    { x: 34, z: -603, ry: 0.12 },
+  ];
+  for (const tr of trucks) {
+    const cos = Math.cos(tr.ry);
+    const sin = Math.sin(tr.ry);
+    addTransformedBox(tentGeos, 2.3, 1.8, 4.4, tr.x, 1.5, tr.z, 0, tr.ry, 0);
+    addTransformedBox(
+      tentGeos,
+      2.1,
+      1.3,
+      1.7,
+      tr.x + sin * 2.5,
+      1.25,
+      tr.z + cos * 2.5,
+      0,
+      tr.ry,
+      0,
+    );
+    addTransformedBox(truckDarkGeos, 2.5, 0.8, 0.8, tr.x - sin * 1.4, 0.45, tr.z - cos * 1.4, 0, tr.ry, 0);
+    addTransformedBox(truckDarkGeos, 2.5, 0.8, 0.8, tr.x + sin * 1.9, 0.45, tr.z + cos * 1.9, 0, tr.ry, 0);
+  }
+
+  // Sandbag perimeter pits & fuel drums along the hangar apron
+  addSandbagArc(tentGeos, 27, -631, 4.2, 7);
+  addSandbagArc(tentGeos, 29, -568, 4.5, 7);
+  const drumClusters: Array<[number, number]> = [
+    [34, -580],
+    [35.2, -579],
+    [34.5, -577.8],
+    [36, -542],
+    [37.2, -541],
+  ];
+  for (const [dx, dz] of drumClusters) {
+    const drum = new THREE.CylinderGeometry(0.45, 0.45, 1.15, 7);
+    drum.translate(dx, 0.58, dz);
+    truckDarkGeos.push(drum);
+  }
+
+  // Windsock mast beside runway edge (+X side, visible from takeoff)
+  const poleX = 22;
+  const poleZ = -652;
+  const poleGeo = new THREE.CylinderGeometry(0.08, 0.12, 7.6, 5);
+  poleGeo.translate(poleX, 3.8, poleZ);
+  truckDarkGeos.push(poleGeo);
+
+  const tentMesh = new THREE.Mesh(mergeList(tentGeos), tentMat);
+  tentMesh.castShadow = true;
+  tentMesh.receiveShadow = true;
+  const truckDarkMesh = new THREE.Mesh(mergeList(truckDarkGeos), darkMat);
+  group.add(tentMesh, truckDarkMesh);
+
+  // Animated red-and-white striped windsock cone (+1 DC, animated in worldScene.ts)
+  const sockPivot = new THREE.Group();
+  sockPivot.name = 'airfield_windsock';
+  sockPivot.position.set(poleX, 7.35, poleZ);
+  sockPivot.add(createRedWhiteWindsockMesh());
+  group.add(sockPivot);
+
+  // Airfield church + cottages behind hangars, supply crates, yellow-black barriers, boulders (+1 DC)
+  group.add(createAirfieldChurchAndProps());
+
+  // Two wooden hangars on the +X apron (proxy mounted synchronously, swapped with hangar01.glb)
+  const hangarSpecs = [
+    { x: 50, z: -590, w: 22, h: 7.5, d: 34, glbScale: [1.35, 1.35, 1.55] as const },
+    { x: 54, z: -535, w: 20, h: 7.0, d: 30, glbScale: [1.25, 1.25, 1.45] as const },
+  ];
+  const hangarProxyGroup = new THREE.Group();
+  const hWoodGeos: THREE.BufferGeometry[] = [];
+  const hRoofGeos: THREE.BufferGeometry[] = [];
+  const hDarkGeos: THREE.BufferGeometry[] = [];
+  for (const h of hangarSpecs) {
+    addTransformedBox(hWoodGeos, h.w, h.h, h.d, h.x, h.h * 0.5, h.z);
+    addGableRoof(hRoofGeos, h.w, 4.2, h.d, h.x, h.h, h.z);
+    addTransformedBox(hDarkGeos, 0.8, h.h * 0.72, h.d * 0.56, h.x - h.w * 0.5 - 0.1, h.h * 0.36, h.z);
+  }
+  const hWoodMesh = new THREE.Mesh(mergeList(hWoodGeos), woodMat);
+  hWoodMesh.castShadow = true;
+  hWoodMesh.receiveShadow = true;
+  const hRoofMesh = new THREE.Mesh(mergeList(hRoofGeos), roofMat);
+  hRoofMesh.castShadow = true;
+  hRoofMesh.receiveShadow = true;
+  const hDarkMesh = new THREE.Mesh(mergeList(hDarkGeos), darkMat);
+  hangarProxyGroup.add(hWoodMesh, hRoofMesh, hDarkMesh);
+  group.add(hangarProxyGroup);
+
+  // Watchtower in front of the primary hangar (proxy mounted synchronously, swapped with tower.glb)
+  const tx = 36;
+  const tz = -626;
+  const towerProxyGroup = new THREE.Group();
+  const tWoodGeos: THREE.BufferGeometry[] = [];
+  const tRoofGeos: THREE.BufferGeometry[] = [];
+  const tDarkGeos: THREE.BufferGeometry[] = [];
+  const legOffsets = [
+    [-2.4, -2.4],
+    [2.4, -2.4],
+    [-2.4, 2.4],
+    [2.4, 2.4],
+  ] as const;
+  for (const [lx, lz] of legOffsets) {
+    addTransformedBox(tWoodGeos, 0.45, 11, 0.45, tx + lx, 5.5, tz + lz);
+  }
+  addTransformedBox(tWoodGeos, 5.6, 0.35, 5.6, tx, 4.2, tz);
+  addTransformedBox(tWoodGeos, 6.4, 0.45, 6.4, tx, 8.6, tz);
+  addTransformedBox(tWoodGeos, 5.0, 2.2, 5.0, tx, 9.9, tz);
+  addTransformedBox(tDarkGeos, 5.2, 1.1, 5.2, tx, 10.3, tz);
+  addGableRoof(tRoofGeos, 6.6, 1.9, 6.6, tx, 11.1, tz);
+
+  const tWoodMesh = new THREE.Mesh(mergeList(tWoodGeos), woodMat);
+  tWoodMesh.castShadow = true;
+  tWoodMesh.receiveShadow = true;
+  const tRoofMesh = new THREE.Mesh(mergeList(tRoofGeos), roofMat);
+  tRoofMesh.castShadow = true;
+  tRoofMesh.receiveShadow = true;
+  const tDarkMesh = new THREE.Mesh(mergeList(tDarkGeos), darkMat);
+  towerProxyGroup.add(tWoodMesh, tRoofMesh, tDarkMesh);
+  group.add(towerProxyGroup);
+
+  if (assetLoader) {
+    void assetLoader
+      .loadAssetOrProxy('hangar01', () => new THREE.Group())
+      .then((loaded) => {
+        if (loaded.source !== 'glb') return;
+        group.remove(hangarProxyGroup);
+        disposeGroupGeometries(hangarProxyGroup);
+
+        for (let i = 0; i < hangarSpecs.length; i += 1) {
+          const spec = hangarSpecs[i]!;
+          const hangarObj = i === 0 ? loaded.object : loaded.object.clone(true);
+          hangarObj.position.set(spec.x, 0.08, spec.z);
+          hangarObj.scale.set(spec.glbScale[0], spec.glbScale[1], spec.glbScale[2]);
+          group.add(hangarObj);
+        }
+      });
+
+    void assetLoader
+      .loadAssetOrProxy('tower', () => new THREE.Group())
+      .then((loaded) => {
+        if (loaded.source !== 'glb') return;
+        group.remove(towerProxyGroup);
+        disposeGroupGeometries(towerProxyGroup);
+
+        loaded.object.position.set(tx, 0.08, tz);
+        group.add(loaded.object);
+      });
+  }
+
+  return group;
+}
+
+function seededRand(seed: number): () => number {
+  let s = seed >>> 0;
+  return () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
+
+export function createAutumnFoliage(): THREE.Group {
+  const group = new THREE.Group();
+  const rand = seededRand(19441106);
+
+  interface TreeSpot {
+    x: number;
+    z: number;
+    scale: number;
+    type: 'poplar' | 'cypress';
+  }
+
+  const spots: TreeSpot[] = [];
+
+  // Trimmed left-runway hero trees so they frame the apron without crowding the chase camera.
+  const heroAirfield: Array<[number, number, number, 'poplar' | 'cypress']> = [
+    [34, -656, 0.88, 'poplar'],
+    [40, -662, 0.96, 'poplar'],
+    [30, -640, 0.92, 'cypress'],
+    [44, -616, 0.9, 'poplar'],
+    [62, -610, 1.05, 'poplar'],
+    [33, -552, 0.95, 'cypress'],
+    [66, -565, 1.05, 'poplar'],
+    [40, -482, 0.92, 'cypress'],
+    [54, -470, 1.08, 'poplar'],
+    [-72, -570, 1.0, 'cypress'],
+    [-82, -558, 1.1, 'poplar'],
+    [-95, -545, 1.05, 'poplar'],
+    [-112, -520, 1.15, 'poplar'],
+  ];
+
+  for (const [x, z, scale, type] of heroAirfield) {
+    spots.push({ x, z, scale, type });
+  }
+
+  // Dense Po Valley groves (120 clusters, ~550 trees total) packed into the same 3 InstancedMeshes.
+  for (let cluster = 0; cluster < 120; cluster += 1) {
+    const isRiverbank = cluster < 46;
+    const cx = isRiverbank ? (rand() - 0.5) * 2100 : (rand() - 0.5) * 2600;
+    const cz = isRiverbank
+      ? getPiaveCenterZ(cx) + (rand() < 0.5 ? -1 : 1) * (158 + rand() * 95)
+      : -720 + rand() * 3650;
+
+    if (Math.abs(cx) < 78 && cz > -760 && cz < 180) continue;
+    if (Math.abs(cx - 80) < 38 && cz > 2010 && cz < 2890) continue;
+    if (Math.abs(cz - getPiaveCenterZ(cx)) < 145) continue;
+
+    const count = 4 + Math.floor(rand() * 4);
+    for (let i = 0; i < count; i += 1) {
+      const tx = cx + (rand() - 0.5) * 68;
+      const tz = cz + (rand() - 0.5) * 68;
+      if (Math.abs(tx) < 55 && tz > -750 && tz < 170) continue;
+      if (Math.abs(tx - 80) < 34 && tz > 2010 && tz < 2890) continue;
+      if (Math.abs(tz - getPiaveCenterZ(tx)) < 140) continue;
+      spots.push({
+        x: tx,
+        z: tz,
+        scale: 0.85 + rand() * 0.72,
+        type: rand() < 0.3 ? 'cypress' : 'poplar',
+      });
+    }
+  }
+
+  const poplars = spots.filter((s) => s.type === 'poplar');
+  const cypresses = spots.filter((s) => s.type === 'cypress');
+
+  const trunkGeo = new THREE.CylinderGeometry(0.32, 0.52, 4.2, 5);
+  trunkGeo.translate(0, 2.1, 0);
+  const trunkMat = new THREE.MeshStandardMaterial({
+    color: PALETTE.trunkBrown,
+    roughness: 0.94,
+    metalness: 0.0,
+    flatShading: true,
+  });
+  const trunksMesh = new THREE.InstancedMesh(trunkGeo, trunkMat, spots.length);
+  trunksMesh.castShadow = true;
+
+  const crownGeo = new THREE.IcosahedronGeometry(3.2, 1);
+  const crownMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.9,
+    metalness: 0.0,
+    flatShading: true,
+  });
+  const poplarCrowns = new THREE.InstancedMesh(crownGeo, crownMat, poplars.length * 2);
+  poplarCrowns.castShadow = true;
+  poplarCrowns.receiveShadow = true;
+
+  const cypressGeo = new THREE.ConeGeometry(2.1, 13.5, 6);
+  cypressGeo.translate(0, 7.6, 0);
+  const cypressMat = new THREE.MeshStandardMaterial({
+    color: PALETTE.cypressGreen,
+    roughness: 0.9,
+    metalness: 0.0,
+    flatShading: true,
+  });
+  const cypressMesh = new THREE.InstancedMesh(cypressGeo, cypressMat, cypresses.length);
+  cypressMesh.castShadow = true;
+  cypressMesh.receiveShadow = true;
+
+  const dummy = new THREE.Object3D();
+  const autumnPalette = [
+    new THREE.Color(PALETTE.poplarWarm),
+    new THREE.Color(PALETTE.poplarDark),
+    new THREE.Color(PALETTE.poplarGold),
+  ];
+
+  for (let i = 0; i < spots.length; i += 1) {
+    const s = spots[i]!;
+    const groundY = samplePoValleyHeight(s.x, s.z);
+    dummy.position.set(s.x, groundY, s.z);
+    dummy.rotation.set(0, rand() * Math.PI * 2, 0);
+    dummy.scale.setScalar(s.scale);
+    dummy.updateMatrix();
+    trunksMesh.setMatrixAt(i, dummy.matrix);
+  }
+  trunksMesh.instanceMatrix.needsUpdate = true;
+
+  let crownIdx = 0;
+  for (const p of poplars) {
+    const groundY = samplePoValleyHeight(p.x, p.z);
+    const colA = autumnPalette[Math.floor(rand() * autumnPalette.length)]!;
+    const colB = autumnPalette[Math.floor(rand() * autumnPalette.length)]!;
+
+    dummy.position.set(p.x, groundY + 5.6 * p.scale, p.z);
+    dummy.rotation.set(rand() * 0.4, rand() * Math.PI * 2, rand() * 0.4);
+    dummy.scale.set(p.scale * 1.05, p.scale * 1.15, p.scale * 1.05);
+    dummy.updateMatrix();
+    poplarCrowns.setMatrixAt(crownIdx, dummy.matrix);
+    poplarCrowns.setColorAt(crownIdx, colA);
+    crownIdx += 1;
+
+    dummy.position.set(
+      p.x + (rand() - 0.5) * 2.2 * p.scale,
+      groundY + 7.8 * p.scale,
+      p.z + (rand() - 0.5) * 2.2 * p.scale,
+    );
+    dummy.rotation.set(rand() * 0.5, rand() * Math.PI * 2, rand() * 0.5);
+    dummy.scale.set(p.scale * 0.78, p.scale * 0.85, p.scale * 0.78);
+    dummy.updateMatrix();
+    poplarCrowns.setMatrixAt(crownIdx, dummy.matrix);
+    poplarCrowns.setColorAt(crownIdx, colB);
+    crownIdx += 1;
+  }
+  poplarCrowns.instanceMatrix.needsUpdate = true;
+  if (poplarCrowns.instanceColor) poplarCrowns.instanceColor.needsUpdate = true;
+
+  for (let i = 0; i < cypresses.length; i += 1) {
+    const c = cypresses[i]!;
+    const groundY = samplePoValleyHeight(c.x, c.z);
+    dummy.position.set(c.x, groundY, c.z);
+    dummy.rotation.set(0, rand() * Math.PI * 2, 0);
+    dummy.scale.set(c.scale * 0.85, c.scale * (0.95 + rand() * 0.3), c.scale * 0.85);
+    dummy.updateMatrix();
+    cypressMesh.setMatrixAt(i, dummy.matrix);
+  }
+  cypressMesh.instanceMatrix.needsUpdate = true;
+
+  group.add(trunksMesh, poplarCrowns, cypressMesh);
+  return group;
+}

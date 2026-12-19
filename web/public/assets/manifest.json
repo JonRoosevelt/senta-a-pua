@@ -1,0 +1,109 @@
+{
+  "schema": 1,
+  "assets": {
+    "p47": {
+      "url": "./assets/p47.glb",
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "rotationDeg": [
+        0,
+        180,
+        0
+      ]
+    },
+    "bf109": {
+      "url": "./assets/bf109.glb",
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "rotationDeg": [
+        0,
+        180,
+        0
+      ]
+    },
+    "railway_bridge": {
+      "url": "./assets/railway_bridge.glb",
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "rotationDeg": [
+        0,
+        0,
+        0
+      ]
+    },
+    "steam_train": {
+      "url": "./assets/steam_train.glb",
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "rotationDeg": [
+        0,
+        0,
+        0
+      ]
+    },
+    "boxcar": {
+      "url": "./assets/boxcar.glb",
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "rotationDeg": [
+        0,
+        0,
+        0
+      ]
+    },
+    "flak88": {
+      "url": "./assets/flak88.glb",
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "rotationDeg": [
+        0,
+        0,
+        0
+      ]
+    },
+    "hangar01": {
+      "url": "./assets/hangar01.glb",
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "rotationDeg": [
+        0,
+        0,
+        0
+      ]
+    },
+    "tower": {
+      "url": "./assets/tower.glb",
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "rotationDeg": [
+        0,
+        0,
+        0
+      ]
+    }
+  }
+}

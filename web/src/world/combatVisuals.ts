@@ -1,0 +1,1755 @@
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import {
+  BOMB_CONFIG,
+  EXPLOSION_VISUALS,
+  TARGETS_CONFIG,
+  TRAIN_CONFIG,
+  TRUCKS_CONFIG,
+  WEAPONS_CONFIG,
+  WINGMEN_CONFIG,
+} from '../combat/config.ts';
+import { trainCars, type CombatState, type ExplosionEvent } from '../combat/targets.ts';
+import { clamp, lerp, quatFromEulerYXZDeg, quatSlerp, smoothstep } from '../core/math.ts';
+import { createRng, randomInSphere } from '../core/rng.ts';
+import type { WorldRenderState } from '../core/state.ts';
+import type { AssetLoader } from '../render/assetLoader.ts';
+import { PALETTE } from '../render/palette.ts';
+import { createP47Proxy } from './p47Proxy.ts';
+
+interface PuffDesc {
+  dx: number;
+  dy: number;
+  dz: number;
+  scatter: number;
+  size0: number;
+  size1: number;
+  delay: number;
+  life: number;
+  rise: number;
+  hot: boolean;
+}
+
+interface FlakResidue {
+  id: number;
+  pos: { x: number; y: number; z: number };
+  bornSimSec: number;
+  seed: number;
+  puffs: PuffDesc[];
+  sparks: Array<{ dx: number; dy: number; dz: number; len: number }>;
+}
+
+interface ContrailSeg {
+  ax: number;
+  ay: number;
+  az: number;
+  bx: number;
+  by: number;
+  bz: number;
+  bornSec: number;
+}
+
+const EXPLOSION_PUFF_CAPACITY = 192;
+const FLAK_FX_CAPACITY = 160;
+const AA_TRACER_CAPACITY = 112;
+const FLAK_FLASH_CAPACITY = 32;
+const FIRE_CORE_CAPACITY = 32;
+const SMOKE_PUFF_CAPACITY = 176;
+const FLAK_TOWER_DECK_Y = 8.4;
+const GERMAN_DEPOT_POS = { x: 560, y: 1.5, z: 2980 } as const;
+const CONTRAIL_CAPACITY = 96;
+const CONTRAIL_LIFE_SEC = 0.75;
+const FLAK_CLOUD_LIFE_SEC = 3.4;
+const PILLAR_SMOKE_PUFFS = 10;
+const PILLAR_SMOKE_PERIOD_SEC = 5.5;
+const FLAK_SMOKE_PUFFS = 5;
+const FLAK_SMOKE_PERIOD_SEC = 4.0;
+const WIND_X = 3.2;
+const WIND_Z = 1.4;
+
+const FIRE_STOPS: ReadonlyArray<[number, number]> = [
+  [0, 0xfff6d0],
+  [0.16, 0xffc23a],
+  [0.4, 0xe2531d],
+  [0.6, 0x5a3324],
+  [1, 0x2a2725],
+];
+const FLAK_STOPS: ReadonlyArray<[number, number]> = [
+  [0, 0x221b18],
+  [0.14, 0x1b1c1e],
+  [0.58, 0x2a2c2f],
+  [1, 0x3d4044],
+];
+const SMOKE_STOPS: ReadonlyArray<[number, number]> = [
+  [0, 0x231f1d],
+  [0.5, 0x3d3835],
+  [1, 0x76706a],
+];
+
+const FIRE_COLORS = FIRE_STOPS.map(([, hex]) => new THREE.Color(hex));
+const FLAK_COLORS = FLAK_STOPS.map(([, hex]) => new THREE.Color(hex));
+const SMOKE_COLORS = SMOKE_STOPS.map(([, hex]) => new THREE.Color(hex));
+
+const ZERO_MATRIX = new THREE.Matrix4().makeScale(0, 0, 0);
+const UNIT_Z = new THREE.Vector3(0, 0, 1);
+const tmpObj = new THREE.Object3D();
+const tmpQuat = new THREE.Quaternion();
+const tmpColor = new THREE.Color();
+const tmpDir = new THREE.Vector3();
+const tmpVecA = new THREE.Vector3();
+const tmpVecB = new THREE.Vector3();
+
+function sampleStops(
+  colors: readonly THREE.Color[],
+  stops: ReadonlyArray<[number, number]>,
+  t: number,
+  out: THREE.Color,
+): THREE.Color {
+  const clamped = clamp(t, 0, 1);
+  for (let i = 0; i < stops.length - 1; i += 1) {
+    const a = stops[i]!;
+    const b = stops[i + 1]!;
+    if (clamped <= b[0]) {
+      const local = (clamped - a[0]) / Math.max(1e-6, b[0] - a[0]);
+      return out.lerpColors(colors[i]!, colors[i + 1]!, local);
+    }
+  }
+  return out.copy(colors[colors.length - 1]!);
+}
+
+function normalizeGeometry(geo: THREE.BufferGeometry): THREE.BufferGeometry {
+  const out = geo.index ? geo.toNonIndexed() : geo.clone();
+  out.deleteAttribute('uv');
+  if (!out.attributes.normal) out.computeVertexNormals();
+  return out;
+}
+
+function coloredPart(geo: THREE.BufferGeometry, hex: number): THREE.BufferGeometry {
+  const out = normalizeGeometry(geo);
+  geo.dispose();
+  const count = out.attributes.position!.count;
+  const col = new THREE.Color(hex);
+  const arr = new Float32Array(count * 3);
+  for (let i = 0; i < count; i += 1) {
+    arr[i * 3] = col.r;
+    arr[i * 3 + 1] = col.g;
+    arr[i * 3 + 2] = col.b;
+  }
+  out.setAttribute('color', new THREE.BufferAttribute(arr, 3));
+  return out;
+}
+
+function mergeColored(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  const merged = mergeGeometries(parts, false);
+  for (const p of parts) p.dispose();
+  if (!merged) throw new Error('Failed to merge combat visual geometry');
+  return merged;
+}
+
+function createBf109ProxyGeometry(): THREE.BufferGeometry {
+  // Local forward = -Z, up = +Y (matches player aircraft convention).
+  const body = 0x59614f;
+  const belly = 0x9aa9b4;
+  const yellow = 0xe0b020;
+  const glass = 0x26323c;
+  const black = 0x1b1c1d;
+  const parts: THREE.BufferGeometry[] = [];
+
+  const front = new THREE.CylinderGeometry(0.7, 0.62, 3.0, 7);
+  front.rotateX(Math.PI / 2);
+  front.translate(0, 0.05, -0.9);
+  parts.push(coloredPart(front, body));
+
+  const rear = new THREE.CylinderGeometry(0.62, 0.2, 3.8, 7);
+  rear.rotateX(Math.PI / 2);
+  rear.translate(0, 0.05, 2.5);
+  parts.push(coloredPart(rear, body));
+
+  const bellyBox = new THREE.BoxGeometry(1.0, 0.42, 3.4);
+  bellyBox.translate(0, -0.5, -0.7);
+  parts.push(coloredPart(bellyBox, belly));
+
+  const cowl = new THREE.CylinderGeometry(0.62, 0.74, 0.95, 8);
+  cowl.rotateX(Math.PI / 2);
+  cowl.translate(0, 0.05, -2.45);
+  parts.push(coloredPart(cowl, yellow));
+
+  const spinner = new THREE.ConeGeometry(0.26, 0.62, 7);
+  spinner.rotateX(-Math.PI / 2);
+  spinner.translate(0, 0.05, -3.22);
+  parts.push(coloredPart(spinner, yellow));
+
+  for (const side of [-1, 1]) {
+    const wing = new THREE.BoxGeometry(3.2, 0.16, 1.9);
+    wing.rotateZ(side * 0.06);
+    wing.translate(side * 2.35, -0.3, -0.95);
+    parts.push(coloredPart(wing, body));
+
+    const tip = new THREE.BoxGeometry(0.95, 0.13, 1.5);
+    tip.rotateZ(side * 0.06);
+    tip.translate(side * 4.3, -0.18, -0.8);
+    parts.push(coloredPart(tip, body));
+
+    const cross = new THREE.BoxGeometry(0.8, 0.04, 0.8);
+    cross.translate(side * 3.55, -0.2, -0.9);
+    parts.push(coloredPart(cross, black));
+
+    const blade = new THREE.BoxGeometry(0.14, 2.9, 0.06);
+    blade.rotateZ(side * 0.75);
+    blade.translate(0, 0.05, -3.36);
+    parts.push(coloredPart(blade, black));
+  }
+
+  const tailplane = new THREE.BoxGeometry(2.9, 0.12, 0.95);
+  tailplane.translate(0, 0.26, 4.3);
+  parts.push(coloredPart(tailplane, body));
+
+  const fin = new THREE.BoxGeometry(0.15, 1.55, 1.05);
+  fin.translate(0, 0.95, 4.25);
+  parts.push(coloredPart(fin, body));
+
+  const rudderTip = new THREE.BoxGeometry(0.16, 0.42, 0.72);
+  rudderTip.translate(0, 1.72, 4.38);
+  parts.push(coloredPart(rudderTip, yellow));
+
+  const canopy = new THREE.SphereGeometry(0.5, 7, 5, 0, Math.PI * 2, 0, Math.PI * 0.55);
+  canopy.scale(0.85, 0.95, 2.0);
+  canopy.translate(0, 0.6, 0.35);
+  parts.push(coloredPart(canopy, glass));
+
+  const fairing = new THREE.BoxGeometry(0.5, 0.4, 1.9);
+  fairing.translate(0, 0.55, 2.1);
+  parts.push(coloredPart(fairing, body));
+
+  return mergeColored(parts);
+}
+
+function createFlakGunGeometry(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const steel = 0x565c50;
+  const dark = 0x3c4139;
+
+  const platform = new THREE.BoxGeometry(6.4, 0.8, 6.4);
+  platform.translate(0, 0.4, 0);
+  parts.push(coloredPart(platform, dark));
+
+  const pedestal = new THREE.CylinderGeometry(1.4, 2.0, 1.7, 8);
+  pedestal.translate(0, 1.65, 0);
+  parts.push(coloredPart(pedestal, steel));
+
+  const barrel = new THREE.CylinderGeometry(0.22, 0.34, 8.0, 6);
+  barrel.rotateX(-0.95);
+  barrel.translate(0, 4.6, -2.6);
+  parts.push(coloredPart(barrel, steel));
+
+  for (const side of [-1, 1]) {
+    const shield = new THREE.BoxGeometry(0.14, 2.3, 2.1);
+    shield.translate(side * 1.65, 2.9, 0);
+    parts.push(coloredPart(shield, steel));
+  }
+
+  return mergeColored(parts);
+}
+
+function createBombGeometry(): THREE.BufferGeometry {
+  // Long axis along +Z so orientation can map +Z onto velocity.
+  const parts: THREE.BufferGeometry[] = [];
+  const olive = 0x474b37;
+  const band = 0xe0b020;
+  const dark = 0x2a2c2e;
+
+  const bodyGeo = new THREE.CylinderGeometry(0.36, 0.4, 1.9, 8);
+  bodyGeo.rotateX(Math.PI / 2);
+  bodyGeo.translate(0, 0, 0.15);
+  parts.push(coloredPart(bodyGeo, olive));
+
+  const nose = new THREE.ConeGeometry(0.36, 0.95, 8);
+  nose.rotateX(Math.PI / 2);
+  nose.translate(0, 0, 1.57);
+  parts.push(coloredPart(nose, dark));
+
+  const stripe = new THREE.CylinderGeometry(0.375, 0.385, 0.26, 8);
+  stripe.rotateX(Math.PI / 2);
+  stripe.translate(0, 0, 0.45);
+  parts.push(coloredPart(stripe, band));
+
+  for (let i = 0; i < 4; i += 1) {
+    const fin = new THREE.BoxGeometry(0.07, 0.62, 0.72);
+    fin.translate(0, 0.5, -0.85);
+    fin.rotateZ((i * Math.PI) / 2);
+    parts.push(coloredPart(fin, dark));
+  }
+  return mergeColored(parts);
+}
+
+function createLocoGeometry(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const black = 0x1e2022;
+  const steel = 0x3a3f44;
+  const smoker = 0x2b2d2b;
+  const headlamp = 0xe0b020;
+
+  const chassis = new THREE.BoxGeometry(3.4, 0.9, 15.6);
+  chassis.translate(0, -1.0, 0);
+  parts.push(coloredPart(chassis, black));
+
+  const boiler = new THREE.CylinderGeometry(1.35, 1.35, 8.6, 10);
+  boiler.rotateX(Math.PI / 2);
+  boiler.translate(0, 0.85, -2.8);
+  parts.push(coloredPart(boiler, smoker));
+
+  const smokebox = new THREE.CylinderGeometry(1.5, 1.5, 1.1, 10);
+  smokebox.rotateX(Math.PI / 2);
+  smokebox.translate(0, 0.85, -7.0);
+  parts.push(coloredPart(smokebox, black));
+
+  const chimney = new THREE.CylinderGeometry(0.42, 0.56, 1.7, 8);
+  chimney.translate(0, 2.6, -5.4);
+  parts.push(coloredPart(chimney, black));
+
+  const dome = new THREE.SphereGeometry(0.7, 8, 6, 0, Math.PI * 2, 0, Math.PI / 2);
+  dome.translate(0, 2.0, -1.2);
+  parts.push(coloredPart(dome, steel));
+
+  const cab = new THREE.BoxGeometry(3.6, 3.0, 4.4);
+  cab.translate(0, 1.9, 4.6);
+  parts.push(coloredPart(cab, smoker));
+
+  const roof = new THREE.BoxGeometry(4.0, 0.35, 5.0);
+  roof.translate(0, 3.55, 4.6);
+  parts.push(coloredPart(roof, black));
+
+  const lamp = new THREE.BoxGeometry(0.5, 0.5, 0.3);
+  lamp.translate(0, 2.0, -7.6);
+  parts.push(coloredPart(lamp, headlamp));
+
+  for (const z of [-5.6, -2.2, 1.2, 4.6]) {
+    for (const side of [-1, 1]) {
+      const wheel = new THREE.CylinderGeometry(0.85, 0.85, 0.35, 10);
+      wheel.rotateZ(Math.PI / 2);
+      wheel.translate(side * 1.65, -1.65, z);
+      parts.push(coloredPart(wheel, steel));
+    }
+  }
+  return mergeColored(parts);
+}
+
+function createBoxcarGeometry(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const body = 0x5b4a3a;
+  const roof = 0x3d3329;
+  const black = 0x1e2022;
+  const steel = 0x34383c;
+  const stencil = 0xd8cfb4;
+
+  const chassis = new THREE.BoxGeometry(3.2, 0.55, 13.8);
+  chassis.translate(0, -1.25, 0);
+  parts.push(coloredPart(chassis, black));
+
+  const shell = new THREE.BoxGeometry(3.3, 3.1, 13.4);
+  shell.translate(0, 0.55, 0);
+  parts.push(coloredPart(shell, body));
+
+  const roofGeo = new THREE.CylinderGeometry(1.8, 1.8, 13.5, 8, 1, false, 0, Math.PI);
+  roofGeo.rotateX(Math.PI / 2);
+  roofGeo.rotateZ(Math.PI / 2);
+  roofGeo.scale(1, 1, 0.55);
+  roofGeo.translate(0, 2.1, 0);
+  parts.push(coloredPart(roofGeo, roof));
+
+  for (const side of [-1, 1]) {
+    const door = new THREE.BoxGeometry(0.12, 2.3, 3.2);
+    door.translate(side * 1.68, 0.5, 0);
+    parts.push(coloredPart(door, stencil));
+    for (const z of [-4.6, 4.6]) {
+      const wheel = new THREE.CylinderGeometry(0.72, 0.72, 0.3, 9);
+      wheel.rotateZ(Math.PI / 2);
+      wheel.translate(side * 1.55, -1.5, z);
+      parts.push(coloredPart(wheel, steel));
+    }
+  }
+  return mergeColored(parts);
+}
+
+function createTruckGeometry(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const olive = 0x4f5540;
+  const canvas = 0x6b6450;
+  const black = 0x1d1f20;
+  const glass = 0x2a3742;
+
+  const cab = new THREE.BoxGeometry(2.3, 1.7, 2.0);
+  cab.translate(0, 1.35, -2.4);
+  parts.push(coloredPart(cab, olive));
+
+  const hood = new THREE.BoxGeometry(2.0, 1.0, 1.2);
+  hood.translate(0, 1.0, -3.8);
+  parts.push(coloredPart(hood, olive));
+
+  const windshield = new THREE.BoxGeometry(2.0, 0.55, 0.14);
+  windshield.translate(0, 1.8, -3.42);
+  parts.push(coloredPart(windshield, glass));
+
+  const bed = new THREE.BoxGeometry(2.5, 0.35, 4.6);
+  bed.translate(0, 1.0, 0.9);
+  parts.push(coloredPart(bed, olive));
+
+  const tarp = new THREE.BoxGeometry(2.4, 1.7, 4.3);
+  tarp.translate(0, 1.95, 0.9);
+  parts.push(coloredPart(tarp, canvas));
+
+  for (const z of [-3.0, 0.3, 2.4]) {
+    for (const side of [-1, 1]) {
+      const wheel = new THREE.CylinderGeometry(0.58, 0.58, 0.36, 9);
+      wheel.rotateZ(Math.PI / 2);
+      wheel.translate(side * 1.2, 0.55, z);
+      parts.push(coloredPart(wheel, black));
+    }
+  }
+  return mergeColored(parts);
+}
+
+function createFlakBunkerGeometry(): THREE.BufferGeometry {
+  // 2-story elevated concrete/timber Flak 88 tower (8.4 m deck, Panels 3-4 of master storyboard)
+  // paired with a low concrete Regelbau casemate (#78756E) + sandbag parapet (#B8A37E).
+  const parts: THREE.BufferGeometry[] = [];
+  const concrete = 0x78756e;
+  const concreteLight = 0x8a867e;
+  const timber = 0x4a3d31;
+  const slit = 0x0d0e10;
+  const sandbag = PALETTE.sandbag;
+
+  // Lower battered concrete tower shaft (y = 0 .. 6.2 m)
+  const lowerShaft = new THREE.CylinderGeometry(4.4, 5.4, 6.2, 4);
+  lowerShaft.rotateY(Math.PI / 4);
+  lowerShaft.translate(0, 3.1, 0);
+  parts.push(coloredPart(lowerShaft, concrete));
+
+  // Corner concrete buttresses on the tower base
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      const btr = new THREE.BoxGeometry(1.3, 4.4, 1.3);
+      btr.rotateZ(sx * 0.18);
+      btr.rotateX(sz * -0.18);
+      btr.translate(sx * 3.55, 2.1, sz * 3.55);
+      parts.push(coloredPart(btr, concreteLight));
+    }
+  }
+
+  // Recessed firing slits on the lower tower story
+  const frontSlit = new THREE.BoxGeometry(3.4, 0.85, 0.5);
+  frontSlit.translate(0, 3.6, -3.55);
+  parts.push(coloredPart(frontSlit, slit));
+  const sideSlitT = new THREE.BoxGeometry(0.5, 0.85, 3.4);
+  sideSlitT.translate(3.55, 3.6, 0);
+  parts.push(coloredPart(sideSlitT, slit));
+
+  // Upper concrete collar + cantilevered gun deck slab (top at y = FLAK_TOWER_DECK_Y = 8.4 m)
+  const upperStory = new THREE.BoxGeometry(7.2, 1.6, 7.2);
+  upperStory.translate(0, 7.0, 0);
+  parts.push(coloredPart(upperStory, concreteLight));
+
+  const deckSlab = new THREE.BoxGeometry(8.4, 0.65, 8.4);
+  deckSlab.translate(0, 8.1, 0);
+  parts.push(coloredPart(deckSlab, timber));
+
+  // Timber & sandbag parapet ring around the elevated gun deck (y = 8.4 .. 9.6 m)
+  const parapetSides: Array<[number, number, number, number]> = [
+    [0, -4.0, 8.2, 0.65],
+    [0, 4.0, 8.2, 0.65],
+    [-4.0, 0, 0.65, 7.2],
+    [4.0, 0, 0.65, 7.2],
+  ];
+  for (const [px, pz, pw, pd] of parapetSides) {
+    const rail = new THREE.BoxGeometry(pw, 1.15, pd);
+    rail.translate(px, 8.95, pz);
+    parts.push(coloredPart(rail, sandbag));
+  }
+
+  // Adjacent low Regelbau ammo bunker beside the tower base
+  const bx = 8.4;
+  const bz = 3.2;
+  const body = new THREE.BoxGeometry(5.2, 2.7, 4.4);
+  body.translate(bx, 1.35, bz);
+  parts.push(coloredPart(body, concrete));
+  const roof = new THREE.BoxGeometry(6.0, 0.75, 5.2);
+  roof.translate(bx, 3.0, bz);
+  parts.push(coloredPart(roof, concreteLight));
+  const slitGeo = new THREE.BoxGeometry(2.8, 0.65, 0.4);
+  slitGeo.translate(bx, 1.65, bz - 2.15);
+  parts.push(coloredPart(slitGeo, slit));
+
+  return mergeColored(parts);
+}
+
+function buildPuffDescs(event: ExplosionEvent): PuffDesc[] {
+  const visual = EXPLOSION_VISUALS[event.kind]!;
+  const rng = createRng(event.seed);
+  const puffs: PuffDesc[] = [];
+  const isFlak = event.kind === 'flak';
+  for (let i = 0; i < visual.puffs; i += 1) {
+    const dir = randomInSphere(rng, 1);
+    const radial = isFlak
+      ? rng.range(0.14, 0.36) * event.radius
+      : rng.range(0.4, 0.95) * event.radius;
+    const sizeJitter = rng.range(0.75, 1.25);
+    puffs.push({
+      dx: dir.x * radial,
+      dy: (isFlak ? dir.y : Math.max(-0.35, dir.y)) * radial,
+      dz: dir.z * radial,
+      // Normalized initial offset fraction (previously multiplied by event.radius, flinging puffs 100+ m).
+      scatter: rng.range(0.08, 0.24),
+      size0: (isFlak ? 1.8 : event.radius * 0.17) * sizeJitter,
+      size1: (isFlak ? 4.2 : event.radius * 0.4) * sizeJitter,
+      delay: rng.range(0, event.durationSec * 0.14),
+      life: event.durationSec * rng.range(0.65, 0.94),
+      rise: isFlak ? rng.range(1.2, 3.0) : event.radius * rng.range(0.25, 0.7),
+      hot: !isFlak || i === 0,
+    });
+  }
+  return puffs;
+}
+
+export class CombatVisuals {
+  private readonly playerTracers: THREE.InstancedMesh;
+  private readonly enemyTracers: THREE.InstancedMesh;
+  private readonly bombs: THREE.InstancedMesh;
+  private readonly explosionPuffs: THREE.InstancedMesh;
+  private readonly flakFx: THREE.InstancedMesh;
+  private readonly aaTracers: THREE.InstancedMesh;
+  private readonly flakFlash: THREE.InstancedMesh;
+  private readonly fireCores: THREE.InstancedMesh;
+  private readonly smokePuffs: THREE.InstancedMesh;
+  private readonly flakGuns: THREE.InstancedMesh;
+  private readonly flakBunkers: THREE.InstancedMesh;
+  private readonly trainLoco: THREE.InstancedMesh;
+  private readonly trainBoxcars: THREE.InstancedMesh;
+  private readonly trucks: THREE.InstancedMesh;
+  private readonly bf109: THREE.Group;
+  private readonly bf109ProxyMesh: THREE.Mesh;
+  private readonly wingmenGroups: THREE.Group[] = [];
+  private readonly wingmenProxies: THREE.Object3D[] = [];
+  private readonly wingPropBlurs: THREE.InstancedMesh;
+  private readonly contrails: THREE.InstancedMesh;
+  private readonly contrailSegs: ContrailSeg[] = [];
+  private readonly prevWingTips = new Map<string, { lx: number; ly: number; lz: number; rx: number; ry: number; rz: number; valid: boolean }>();
+  private flakGlbNodes: THREE.Object3D[] | null = null;
+  private locoGlbNode: THREE.Group | null = null;
+  private boxcarGlbNodes: THREE.Group[] | null = null;
+  private readonly piers: THREE.InstancedMesh | null;
+  private readonly pierBaseMatrices: THREE.Matrix4[] = [];
+  private readonly pillarHidden: boolean[] = [false, false, false];
+  private readonly flakHidden: boolean[] = [];
+  private readonly flakBunkerVisible: boolean[] = [];
+  private readonly burstPuffs = new Map<number, PuffDesc[]>();
+  private readonly flakResidues: FlakResidue[] = [];
+  private readonly seenFlakIds = new Set<number>();
+  private readonly shellBornAt = new WeakMap<object, number>();
+  private readonly tracerLength: number;
+
+  constructor(scene: THREE.Scene, assetLoader?: AssetLoader) {
+    this.tracerLength = Math.max(4, WEAPONS_CONFIG.bulletSpeed * 0.016);
+
+    const tracerGeo = new THREE.BoxGeometry(1, 1, 1);
+    const playerTracerMat = new THREE.MeshBasicMaterial({
+      color: 0xffd24a,
+      toneMapped: false,
+      transparent: true,
+      opacity: 0.95,
+      depthWrite: false,
+    });
+    this.playerTracers = new THREE.InstancedMesh(
+      tracerGeo,
+      playerTracerMat,
+      WEAPONS_CONFIG.bulletPoolSize,
+    );
+    this.playerTracers.frustumCulled = false;
+    this.playerTracers.renderOrder = 5;
+    this.zeroAll(this.playerTracers);
+    scene.add(this.playerTracers);
+
+    const enemyTracerMat = new THREE.MeshBasicMaterial({
+      color: 0xff5a2a,
+      toneMapped: false,
+      transparent: true,
+      opacity: 0.95,
+      depthWrite: false,
+    });
+    this.enemyTracers = new THREE.InstancedMesh(
+      tracerGeo,
+      enemyTracerMat,
+      WEAPONS_CONFIG.enemyBulletPoolSize,
+    );
+    this.enemyTracers.frustumCulled = false;
+    this.enemyTracers.renderOrder = 5;
+    this.zeroAll(this.enemyTracers);
+    scene.add(this.enemyTracers);
+
+    const bombMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      flatShading: true,
+      roughness: 0.78,
+      metalness: 0.12,
+    });
+    this.bombs = new THREE.InstancedMesh(createBombGeometry(), bombMat, BOMB_CONFIG.poolSize);
+    this.bombs.frustumCulled = false;
+    this.zeroAll(this.bombs);
+    scene.add(this.bombs);
+
+    const puffGeo = new THREE.IcosahedronGeometry(1, 0);
+    const puffMat = new THREE.MeshBasicMaterial({ toneMapped: false });
+    this.explosionPuffs = new THREE.InstancedMesh(puffGeo, puffMat, EXPLOSION_PUFF_CAPACITY);
+    this.explosionPuffs.frustumCulled = false;
+    this.zeroAll(this.explosionPuffs);
+    this.initInstanceColors(this.explosionPuffs);
+    scene.add(this.explosionPuffs);
+
+    const flakPuffGeo = new THREE.IcosahedronGeometry(1, 1);
+    const flakPuffMat = new THREE.MeshStandardMaterial({
+      flatShading: true,
+      roughness: 0.96,
+      metalness: 0.0,
+      emissive: 0x101113,
+    });
+    this.flakFx = new THREE.InstancedMesh(flakPuffGeo, flakPuffMat, FLAK_FX_CAPACITY);
+    this.flakFx.frustumCulled = false;
+    this.zeroAll(this.flakFx);
+    this.initInstanceColors(this.flakFx);
+    scene.add(this.flakFx);
+
+    // Rising ground-to-air AA tracer streaks + radial burst shrapnel needles (replaces warnRings).
+    const aaTracerMat = new THREE.MeshBasicMaterial({
+      toneMapped: false,
+      transparent: true,
+      opacity: 0.94,
+      depthWrite: false,
+    });
+    this.aaTracers = new THREE.InstancedMesh(tracerGeo, aaTracerMat, AA_TRACER_CAPACITY);
+    this.aaTracers.frustumCulled = false;
+    this.aaTracers.renderOrder = 5;
+    this.zeroAll(this.aaTracers);
+    this.initInstanceColors(this.aaTracers);
+    scene.add(this.aaTracers);
+
+    // Spiky white-orange detonation flash cores + Flak battery muzzle flashes.
+    const flashGeo = new THREE.OctahedronGeometry(1, 0);
+    const flashMat = new THREE.MeshBasicMaterial({
+      toneMapped: false,
+      transparent: true,
+      opacity: 0.96,
+      depthWrite: false,
+    });
+    this.flakFlash = new THREE.InstancedMesh(flashGeo, flashMat, FLAK_FLASH_CAPACITY);
+    this.flakFlash.frustumCulled = false;
+    this.flakFlash.renderOrder = 6;
+    this.zeroAll(this.flakFlash);
+    this.initInstanceColors(this.flakFlash);
+    scene.add(this.flakFlash);
+
+    // Flickering bright orange fire cores at the base of burning pillars, train cars & depots (+1 DC).
+    const fireCoreMat = new THREE.MeshBasicMaterial({ toneMapped: false });
+    this.fireCores = new THREE.InstancedMesh(flashGeo, fireCoreMat, FIRE_CORE_CAPACITY);
+    this.fireCores.frustumCulled = false;
+    this.fireCores.renderOrder = 4;
+    this.zeroAll(this.fireCores);
+    this.initInstanceColors(this.fireCores);
+    scene.add(this.fireCores);
+
+    this.smokePuffs = new THREE.InstancedMesh(puffGeo, puffMat.clone(), SMOKE_PUFF_CAPACITY);
+    this.smokePuffs.frustumCulled = false;
+    this.zeroAll(this.smokePuffs);
+    this.initInstanceColors(this.smokePuffs);
+    scene.add(this.smokePuffs);
+
+    const gunMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      flatShading: true,
+      roughness: 0.86,
+      metalness: 0.1,
+    });
+    this.flakGuns = new THREE.InstancedMesh(
+      createFlakGunGeometry(),
+      gunMat,
+      TARGETS_CONFIG.flakPositions.length,
+    );
+    this.flakGuns.frustumCulled = false;
+    for (let i = 0; i < TARGETS_CONFIG.flakPositions.length; i += 1) {
+      const def = TARGETS_CONFIG.flakPositions[i]!;
+      if (def.hidden) {
+        this.flakGuns.setMatrixAt(i, ZERO_MATRIX);
+        this.flakHidden.push(true);
+        continue;
+      }
+      tmpObj.position.set(def.pos.x, def.pos.y + FLAK_TOWER_DECK_Y, def.pos.z);
+      tmpObj.rotation.set(0, (i === 0 ? 0.25 : -0.35), 0);
+      tmpObj.scale.set(1, 1, 1);
+      tmpObj.updateMatrix();
+      this.flakGuns.setMatrixAt(i, tmpObj.matrix);
+      this.flakHidden.push(false);
+    }
+    this.flakGuns.instanceMatrix.needsUpdate = true;
+    scene.add(this.flakGuns);
+
+    this.flakBunkers = new THREE.InstancedMesh(
+      createFlakBunkerGeometry(),
+      gunMat,
+      TARGETS_CONFIG.flakPositions.length,
+    );
+    this.flakBunkers.frustumCulled = false;
+    for (let i = 0; i < TARGETS_CONFIG.flakPositions.length; i += 1) {
+      const def = TARGETS_CONFIG.flakPositions[i]!;
+      const visible = !def.hidden;
+      this.flakBunkerVisible.push(visible);
+      if (!visible) {
+        this.flakBunkers.setMatrixAt(i, ZERO_MATRIX);
+        continue;
+      }
+      tmpObj.position.set(def.pos.x, def.pos.y, def.pos.z);
+      tmpObj.rotation.set(0, i === 0 ? 0.25 : -0.35, 0);
+      tmpObj.scale.set(1, 1, 1);
+      tmpObj.updateMatrix();
+      this.flakBunkers.setMatrixAt(i, tmpObj.matrix);
+    }
+    this.flakBunkers.instanceMatrix.needsUpdate = true;
+    scene.add(this.flakBunkers);
+
+    this.trainLoco = new THREE.InstancedMesh(createLocoGeometry(), gunMat, 1);
+    this.trainLoco.frustumCulled = false;
+    this.zeroAll(this.trainLoco);
+    scene.add(this.trainLoco);
+
+    this.trainBoxcars = new THREE.InstancedMesh(
+      createBoxcarGeometry(),
+      gunMat,
+      TRAIN_CONFIG.boxcarCount,
+    );
+    this.trainBoxcars.frustumCulled = false;
+    this.zeroAll(this.trainBoxcars);
+    scene.add(this.trainBoxcars);
+
+    this.trucks = new THREE.InstancedMesh(createTruckGeometry(), gunMat, TRUCKS_CONFIG.count);
+    this.trucks.frustumCulled = false;
+    this.zeroAll(this.trucks);
+    scene.add(this.trucks);
+
+    // Wingmen (Ala 2 & Ala 3) reuse the cached p47.glb template (zero extra texture VRAM).
+    for (let i = 0; i < WINGMEN_CONFIG.defs.length; i += 1) {
+      const group = new THREE.Group();
+      group.visible = false;
+      const proxy = createP47Proxy();
+      group.add(proxy);
+      scene.add(group);
+      this.wingmenGroups.push(group);
+      this.wingmenProxies.push(proxy);
+    }
+
+    const propDiscGeo = new THREE.CircleGeometry(1.78, 18);
+    const propDiscMat = new THREE.MeshBasicMaterial({
+      color: 0x222426,
+      transparent: true,
+      opacity: 0.28,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.wingPropBlurs = new THREE.InstancedMesh(
+      propDiscGeo,
+      propDiscMat,
+      WINGMEN_CONFIG.defs.length,
+    );
+    this.wingPropBlurs.frustumCulled = false;
+    this.wingPropBlurs.renderOrder = 3;
+    this.zeroAll(this.wingPropBlurs);
+    scene.add(this.wingPropBlurs);
+
+    const contrailMat = new THREE.MeshBasicMaterial({
+      color: 0xe8eef5,
+      transparent: true,
+      opacity: 0.28,
+      depthWrite: false,
+    });
+    this.contrails = new THREE.InstancedMesh(tracerGeo, contrailMat, CONTRAIL_CAPACITY);
+    this.contrails.frustumCulled = false;
+    this.contrails.renderOrder = 4;
+    this.zeroAll(this.contrails);
+    scene.add(this.contrails);
+
+    const bf109Mat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      flatShading: true,
+      roughness: 0.82,
+      metalness: 0.1,
+    });
+    this.bf109ProxyMesh = new THREE.Mesh(createBf109ProxyGeometry(), bf109Mat);
+    this.bf109ProxyMesh.frustumCulled = false;
+    this.bf109 = new THREE.Group();
+    this.bf109.visible = false;
+    this.bf109.add(this.bf109ProxyMesh);
+    scene.add(this.bf109);
+
+    if (assetLoader) {
+      this.wireGlbModels(scene, assetLoader);
+    }
+
+    const pierObj = scene.getObjectByName('piave_bridge_piers');
+    this.piers = pierObj instanceof THREE.InstancedMesh ? pierObj : null;
+    if (this.piers) {
+      for (let i = 0; i < 3; i += 1) {
+        const m = new THREE.Matrix4();
+        this.piers.getMatrixAt(i, m);
+        this.pierBaseMatrices.push(m);
+      }
+    }
+  }
+
+  private wireGlbModels(scene: THREE.Scene, assetLoader: AssetLoader): void {
+    // Share the already-cached p47.glb template across Ala 2 & Ala 3 (zero extra VRAM).
+    void assetLoader
+      .loadAssetOrProxy('p47', () => new THREE.Group())
+      .then((loaded) => {
+        if (loaded.source !== 'glb') return;
+        for (let i = 0; i < this.wingmenGroups.length; i += 1) {
+          const group = this.wingmenGroups[i]!;
+          const proxy = this.wingmenProxies[i]!;
+          group.remove(proxy);
+          proxy.traverse((child) => {
+            if (child instanceof THREE.Mesh) {
+              child.geometry.dispose();
+              const mats = Array.isArray(child.material) ? child.material : [child.material];
+              for (const m of mats) m.dispose();
+            }
+          });
+          const model = i === 0 ? loaded.object : loaded.object.clone(true);
+          model.traverse((child) => {
+            if (child instanceof THREE.Mesh) child.frustumCulled = false;
+          });
+          group.add(model);
+        }
+      });
+
+    void assetLoader
+      .loadAssetOrProxy('bf109', () => new THREE.Group())
+      .then((loaded) => {
+        if (loaded.source !== 'glb') return;
+        this.bf109.remove(this.bf109ProxyMesh);
+        this.bf109ProxyMesh.geometry.dispose();
+        (this.bf109ProxyMesh.material as THREE.Material).dispose();
+        loaded.object.traverse((child) => {
+          if (child instanceof THREE.Mesh) child.frustumCulled = false;
+        });
+        this.bf109.add(loaded.object);
+      });
+
+    void assetLoader
+      .loadAssetOrProxy('flak88', () => new THREE.Group())
+      .then((loaded) => {
+        if (loaded.source !== 'glb') return;
+        const nodes: THREE.Object3D[] = [];
+        for (let i = 0; i < TARGETS_CONFIG.flakPositions.length; i += 1) {
+          const def = TARGETS_CONFIG.flakPositions[i]!;
+          const node = i === 0 ? loaded.object : loaded.object.clone(true);
+          node.position.set(def.pos.x, def.pos.y + FLAK_TOWER_DECK_Y, def.pos.z);
+          // Elevated Flak 88 barrel points along local -X; rotate -90 deg to aim south (-Z).
+          node.rotation.set(0, -Math.PI / 2 + (i === 0 ? 0.25 : -0.35), 0);
+          node.scale.setScalar(1.4);
+          node.visible = !this.flakHidden[i];
+          node.traverse((child) => {
+            if (child instanceof THREE.Mesh) child.frustumCulled = false;
+          });
+          scene.add(node);
+          nodes.push(node);
+        }
+        this.flakGlbNodes = nodes;
+        scene.remove(this.flakGuns);
+        this.flakGuns.geometry.dispose();
+      });
+
+    void assetLoader
+      .loadAssetOrProxy('steam_train', () => new THREE.Group())
+      .then((loaded) => {
+        if (loaded.source !== 'glb') return;
+        const wrapper = new THREE.Group();
+        wrapper.visible = false;
+        // steam_train.glb bottom is Y = 0 and nose is -X; offset -1.3 m to rest wheels on deck
+        // (16.4 - 1.3 = 15.1 m) and rotate +90 deg around Y so nose faces +Z along travel direction.
+        loaded.object.position.set(0, -1.3, 0);
+        loaded.object.rotation.set(0, Math.PI / 2, 0);
+        loaded.object.scale.set(0.92, 1.05, 1.15);
+        loaded.object.traverse((child) => {
+          if (child instanceof THREE.Mesh) child.frustumCulled = false;
+        });
+        wrapper.add(loaded.object);
+        scene.add(wrapper);
+        this.locoGlbNode = wrapper;
+        scene.remove(this.trainLoco);
+        this.trainLoco.geometry.dispose();
+      });
+
+    void assetLoader
+      .loadAssetOrProxy('boxcar', () => new THREE.Group())
+      .then((loaded) => {
+        if (loaded.source !== 'glb') return;
+        const nodes: THREE.Group[] = [];
+        for (let i = 0; i < TRAIN_CONFIG.boxcarCount; i += 1) {
+          const wrapper = new THREE.Group();
+          wrapper.visible = false;
+          const model = i === 0 ? loaded.object : loaded.object.clone(true);
+          // boxcar.glb is 10.53 x 4.98 x 3.62 m along X with bottom at Y = 0; scale to 13.9 m
+          // length and 5.08 m height to match TRAIN_CONFIG.boxcarSpacing (15.8 m) and locomotive.
+          model.position.set(0, -1.3, 0);
+          model.rotation.set(0, -Math.PI / 2, 0);
+          model.scale.set(1.32, 1.02, 1.15);
+          model.traverse((child) => {
+            if (child instanceof THREE.Mesh) child.frustumCulled = false;
+          });
+          wrapper.add(model);
+          scene.add(wrapper);
+          nodes.push(wrapper);
+        }
+        this.boxcarGlbNodes = nodes;
+        scene.remove(this.trainBoxcars);
+        this.trainBoxcars.geometry.dispose();
+      });
+  }
+
+  private zeroAll(mesh: THREE.InstancedMesh): void {
+    for (let i = 0; i < mesh.count; i += 1) {
+      mesh.setMatrixAt(i, ZERO_MATRIX);
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+  }
+
+  private initInstanceColors(mesh: THREE.InstancedMesh): void {
+    for (let i = 0; i < mesh.count; i += 1) {
+      mesh.setColorAt(i, tmpColor.setRGB(1, 1, 1));
+    }
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  }
+
+  sync(
+    combat: CombatState,
+    renderState: WorldRenderState,
+    alpha: number,
+    camera: THREE.PerspectiveCamera,
+  ): void {
+    const simTimeSec = renderState.simTimeSec;
+    this.syncTracers(combat);
+    this.syncBombs(combat);
+    this.syncExplosions(combat);
+    this.syncFlakFx(combat, simTimeSec, camera);
+    this.syncSmoke(combat, simTimeSec);
+    this.syncTrain(combat, alpha);
+    this.syncTrucks(combat, alpha);
+    this.syncFighter(combat, alpha);
+    this.syncWingmen(combat, simTimeSec, alpha);
+    this.syncContrails(combat, renderState, simTimeSec);
+    this.syncDestroyedTargets(combat);
+  }
+
+  private syncTrain(combat: CombatState, alpha: number): void {
+    const train = combat.train;
+    const loco = train.loco;
+    const locoVisible = train.started && !train.escaped && !loco.destroyed;
+    if (this.locoGlbNode) {
+      this.locoGlbNode.visible = locoVisible;
+      if (locoVisible) {
+        this.locoGlbNode.position.set(
+          loco.pos.x,
+          loco.pos.y,
+          lerp(loco.prevPos.z, loco.pos.z, alpha),
+        );
+      }
+    } else {
+      if (locoVisible) {
+        tmpObj.position.set(
+          loco.pos.x,
+          loco.pos.y,
+          lerp(loco.prevPos.z, loco.pos.z, alpha),
+        );
+        tmpObj.rotation.set(0, Math.PI, 0);
+        tmpObj.scale.set(1, 1, 1);
+        tmpObj.updateMatrix();
+        this.trainLoco.setMatrixAt(0, tmpObj.matrix);
+      } else {
+        this.trainLoco.setMatrixAt(0, ZERO_MATRIX);
+      }
+      this.trainLoco.instanceMatrix.needsUpdate = true;
+    }
+
+    if (this.boxcarGlbNodes) {
+      for (let i = 0; i < this.boxcarGlbNodes.length; i += 1) {
+        const car = train.boxcars[i];
+        const node = this.boxcarGlbNodes[i]!;
+        const visible = Boolean(train.started && !train.escaped && car && !car.destroyed);
+        node.visible = visible;
+        if (visible && car) {
+          node.position.set(car.pos.x, car.pos.y, lerp(car.prevPos.z, car.pos.z, alpha));
+        }
+      }
+    } else {
+      for (let i = 0; i < this.trainBoxcars.count; i += 1) {
+        const car = train.boxcars[i];
+        if (train.started && !train.escaped && car && !car.destroyed) {
+          tmpObj.position.set(car.pos.x, car.pos.y, lerp(car.prevPos.z, car.pos.z, alpha));
+          tmpObj.rotation.set(0, 0, 0);
+          tmpObj.scale.set(1, 1, 1);
+          tmpObj.updateMatrix();
+          this.trainBoxcars.setMatrixAt(i, tmpObj.matrix);
+        } else {
+          this.trainBoxcars.setMatrixAt(i, ZERO_MATRIX);
+        }
+      }
+      this.trainBoxcars.instanceMatrix.needsUpdate = true;
+    }
+  }
+
+  private syncTrucks(combat: CombatState, alpha: number): void {
+    for (let i = 0; i < this.trucks.count; i += 1) {
+      const truck = combat.trucks[i];
+      if (!combat.trucksStarted || !truck || !truck.active || truck.destroyed) {
+        this.trucks.setMatrixAt(i, ZERO_MATRIX);
+        continue;
+      }
+      tmpObj.position.set(
+        lerp(truck.prevPos.x, truck.pos.x, alpha),
+        truck.pos.y,
+        lerp(truck.prevPos.z, truck.pos.z, alpha),
+      );
+      tmpObj.rotation.set(0, truck.headingRad, 0);
+      tmpObj.scale.set(1, 1, 1);
+      tmpObj.updateMatrix();
+      this.trucks.setMatrixAt(i, tmpObj.matrix);
+    }
+    this.trucks.instanceMatrix.needsUpdate = true;
+  }
+
+  private syncTracers(combat: CombatState): void {
+    this.writeTracerPool(this.playerTracers, combat.playerBullets.items);
+    this.writeTracerPool(this.enemyTracers, combat.enemyBullets.items);
+  }
+
+  private writeTracerPool(
+    mesh: THREE.InstancedMesh,
+    bullets: ReadonlyArray<{ active: boolean; pos: { x: number; y: number; z: number }; vel: { x: number; y: number; z: number } }>,
+  ): void {
+    const len = this.tracerLength;
+    for (let i = 0; i < mesh.count; i += 1) {
+      const b = bullets[i];
+      if (!b || !b.active) {
+        mesh.setMatrixAt(i, ZERO_MATRIX);
+        continue;
+      }
+      tmpDir.set(b.vel.x, b.vel.y, b.vel.z);
+      if (tmpDir.lengthSq() < 1e-6) {
+        mesh.setMatrixAt(i, ZERO_MATRIX);
+        continue;
+      }
+      tmpDir.normalize();
+      tmpQuat.setFromUnitVectors(UNIT_Z, tmpDir);
+      tmpObj.position.set(b.pos.x, b.pos.y, b.pos.z);
+      tmpObj.quaternion.copy(tmpQuat);
+      tmpObj.scale.set(0.17, 0.17, len);
+      tmpObj.updateMatrix();
+      mesh.setMatrixAt(i, tmpObj.matrix);
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+  }
+
+  private syncBombs(combat: CombatState): void {
+    const items = combat.bombs.items;
+    for (let i = 0; i < this.bombs.count; i += 1) {
+      const b = items[i];
+      if (!b || !b.active) {
+        this.bombs.setMatrixAt(i, ZERO_MATRIX);
+        continue;
+      }
+      tmpDir.set(b.vel.x, b.vel.y, b.vel.z);
+      if (tmpDir.lengthSq() < 1e-6) tmpDir.set(0, -1, 0);
+      tmpDir.normalize();
+      tmpQuat.setFromUnitVectors(UNIT_Z, tmpDir);
+      tmpObj.position.set(b.pos.x, b.pos.y, b.pos.z);
+      tmpObj.quaternion.copy(tmpQuat);
+      tmpObj.scale.set(1.35, 1.35, 1.35);
+      tmpObj.updateMatrix();
+      this.bombs.setMatrixAt(i, tmpObj.matrix);
+    }
+    this.bombs.instanceMatrix.needsUpdate = true;
+  }
+
+  private syncExplosions(combat: CombatState): void {
+    const live = new Set<number>();
+    let cursor = 0;
+    const capacity = this.explosionPuffs.count;
+
+    for (const event of combat.explosions) {
+      live.add(event.id);
+      if (event.kind === 'flak') continue;
+      let puffs = this.burstPuffs.get(event.id);
+      if (!puffs) {
+        puffs = buildPuffDescs(event);
+        this.burstPuffs.set(event.id, puffs);
+      }
+      for (const puff of puffs) {
+        if (cursor >= capacity) break;
+        const age = event.ageSec - puff.delay;
+        if (age <= 0 || age >= puff.life) {
+          this.explosionPuffs.setMatrixAt(cursor, ZERO_MATRIX);
+          cursor += 1;
+          continue;
+        }
+        const t = age / puff.life;
+        const easeOut = 1 - (1 - t) * (1 - t);
+        const envelope = Math.min(1, t / 0.07) * (1 - smoothstep(0.72, 1, t));
+        const size = lerp(puff.size0, puff.size1, easeOut) * envelope;
+        const x = event.pos.x + puff.dx * (puff.scatter + 0.62 * easeOut);
+        const y = event.pos.y + puff.dy * (puff.scatter + 0.62 * easeOut) + puff.rise * t;
+        const z = event.pos.z + puff.dz * (puff.scatter + 0.62 * easeOut);
+        tmpObj.position.set(x, y, z);
+        tmpObj.rotation.set(t * 1.6 + event.seed, t * 1.1, 0);
+        tmpObj.scale.setScalar(Math.max(0.001, size));
+        tmpObj.updateMatrix();
+        this.explosionPuffs.setMatrixAt(cursor, tmpObj.matrix);
+        sampleStops(FIRE_COLORS, FIRE_STOPS, t, tmpColor);
+        this.explosionPuffs.setColorAt(cursor, tmpColor);
+        cursor += 1;
+      }
+    }
+    for (let i = cursor; i < capacity; i += 1) {
+      this.explosionPuffs.setMatrixAt(i, ZERO_MATRIX);
+    }
+    this.explosionPuffs.instanceMatrix.needsUpdate = true;
+    if (this.explosionPuffs.instanceColor) this.explosionPuffs.instanceColor.needsUpdate = true;
+
+    for (const id of this.burstPuffs.keys()) {
+      if (!live.has(id)) this.burstPuffs.delete(id);
+    }
+  }
+
+  private syncFlakFx(
+    combat: CombatState,
+    simTimeSec: number,
+    camera: THREE.PerspectiveCamera,
+  ): void {
+    let tracerCursor = 0;
+    let flashCursor = 0;
+    let puffCursor = 0;
+    const tracerCap = this.aaTracers.count;
+    const flashCap = this.flakFlash.count;
+    const puffCap = this.flakFx.count;
+
+    // Stage 0: Ground Flak battery muzzle flash + rising orange-red AA tracer streaks.
+    for (const shell of combat.flakShells) {
+      if (!shell.active) {
+        this.shellBornAt.delete(shell);
+        continue;
+      }
+      let born = this.shellBornAt.get(shell);
+      if (born === undefined) {
+        born = simTimeSec;
+        this.shellBornAt.set(shell, born);
+      }
+      const flightAge = Math.max(0, simTimeSec - born);
+
+      // Brief ground muzzle flash at elevated Flak tower gun deck when a round leaves the gun.
+      const srcFlak = combat.flaks[shell.sourceIndex];
+      if (srcFlak && !srcFlak.destroyed && flightAge < 0.14 && flashCursor < flashCap) {
+        const k = 1 - flightAge / 0.14;
+        tmpObj.position.set(
+          srcFlak.pos.x,
+          srcFlak.pos.y + FLAK_TOWER_DECK_Y + 3.0,
+          srcFlak.pos.z,
+        );
+        tmpObj.rotation.set(flightAge * 14, flightAge * 19, 0);
+        tmpObj.scale.setScalar(0.6 + 2.4 * k);
+        tmpObj.updateMatrix();
+        this.flakFlash.setMatrixAt(flashCursor, tmpObj.matrix);
+        this.flakFlash.setColorAt(flashCursor, tmpColor.setHex(k > 0.5 ? 0xfff8d8 : 0xff9b26));
+        flashCursor += 1;
+      }
+
+      // Staggered rising AA tracer pair stretched along shell velocity vector.
+      tmpDir.set(shell.vel.x, shell.vel.y, shell.vel.z);
+      if (tmpDir.lengthSq() > 1e-4) {
+        tmpDir.normalize();
+        tmpQuat.setFromUnitVectors(UNIT_Z, tmpDir);
+
+        if (tracerCursor < tracerCap) {
+          tmpObj.position.set(shell.pos.x, shell.pos.y, shell.pos.z);
+          tmpObj.quaternion.copy(tmpQuat);
+          tmpObj.scale.set(0.24, 0.24, 18);
+          tmpObj.updateMatrix();
+          this.aaTracers.setMatrixAt(tracerCursor, tmpObj.matrix);
+          this.aaTracers.setColorAt(tracerCursor, tmpColor.setHex(0xffcc55));
+          tracerCursor += 1;
+        }
+        if (tracerCursor < tracerCap) {
+          tmpObj.position.set(
+            shell.pos.x - tmpDir.x * 24,
+            shell.pos.y - tmpDir.y * 24,
+            shell.pos.z - tmpDir.z * 24,
+          );
+          tmpObj.quaternion.copy(tmpQuat);
+          tmpObj.scale.set(0.18, 0.18, 15);
+          tmpObj.updateMatrix();
+          this.aaTracers.setMatrixAt(tracerCursor, tmpObj.matrix);
+          this.aaTracers.setColorAt(tracerCursor, tmpColor.setHex(0xff5e2b));
+          tracerCursor += 1;
+        }
+      }
+    }
+
+    // Capture new flak bursts into a 3.4 s lingering visual residue list (no combat state mutation).
+    for (const event of combat.explosions) {
+      if (event.kind !== 'flak' || this.seenFlakIds.has(event.id)) continue;
+      this.seenFlakIds.add(event.id);
+      const puffs = buildPuffDescs(event);
+      const rng = createRng(event.seed ^ 0x51a7);
+      const sparks: Array<{ dx: number; dy: number; dz: number; len: number }> = [];
+      for (let s = 0; s < 6; s += 1) {
+        const d = randomInSphere(rng, 1);
+        sparks.push({ dx: d.x, dy: d.y, dz: d.z, len: rng.range(4.5, 9.5) });
+      }
+      this.flakResidues.push({
+        id: event.id,
+        pos: { x: event.pos.x, y: event.pos.y, z: event.pos.z },
+        bornSimSec: simTimeSec - event.ageSec,
+        seed: event.seed,
+        puffs,
+        sparks,
+      });
+      if (this.flakResidues.length > 16) {
+        this.flakResidues.shift();
+      }
+    }
+
+    // Prune expired residues (also clears on checkpoint reset when simTimeSec jumps backwards).
+    let writeIdx = 0;
+    for (let i = 0; i < this.flakResidues.length; i += 1) {
+      const res = this.flakResidues[i]!;
+      const age = simTimeSec - res.bornSimSec;
+      if (age >= 0 && age < FLAK_CLOUD_LIFE_SEC) {
+        this.flakResidues[writeIdx] = res;
+        writeIdx += 1;
+      }
+    }
+    this.flakResidues.length = writeIdx;
+
+    // Stage 1 (flash core + spark needles) & Stage 2-3 (lingering jagged charcoal inkblots).
+    for (const res of this.flakResidues) {
+      const age = simTimeSec - res.bornSimSec;
+
+      // Spiky dual-octahedron flash star (0.00 - 0.16 s), tightly capped & distance-faded near lens.
+      if (age < 0.16) {
+        const pop = age < 0.045 ? age / 0.045 : Math.max(0, 1 - (age - 0.045) / 0.115);
+        const distFlash = Math.hypot(
+          res.pos.x - camera.position.x,
+          res.pos.y - camera.position.y,
+          res.pos.z - camera.position.z,
+        );
+        const flashGuard = smoothstep(22, 55, distFlash);
+        const flashRadius = Math.min(5.2, lerp(1.1, 4.9, pop)) * flashGuard;
+        if (flashRadius > 0.1) {
+          for (let pair = 0; pair < 2 && flashCursor < flashCap; pair += 1) {
+            tmpObj.position.set(res.pos.x, res.pos.y, res.pos.z);
+            tmpObj.rotation.set(
+              res.seed + pair * 0.85,
+              res.seed * 0.7 + pair * 1.1,
+              pair * 0.65,
+            );
+            tmpObj.scale.set(
+              flashRadius * (pair === 0 ? 0.95 : 0.7),
+              flashRadius * (pair === 0 ? 1.12 : 0.88),
+              flashRadius * (pair === 0 ? 0.82 : 1.05),
+            );
+            tmpObj.updateMatrix();
+            this.flakFlash.setMatrixAt(flashCursor, tmpObj.matrix);
+            this.flakFlash.setColorAt(
+              flashCursor,
+              tmpColor.setHex(pair === 0 && age < 0.06 ? 0xfff8d8 : 0xff9b26),
+            );
+            flashCursor += 1;
+          }
+        }
+      }
+
+      // Shrapnel spark needles flying radially outward (0.00 - 0.22 s)
+      if (age < 0.22) {
+        const st = age / 0.22;
+        const travel = 4 + 20 * st;
+        for (const sp of res.sparks) {
+          if (tracerCursor >= tracerCap) break;
+          tmpDir.set(sp.dx, sp.dy, sp.dz).normalize();
+          tmpQuat.setFromUnitVectors(UNIT_Z, tmpDir);
+          tmpObj.position.set(
+            res.pos.x + tmpDir.x * travel,
+            res.pos.y + tmpDir.y * travel,
+            res.pos.z + tmpDir.z * travel,
+          );
+          tmpObj.quaternion.copy(tmpQuat);
+          tmpObj.scale.set(0.14, 0.14, sp.len * (1 - st * 0.55));
+          tmpObj.updateMatrix();
+          this.aaTracers.setMatrixAt(tracerCursor, tmpObj.matrix);
+          this.aaTracers.setColorAt(
+            tracerCursor,
+            tmpColor.setHex(st < 0.4 ? 0xffd27d : 0xff7722),
+          );
+          tracerCursor += 1;
+        }
+      }
+
+      // Lingering jagged charcoal-black smoke inkblots (0.04 - 3.40 s) with downwind shear
+      for (const puff of res.puffs) {
+        if (puffCursor >= puffCap) break;
+        const pAge = age - puff.delay * 0.4;
+        if (pAge <= 0.03 || pAge >= FLAK_CLOUD_LIFE_SEC) continue;
+        const t = pAge / FLAK_CLOUD_LIFE_SEC;
+        const expand = 1 - Math.pow(1 - Math.min(1, pAge / 0.35), 2);
+        const fade = t < 0.6 ? 1 : lerp(1, 0.14, (t - 0.6) / 0.4);
+        const shear = pAge * 1.8;
+        const px = res.pos.x + puff.dx * (puff.scatter + 0.55 * expand) + WIND_X * 0.35 * shear;
+        const py = res.pos.y + puff.dy * (puff.scatter + 0.55 * expand) + puff.rise * t;
+        const pz = res.pos.z + puff.dz * (puff.scatter + 0.55 * expand) + WIND_Z * 0.35 * shear;
+
+        const distToCam = Math.hypot(
+          px - camera.position.x,
+          py - camera.position.y,
+          pz - camera.position.z,
+        );
+        const camGuard = smoothstep(18, 42, distToCam);
+        const size = lerp(puff.size0, puff.size1, expand) * fade * camGuard;
+        if (size <= 0.08) continue;
+
+        tmpObj.position.set(px, py, pz);
+        tmpObj.rotation.set(t * 0.8 + res.seed, res.seed * 0.5, t * 0.6);
+        tmpObj.scale.setScalar(size);
+        tmpObj.updateMatrix();
+        this.flakFx.setMatrixAt(puffCursor, tmpObj.matrix);
+        sampleStops(FLAK_COLORS, FLAK_STOPS, t, tmpColor);
+        this.flakFx.setColorAt(puffCursor, tmpColor);
+        puffCursor += 1;
+      }
+    }
+
+    for (let i = tracerCursor; i < tracerCap; i += 1) this.aaTracers.setMatrixAt(i, ZERO_MATRIX);
+    this.aaTracers.instanceMatrix.needsUpdate = true;
+    if (this.aaTracers.instanceColor) this.aaTracers.instanceColor.needsUpdate = true;
+
+    for (let i = flashCursor; i < flashCap; i += 1) this.flakFlash.setMatrixAt(i, ZERO_MATRIX);
+    this.flakFlash.instanceMatrix.needsUpdate = true;
+    if (this.flakFlash.instanceColor) this.flakFlash.instanceColor.needsUpdate = true;
+
+    for (let i = puffCursor; i < puffCap; i += 1) this.flakFx.setMatrixAt(i, ZERO_MATRIX);
+    this.flakFx.instanceMatrix.needsUpdate = true;
+    if (this.flakFx.instanceColor) this.flakFx.instanceColor.needsUpdate = true;
+  }
+
+  private syncSmoke(combat: CombatState, simTimeSec: number): void {
+    let cursor = 0;
+    const capacity = this.smokePuffs.count;
+    let fireCursor = 0;
+    const fireCap = this.fireCores.count;
+
+    const writeFireCore = (x: number, y: number, z: number, baseScale: number, phaseOffset: number): void => {
+      for (let layer = 0; layer < 2 && fireCursor < fireCap; layer += 1) {
+        const flicker = 0.78 + 0.34 * Math.sin(simTimeSec * (11.5 + layer * 4.3) + phaseOffset);
+        const s = baseScale * (layer === 0 ? 1.0 : 0.62) * flicker;
+        tmpObj.position.set(x, y + layer * baseScale * 0.45, z);
+        tmpObj.rotation.set(simTimeSec * 2.1 + phaseOffset, simTimeSec * 3.4 + layer, phaseOffset);
+        tmpObj.scale.set(s * 0.85, s * 1.45, s * 0.85);
+        tmpObj.updateMatrix();
+        this.fireCores.setMatrixAt(fireCursor, tmpObj.matrix);
+        this.fireCores.setColorAt(
+          fireCursor,
+          tmpColor.setHex(layer === 0 ? 0xff7a1e : 0xfff0a8),
+        );
+        fireCursor += 1;
+      }
+    };
+
+    const writeColumn = (
+      baseX: number,
+      baseY: number,
+      baseZ: number,
+      ageSec: number,
+      puffCount: number,
+      periodSec: number,
+      rise: number,
+      size0: number,
+      size1: number,
+    ): void => {
+      const clock = Math.max(0, simTimeSec - ageSec);
+      for (let i = 0; i < puffCount; i += 1) {
+        if (cursor >= capacity) return;
+        const phase = ((clock / periodSec + i / puffCount) % 1 + 1) % 1;
+        const envelope = smoothstep(0, 0.08, phase) * (1 - smoothstep(0.8, 1, phase));
+        const size = lerp(size0, size1, phase) * envelope;
+        if (size <= 0.01) {
+          this.smokePuffs.setMatrixAt(cursor, ZERO_MATRIX);
+          cursor += 1;
+          continue;
+        }
+        const drift = phase * periodSec * 0.45;
+        tmpObj.position.set(
+          baseX + WIND_X * drift,
+          baseY + phase * rise,
+          baseZ + WIND_Z * drift,
+        );
+        tmpObj.rotation.set(phase * 2.2 + i, phase * 1.7, i * 0.9);
+        tmpObj.scale.setScalar(size);
+        tmpObj.updateMatrix();
+        this.smokePuffs.setMatrixAt(cursor, tmpObj.matrix);
+        sampleStops(SMOKE_COLORS, SMOKE_STOPS, phase, tmpColor);
+        this.smokePuffs.setColorAt(cursor, tmpColor);
+        cursor += 1;
+      }
+    };
+
+    for (const pillar of combat.pillars) {
+      if (!pillar.destroyed) continue;
+      writeFireCore(pillar.pos.x, pillar.pos.y + 6.5, pillar.pos.z, 5.2, pillar.index * 2.1);
+      writeColumn(
+        pillar.pos.x,
+        pillar.pos.y + 8,
+        pillar.pos.z,
+        pillar.destroyedAtSec,
+        PILLAR_SMOKE_PUFFS,
+        PILLAR_SMOKE_PERIOD_SEC,
+        150,
+        5,
+        30,
+      );
+    }
+    for (const flak of combat.flaks) {
+      if (!flak.destroyed) continue;
+      writeFireCore(flak.pos.x, flak.pos.y + FLAK_TOWER_DECK_Y + 1.2, flak.pos.z, 3.0, flak.index * 3.3);
+      writeColumn(
+        flak.pos.x,
+        flak.pos.y + FLAK_TOWER_DECK_Y + 1.5,
+        flak.pos.z,
+        flak.destroyedAtSec,
+        FLAK_SMOKE_PUFFS,
+        FLAK_SMOKE_PERIOD_SEC,
+        55,
+        2.4,
+        11,
+      );
+    }
+    if (combat.trucksStarted) {
+      for (const truck of combat.trucks) {
+        if (!truck.destroyed) continue;
+        writeColumn(
+          truck.pos.x,
+          truck.pos.y + 1.5,
+          truck.pos.z,
+          truck.destroyedAtSec,
+          4,
+          3.4,
+          34,
+          1.8,
+          7.5,
+        );
+      }
+    }
+    // Distant burning depots & recon smoke columns (visible from 1.5+ km).
+    for (let i = 0; i < combat.smokeColumns.length; i += 1) {
+      const col = combat.smokeColumns[i]!;
+      if (!col.active) continue;
+      const isDepot = col.kind === 'depot';
+      if (isDepot) {
+        writeFireCore(col.pos.x, col.pos.y + 2.2, col.pos.z, 4.4, i * 1.9);
+      }
+      writeColumn(
+        col.pos.x,
+        col.pos.y + (isDepot ? 4 : 3),
+        col.pos.z,
+        col.startedAtSec,
+        isDepot ? 9 : 6,
+        isDepot ? 5.6 : 4.2,
+        isDepot ? 175 : 95,
+        isDepot ? 4.5 : 2.6,
+        isDepot ? 26 : 14,
+      );
+    }
+
+    // Forward German scramble airstrip burning supply depot glow & plume (Panel 6).
+    writeFireCore(GERMAN_DEPOT_POS.x, GERMAN_DEPOT_POS.y + 1.8, GERMAN_DEPOT_POS.z, 3.8, 7.1);
+    writeColumn(
+      GERMAN_DEPOT_POS.x,
+      GERMAN_DEPOT_POS.y + 3,
+      GERMAN_DEPOT_POS.z,
+      0,
+      6,
+      5.0,
+      135,
+      3.5,
+      19,
+    );
+
+    // Live steam-train locomotive exhaust plume while crossing the Piave bridge.
+    if (combat.train.started && !combat.train.escaped && !combat.train.loco.destroyed) {
+      const loco = combat.train.loco;
+      writeColumn(
+        loco.pos.x,
+        loco.pos.y + 3.6,
+        loco.pos.z + 4.5,
+        combat.train.startedAtSec,
+        6,
+        2.6,
+        36,
+        1.5,
+        7.5,
+      );
+    }
+
+    if (combat.train.started) {
+      for (const car of trainCars(combat.train)) {
+        if (!car.destroyed || !car.destroyedPos) continue;
+        writeFireCore(car.destroyedPos.x, car.destroyedPos.y + 1.4, car.destroyedPos.z, 3.4, car.index * 2.7);
+        writeColumn(
+          car.destroyedPos.x,
+          car.destroyedPos.y + 1,
+          car.destroyedPos.z,
+          car.destroyedAtSec,
+          4,
+          3.0,
+          30,
+          2.2,
+          9,
+        );
+      }
+    }
+
+    for (let i = cursor; i < capacity; i += 1) {
+      this.smokePuffs.setMatrixAt(i, ZERO_MATRIX);
+    }
+    this.smokePuffs.instanceMatrix.needsUpdate = true;
+    if (this.smokePuffs.instanceColor) this.smokePuffs.instanceColor.needsUpdate = true;
+
+    for (let i = fireCursor; i < fireCap; i += 1) {
+      this.fireCores.setMatrixAt(i, ZERO_MATRIX);
+    }
+    this.fireCores.instanceMatrix.needsUpdate = true;
+    if (this.fireCores.instanceColor) this.fireCores.instanceColor.needsUpdate = true;
+  }
+
+  private syncFighter(combat: CombatState, alpha: number): void {
+    const f = combat.fighter;
+    if (!f.active || !f.alive) {
+      this.bf109.visible = false;
+      return;
+    }
+    this.bf109.visible = true;
+    this.bf109.position.set(
+      lerp(f.prevPos.x, f.pos.x, alpha),
+      lerp(f.prevPos.y, f.pos.y, alpha),
+      lerp(f.prevPos.z, f.pos.z, alpha),
+    );
+    const qa = quatFromEulerYXZDeg(f.prevRotationDeg.x, f.prevRotationDeg.y, f.prevRotationDeg.z);
+    const qb = quatFromEulerYXZDeg(f.rotationDeg.x, f.rotationDeg.y, f.rotationDeg.z);
+    const q = quatSlerp(qa, qb, alpha);
+    tmpQuat.set(q.x, q.y, q.z, q.w);
+    this.bf109.quaternion.copy(tmpQuat);
+  }
+
+  private syncWingmen(combat: CombatState, simTimeSec: number, alpha: number): void {
+    for (let i = 0; i < this.wingmenGroups.length; i += 1) {
+      const w = combat.wingmen[i];
+      const group = this.wingmenGroups[i]!;
+      if (!w || !w.active) {
+        group.visible = false;
+        this.wingPropBlurs.setMatrixAt(i, ZERO_MATRIX);
+        continue;
+      }
+      group.visible = true;
+      const wx = lerp(w.prevPos.x, w.pos.x, alpha);
+      const wy = lerp(w.prevPos.y, w.pos.y, alpha);
+      const wz = lerp(w.prevPos.z, w.pos.z, alpha);
+      group.position.set(wx, wy, wz);
+
+      const qa = quatFromEulerYXZDeg(w.prevRotationDeg.x, w.prevRotationDeg.y, w.prevRotationDeg.z);
+      const qb = quatFromEulerYXZDeg(w.rotationDeg.x, w.rotationDeg.y, w.rotationDeg.z);
+      const q = quatSlerp(qa, qb, alpha);
+      tmpQuat.set(q.x, q.y, q.z, q.w);
+      group.quaternion.copy(tmpQuat);
+
+      // Spinning translucent propeller blur disc at each wingman's nose (-Z local).
+      tmpVecA.set(0, 0.12, -4.85).applyQuaternion(tmpQuat);
+      tmpObj.position.set(wx + tmpVecA.x, wy + tmpVecA.y, wz + tmpVecA.z);
+      tmpObj.quaternion.copy(tmpQuat);
+      tmpObj.rotateZ(simTimeSec * 28 + i * 1.7);
+      tmpObj.scale.set(1, 1, 1);
+      tmpObj.updateMatrix();
+      this.wingPropBlurs.setMatrixAt(i, tmpObj.matrix);
+    }
+    this.wingPropBlurs.instanceMatrix.needsUpdate = true;
+  }
+
+  private syncContrails(
+    combat: CombatState,
+    renderState: WorldRenderState,
+    simTimeSec: number,
+  ): void {
+    const recordAircraft = (
+      key: string,
+      pos: { x: number; y: number; z: number },
+      rotDeg: { x: number; y: number; z: number },
+      emit: boolean,
+    ): void => {
+      let prev = this.prevWingTips.get(key);
+      if (!prev) {
+        prev = { lx: 0, ly: 0, lz: 0, rx: 0, ry: 0, rz: 0, valid: false };
+        this.prevWingTips.set(key, prev);
+      }
+      if (!emit) {
+        prev.valid = false;
+        return;
+      }
+      const q = quatFromEulerYXZDeg(rotDeg.x, rotDeg.y, rotDeg.z);
+      tmpQuat.set(q.x, q.y, q.z, q.w);
+      tmpVecA.set(-6.1, 0.05, -0.6).applyQuaternion(tmpQuat);
+      tmpVecB.set(6.1, 0.05, -0.6).applyQuaternion(tmpQuat);
+      const lx = pos.x + tmpVecA.x;
+      const ly = pos.y + tmpVecA.y;
+      const lz = pos.z + tmpVecA.z;
+      const rx = pos.x + tmpVecB.x;
+      const ry = pos.y + tmpVecB.y;
+      const rz = pos.z + tmpVecB.z;
+
+      if (prev.valid) {
+        const distL = Math.hypot(lx - prev.lx, ly - prev.ly, lz - prev.lz);
+        if (distL > 1.2 && distL < 45) {
+          this.contrailSegs.push({
+            ax: prev.lx, ay: prev.ly, az: prev.lz,
+            bx: lx, by: ly, bz: lz,
+            bornSec: simTimeSec,
+          });
+          this.contrailSegs.push({
+            ax: prev.rx, ay: prev.ry, az: prev.rz,
+            bx: rx, by: ry, bz: rz,
+            bornSec: simTimeSec,
+          });
+          prev.lx = lx; prev.ly = ly; prev.lz = lz;
+          prev.rx = rx; prev.ry = ry; prev.rz = rz;
+        } else if (distL >= 45) {
+          prev.lx = lx; prev.ly = ly; prev.lz = lz;
+          prev.rx = rx; prev.ry = ry; prev.rz = rz;
+        }
+      } else {
+        prev.lx = lx; prev.ly = ly; prev.lz = lz;
+        prev.rx = rx; prev.ry = ry; prev.rz = rz;
+        prev.valid = true;
+      }
+    };
+
+    const p = renderState.player;
+    // 260 mph in HUD scale corresponds to ~36 m/s; also trigger on hard banks (> 22 deg).
+    const playerTrail = !p.isDead && p.altitudeAgl > 6 && (p.speed >= 36 || Math.abs(p.rotationDeg.z) > 22);
+    recordAircraft('player', p.pos, p.rotationDeg, playerTrail);
+
+    for (const w of combat.wingmen) {
+      const wingTrail = w.active && w.phase !== 'GROUND' && w.speed >= 36;
+      recordAircraft(w.id, w.pos, w.rotationDeg, wingTrail);
+    }
+
+    // Prune expired contrail segments and keep bounded to pool capacity.
+    let write = 0;
+    for (let i = 0; i < this.contrailSegs.length; i += 1) {
+      const seg = this.contrailSegs[i]!;
+      const age = simTimeSec - seg.bornSec;
+      if (age >= 0 && age < CONTRAIL_LIFE_SEC) {
+        this.contrailSegs[write] = seg;
+        write += 1;
+      }
+    }
+    this.contrailSegs.length = write;
+    if (this.contrailSegs.length > CONTRAIL_CAPACITY) {
+      this.contrailSegs.splice(0, this.contrailSegs.length - CONTRAIL_CAPACITY);
+    }
+
+    for (let i = 0; i < CONTRAIL_CAPACITY; i += 1) {
+      const seg = this.contrailSegs[i];
+      if (!seg) {
+        this.contrails.setMatrixAt(i, ZERO_MATRIX);
+        continue;
+      }
+      const t = clamp((simTimeSec - seg.bornSec) / CONTRAIL_LIFE_SEC, 0, 1);
+      tmpDir.set(seg.bx - seg.ax, seg.by - seg.ay, seg.bz - seg.az);
+      const len = tmpDir.length();
+      if (len < 0.05) {
+        this.contrails.setMatrixAt(i, ZERO_MATRIX);
+        continue;
+      }
+      tmpDir.divideScalar(len);
+      tmpQuat.setFromUnitVectors(UNIT_Z, tmpDir);
+      const thickness = lerp(0.18, 0.03, t);
+      tmpObj.position.set(
+        (seg.ax + seg.bx) * 0.5,
+        (seg.ay + seg.by) * 0.5,
+        (seg.az + seg.bz) * 0.5,
+      );
+      tmpObj.quaternion.copy(tmpQuat);
+      tmpObj.scale.set(thickness, thickness, len * 1.08);
+      tmpObj.updateMatrix();
+      this.contrails.setMatrixAt(i, tmpObj.matrix);
+    }
+    this.contrails.instanceMatrix.needsUpdate = true;
+  }
+
+  private syncDestroyedTargets(combat: CombatState): void {
+    let piersDirty = false;
+    if (this.piers) {
+      for (let i = 0; i < combat.pillars.length && i < this.pillarHidden.length; i += 1) {
+        const destroyed = combat.pillars[i]!.destroyed;
+        if (destroyed !== this.pillarHidden[i]) {
+          this.pillarHidden[i] = destroyed;
+          this.piers.setMatrixAt(i, destroyed ? ZERO_MATRIX : this.pierBaseMatrices[i]!);
+          piersDirty = true;
+        }
+      }
+      if (piersDirty) this.piers.instanceMatrix.needsUpdate = true;
+    }
+
+    let gunsDirty = false;
+    let bunkersDirty = false;
+    for (let i = 0; i < combat.flaks.length; i += 1) {
+      const flak = combat.flaks[i]!;
+      const bunkerVisible = !flak.hidden;
+      if (bunkerVisible !== this.flakBunkerVisible[i]) {
+        this.flakBunkerVisible[i] = bunkerVisible;
+        if (!bunkerVisible) {
+          this.flakBunkers.setMatrixAt(i, ZERO_MATRIX);
+        } else {
+          const def = TARGETS_CONFIG.flakPositions[i]!;
+          tmpObj.position.set(def.pos.x, def.pos.y, def.pos.z);
+          tmpObj.rotation.set(0, i === 0 ? 0.25 : -0.35, 0);
+          tmpObj.scale.set(1, 1, 1);
+          tmpObj.updateMatrix();
+          this.flakBunkers.setMatrixAt(i, tmpObj.matrix);
+        }
+        bunkersDirty = true;
+      }
+
+      const hide = flak.destroyed || flak.hidden;
+      if (hide !== this.flakHidden[i]) {
+        this.flakHidden[i] = hide;
+        if (this.flakGlbNodes) {
+          const node = this.flakGlbNodes[i];
+          if (node) node.visible = !hide;
+        } else {
+          if (hide) {
+            this.flakGuns.setMatrixAt(i, ZERO_MATRIX);
+          } else {
+            const def = TARGETS_CONFIG.flakPositions[i]!;
+            tmpObj.position.set(def.pos.x, def.pos.y + FLAK_TOWER_DECK_Y, def.pos.z);
+            tmpObj.rotation.set(0, i === 0 ? 0.25 : -0.35, 0);
+            tmpObj.scale.set(1, 1, 1);
+            tmpObj.updateMatrix();
+            this.flakGuns.setMatrixAt(i, tmpObj.matrix);
+          }
+          gunsDirty = true;
+        }
+      }
+    }
+    if (gunsDirty) this.flakGuns.instanceMatrix.needsUpdate = true;
+    if (bunkersDirty) this.flakBunkers.instanceMatrix.needsUpdate = true;
+  }
+}

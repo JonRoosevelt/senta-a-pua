@@ -1,0 +1,914 @@
+import { BOMB_CONFIG, TARGETS_CONFIG, TRAIN_CONFIG, TRUCKS_CONFIG } from '../combat/config.ts';
+import { hasLivePlayerProjectiles, inspectOrdnance, isMissionWinnable, type OrdnanceStatus } from '../combat/ordnance.ts';
+import { stepCombat } from '../combat/simulation.ts';
+import {
+  countDestroyedBoxcars,
+  countDestroyedFlaks,
+  countDestroyedTrucks,
+  countEscapedTrucks,
+  countKilledFighters,
+  createCombatState,
+  isBridgeDestroyed,
+  isLocomotiveDestroyed,
+  pushExplosion,
+  resetCombatState,
+  startTrain,
+  startTrucks,
+  stepExplosions,
+  type CombatState,
+  type ExplosionKind,
+} from '../combat/targets.ts';
+import { resetBombPool, resetBulletPool } from '../combat/weapons.ts';
+import { stepWingmen, syncWingmenToCheckpoint } from '../combat/wingmen.ts';
+import { WORLD_CONFIG } from '../core/config.ts';
+import type { FlightInput } from '../core/input.ts';
+import { createRng, type Rng } from '../core/rng.ts';
+import {
+  snapshotPlayerPrevious,
+  type CheckpointId,
+  type GameState,
+  type MissionState,
+  type PlayerState,
+  type Vec3,
+} from '../core/state.ts';
+import { FLIGHT_CONFIG } from '../flight/config.ts';
+import { stepPlayerFlight } from '../flight/flightModel.ts';
+import { SaveManager } from '../save/saveManager.ts';
+import { MemoryStorage, type StorageAdapter } from '../save/storage.ts';
+import type { SaveSnapshotV1 } from '../save/saveSchema.ts';
+import {
+  applySave,
+  checkpointDeath,
+  clearPendingCheckpoint,
+  completeMission,
+  consumePendingCheckpoint,
+  getCurrentPilot,
+  initObjectives,
+  isCampaignOver,
+  persistDeathState,
+  persistMissionComplete,
+  prepareDeathSnapshot,
+  refreshSaveRuntime,
+  reportObjective,
+  restoreObjectives,
+  saveCheckpoint,
+  startCampaign,
+  startMission,
+  startNewGame,
+} from './campaign.ts';
+import { DEBRIEF_RESULT_TEXT } from './catalog.ts';
+import { CheckpointRegistry, type CheckpointDef } from './checkpoints.ts';
+import {
+  BANNER_MISSION_START,
+  MISSION_FLOW_CONFIG,
+  RADIO_LINES,
+  applyMissionState,
+  clearBanner,
+  clearRadio,
+  createMissionFlowState,
+  playRadio,
+  showBanner,
+  stepMissionFlow,
+  type MissionFlowState,
+} from './missionFlow.ts';
+
+export type SimEvent =
+  | { type: 'volley' }
+  | { type: 'bomb_drop' }
+  | { type: 'explosion'; kind: ExplosionKind }
+  | { type: 'radio'; id: string }
+  | { type: 'player_crash' }
+  | { type: 'mission_complete' }
+  | { type: 'game_over' }
+  | { type: 'ordnance_empty' }
+  | { type: 'ui_confirm' };
+
+export type CrashReason = 'ground' | 'damage' | 'qa';
+
+export interface CheckpointHudView {
+  checkpointId: CheckpointId | '';
+  displayName: string;
+  deathsAtCheckpoint: number;
+  maxDeathsAtCheckpoint: number;
+  hasSave: boolean;
+  revision: number;
+}
+
+export interface DebriefSummary {
+  outcome: 'debrief' | 'game_over';
+  bridgeDestroyed: boolean;
+  locomotiveDestroyed: boolean;
+  boxcarsDestroyed: number;
+  boxcarsTotal: number;
+  flaksDestroyed: number;
+  flaksTotal: number;
+  trucksDestroyed: number;
+  trucksTotal: number;
+  trucksEscaped: number;
+  fightersDestroyed: number;
+  integrityPct: number;
+  missionTimeSec: number;
+  missionTimeText: string;
+  resultText: string;
+  pilotName: string;
+  pilotsLost: number;
+  score: number;
+  state: MissionState;
+}
+
+export interface MissionSessionOptions {
+  saveManager?: SaveManager;
+  storage?: StorageAdapter;
+}
+
+interface ApplyCheckpointOptions {
+  showBanner: boolean;
+  clearRadio: boolean;
+}
+
+const GROUND_Y = WORLD_CONFIG.runway.y;
+const AIRBORNE_SPAWN_THROTTLE = 0.78;
+const TAKEOFF_SPAWN_THROTTLE = 0.32;
+const MAX_QUEUED_EVENTS = 128;
+
+function copyVec(target: Vec3, src: Vec3): void {
+  target.x = src.x;
+  target.y = src.y;
+  target.z = src.z;
+}
+
+function clearProjectiles(combat: CombatState): void {
+  resetBulletPool(combat.playerBullets);
+  resetBulletPool(combat.enemyBullets);
+  resetBombPool(combat.bombs);
+  for (const shell of combat.flakShells) shell.active = false;
+  combat.fireCooldownSec = 0;
+  combat.prevFire = false;
+  combat.prevBomb = false;
+  combat.lockedTargetId = '';
+  combat.lockedTargetPos = null;
+}
+
+export class MissionSession {
+  readonly state: GameState;
+  readonly combat: CombatState;
+  readonly flow: MissionFlowState;
+  readonly save: SaveManager;
+  respawnTimerSec = 0;
+
+  private rng: Rng;
+  private rngSeed: number;
+  private prevReset = false;
+  private fireLatch = true;
+  private bombLatch = true;
+  private events: SimEvent[] = [];
+  private checkpointHud: CheckpointHudView;
+  private checkpointHudRevision = 0;
+  private debrief: DebriefSummary | null = null;
+  private lastVolleys = 0;
+  private lastBombs = 0;
+  private lastExplosionId = 0;
+  private lastRadioSerial = 0;
+
+  constructor(state: GameState, options: MissionSessionOptions = {}) {
+    this.state = state;
+    this.save =
+      options.saveManager ?? new SaveManager(options.storage ?? new MemoryStorage());
+    this.combat = createCombatState();
+    this.rngSeed = state.mission.rngSeed;
+    this.rng = createRng(this.rngSeed);
+    this.flow = createMissionFlowState(state.mission.state);
+    this.checkpointHud = {
+      checkpointId: '',
+      displayName: '—',
+      deathsAtCheckpoint: state.mission.deathsAtCheckpoint,
+      maxDeathsAtCheckpoint: state.mission.maxDeathsAtCheckpoint,
+      hasSave: false,
+      revision: 0,
+    };
+  }
+
+  // ----- events (audio/HUD feedback) -----
+
+  private suppressHeldInput(): void {
+    this.fireLatch = false;
+    this.bombLatch = false;
+  }
+
+  private ensureWinnableAfterRestore(): void {
+    if (isMissionWinnable(this.combat, this.state.player)) return;
+    this.state.player.ammo = this.state.player.maxAmmo;
+    this.combat.bombsRemaining = BOMB_CONFIG.count;
+  }
+
+  getOrdnanceStatus(): OrdnanceStatus {
+    return inspectOrdnance(this.combat, this.state.player);
+  }
+
+  returnToCheckpointFromOutOfOrdnance(): boolean {
+    const m = this.state.mission;
+    if (m.screen !== 'out_of_ordnance') return false;
+    this.suppressHeldInput();
+    m.screen = 'mission';
+    m.paused = false;
+    if (m.campaignStarted) {
+      const snapshot = this.save.loadSave(true);
+      if (snapshot) {
+        const def = CheckpointRegistry.getById(snapshot.checkpoint_id);
+        if (def && def.enabled) {
+          this.applyCheckpoint(def, prepareDeathSnapshot(snapshot), {
+            showBanner: true,
+            clearRadio: true,
+          });
+          this.ensureWinnableAfterRestore();
+          if (isMissionWinnable(this.combat, this.state.player)) return true;
+        }
+      }
+    }
+    const current = m.checkpointId ? CheckpointRegistry.getById(m.checkpointId) : null;
+    const def = current && current.enabled ? current : CheckpointRegistry.getById('takeoff');
+    if (!def) return false;
+    this.applyCheckpoint(def, null, { showBanner: true, clearRadio: true });
+    this.ensureWinnableAfterRestore();
+    return true;
+  }
+
+  restartMissionFromOutOfOrdnance(): boolean {
+    const m = this.state.mission;
+    if (m.screen !== 'out_of_ordnance') return false;
+    this.suppressHeldInput();
+    m.screen = 'mission';
+    if (m.campaignStarted) {
+      startCampaign(this.state);
+      clearPendingCheckpoint(this.state);
+      refreshSaveRuntime(this.state, this.save);
+      this.launchMission();
+    } else {
+      this.beginDirectMission();
+    }
+    return true;
+  }
+
+  private emit(event: SimEvent): void {
+    if (this.events.length < MAX_QUEUED_EVENTS) this.events.push(event);
+  }
+
+  takeEvents(): SimEvent[] {
+    if (this.events.length === 0) return [];
+    const out = this.events;
+    this.events = [];
+    return out;
+  }
+
+  // ----- screens & menu flow -----
+
+  bootToMenu(): void {
+    this.suppressHeldInput();
+    this.state.mission.screen = 'menu';
+    this.state.mission.paused = false;
+    refreshSaveRuntime(this.state, this.save);
+  }
+
+  newGame(): void {
+    this.suppressHeldInput();
+    startNewGame(this.state, this.save);
+    clearPendingCheckpoint(this.state);
+    this.state.mission.paused = false;
+    this.state.mission.screen = 'briefing';
+  }
+
+  continueFromMenu(): boolean {
+    this.suppressHeldInput();
+    const snapshot = this.save.loadSave(true);
+    if (!snapshot) {
+      refreshSaveRuntime(this.state, this.save);
+      return false;
+    }
+    if (!applySave(this.state, snapshot)) {
+      refreshSaveRuntime(this.state, this.save);
+      return false;
+    }
+    refreshSaveRuntime(this.state, this.save);
+    this.state.mission.paused = false;
+    this.state.mission.screen = 'briefing';
+    return true;
+  }
+
+  returnToMenu(): void {
+    this.suppressHeldInput();
+    const m = this.state.mission;
+    if (m.screen === 'briefing') clearPendingCheckpoint(this.state);
+    m.paused = false;
+    m.screen = 'menu';
+    refreshSaveRuntime(this.state, this.save);
+  }
+
+  // ----- pause menu -----
+
+  pause(): boolean {
+    const m = this.state.mission;
+    if (m.screen !== 'mission' || m.paused) return false;
+    m.paused = true;
+    this.suppressHeldInput();
+    return true;
+  }
+
+  resume(): boolean {
+    const m = this.state.mission;
+    if (m.screen !== 'mission' || !m.paused) return false;
+    m.paused = false;
+    this.suppressHeldInput();
+    return true;
+  }
+
+  togglePause(): boolean {
+    const m = this.state.mission;
+    if (m.screen !== 'mission') return false;
+    m.paused = !m.paused;
+    this.suppressHeldInput();
+    return m.paused;
+  }
+
+  /** Wall-clock mission timer driven by the render loop; frozen while paused. */
+  tickMissionClock(frameMs: number): void {
+    const m = this.state.mission;
+    if (m.screen !== 'mission' || m.paused) return;
+    m.missionTimeMs += Math.max(0, frameMs);
+  }
+
+  /** Manual restart from the pause menu: never writes saves or counts a death. */
+  restartCheckpointFromPause(): boolean {
+    const m = this.state.mission;
+    if (m.screen !== 'mission') return false;
+    m.paused = false;
+    if (m.campaignStarted) {
+      const snapshot = this.save.loadSave(true);
+      if (snapshot) {
+        const def = CheckpointRegistry.getById(snapshot.checkpoint_id);
+        if (def && def.enabled) {
+          this.applyCheckpoint(def, snapshot, { showBanner: true, clearRadio: true });
+          return true;
+        }
+      }
+    }
+    const current = m.checkpointId ? CheckpointRegistry.getById(m.checkpointId) : null;
+    const def = current && current.enabled ? current : CheckpointRegistry.getById('takeoff');
+    if (!def) return false;
+    this.applyCheckpoint(def, null, { showBanner: true, clearRadio: true });
+    return true;
+  }
+
+  returnToMenuFromPause(): void {
+    const m = this.state.mission;
+    if (m.screen !== 'mission') return;
+    m.paused = false;
+    this.returnToMenu();
+  }
+
+  organizeSquadronFromGameOver(): void {
+    this.suppressHeldInput();
+    startCampaign(this.state);
+    refreshSaveRuntime(this.state, this.save);
+    this.state.mission.screen = 'briefing';
+  }
+
+  retryMissionFromDebrief(): void {
+    this.suppressHeldInput();
+    startCampaign(this.state);
+    refreshSaveRuntime(this.state, this.save);
+    this.state.mission.screen = 'briefing';
+  }
+
+  launchMission(): void {
+    const m = this.state.mission;
+    this.suppressHeldInput();
+    m.paused = false;
+    const pendingId = m.pendingCheckpointId;
+    const pendingSnapshot = consumePendingCheckpoint(this.state);
+    if (pendingId || pendingSnapshot) {
+      const def = CheckpointRegistry.getById(pendingId);
+      if (def && def.enabled && pendingSnapshot) {
+        m.screen = 'mission';
+        this.applyCheckpoint(def, pendingSnapshot, { showBanner: true, clearRadio: true });
+      } else {
+        this.launchFallbackTakeoffWithCheckpointBanner();
+      }
+      return;
+    }
+    this.cleanStartFromTakeoff();
+  }
+
+  // QA/debug direct run: never touches save storage, campaignStarted stays false.
+  beginDirectMission(): void {
+    const m = this.state.mission;
+    this.suppressHeldInput();
+    m.campaignStarted = false;
+    m.pilotIndex = 0;
+    m.pilotsRemaining = WORLD_CONFIG.mission.totalPilots;
+    m.deadPilots = [];
+    m.pilotsLostThisMission = 0;
+    m.missionIndex = 0;
+    m.score = 0;
+    m.deathsAtCheckpoint = 0;
+    m.deathsTotal = 0;
+    clearPendingCheckpoint(this.state);
+    initObjectives(this.state);
+    this.cleanStartFromTakeoff();
+  }
+
+  private launchFallbackTakeoffWithCheckpointBanner(): void {
+    const def = CheckpointRegistry.getById('takeoff')!;
+    this.state.mission.screen = 'mission';
+    this.applyCheckpoint(def, null, { showBanner: true, clearRadio: true });
+  }
+
+  private cleanStartFromTakeoff(): void {
+    const m = this.state.mission;
+    startMission(this.state);
+    const def = CheckpointRegistry.getById('takeoff')!;
+    this.applyCheckpoint(def, null, { showBanner: false, clearRadio: true });
+    m.screen = 'mission';
+    showBanner(this.flow, BANNER_MISSION_START.title, BANNER_MISSION_START.text);
+    playRadio(this.flow, RADIO_LINES.takeoff);
+    if (m.campaignStarted) {
+      this.persistCheckpoint('takeoff');
+    }
+    this.updateCheckpointHud(def);
+  }
+
+  /** Autosave wrapper: campaign.start.deaths = 0 is applied inside saveCheckpoint. */
+  private persistCheckpoint(id: CheckpointId): boolean {
+    if (!isBridgeDestroyed(this.combat) && !isMissionWinnable(this.combat, this.state.player)) {
+      return false;
+    }
+    const ok = saveCheckpoint(this.state, this.save, id);
+    const def = CheckpointRegistry.getById(id);
+    if (def) {
+      this.state.mission.checkpointId = def.id;
+      this.state.mission.checkpointLabel = def.displayName;
+      this.updateCheckpointHud(def);
+    }
+    if (ok) this.emit({ type: 'ui_confirm' });
+    return ok;
+  }
+
+  private updateCheckpointHud(def: CheckpointDef | null): void {
+    this.checkpointHudRevision += 1;
+    const m = this.state.mission;
+    this.checkpointHud = {
+      checkpointId: def ? def.id : '',
+      displayName: def ? def.displayName : '—',
+      deathsAtCheckpoint: m.deathsAtCheckpoint,
+      maxDeathsAtCheckpoint: m.maxDeathsAtCheckpoint,
+      hasSave: this.state.save.continueVisible,
+      revision: this.checkpointHudRevision,
+    };
+  }
+
+  getCheckpointHud(): CheckpointHudView {
+    return { ...this.checkpointHud };
+  }
+
+  getDebrief(): DebriefSummary | null {
+    return this.debrief;
+  }
+
+  // ----- checkpoint apply / spawn -----
+
+  private applyPlayerSpawnAt(
+    player: PlayerState,
+    def: CheckpointDef,
+    pos: Vec3,
+    rot: Vec3,
+    speed: number,
+    health: number,
+  ): void {
+    copyVec(player.pos, pos);
+    copyVec(player.prevPos, pos);
+    copyVec(player.rotationDeg, rot);
+    copyVec(player.prevRotationDeg, rot);
+
+    const yawRad = (rot.y * Math.PI) / 180;
+    const fwdX = -Math.sin(yawRad);
+    const fwdZ = -Math.cos(yawRad);
+    player.speed = speed;
+    player.velocity.x = def.spawnAirborne ? fwdX * speed : 0;
+    player.velocity.y = 0;
+    player.velocity.z = def.spawnAirborne ? fwdZ * speed : 0;
+
+    player.throttle = def.spawnAirborne ? AIRBORNE_SPAWN_THROTTLE : TAKEOFF_SPAWN_THROTTLE;
+    player.altitudeY = pos.y;
+    player.altitudeAgl = def.spawnAirborne
+      ? Math.max(0, pos.y - FLIGHT_CONFIG.wheelHeight - GROUND_Y)
+      : 0;
+    player.health = Math.max(1, Math.min(player.maxHealth, health));
+    player.ammo = player.maxAmmo;
+    player.isDead = false;
+    player.isOnGround = !def.spawnAirborne;
+    player.takeoffMode = !def.spawnAirborne;
+    player.crashGraceTimer = def.spawnAirborne ? FLIGHT_CONFIG.crashGraceSeconds : 0;
+    player.pitchRate = 0;
+    player.rollRate = 0;
+    player.lookYawDeg = 0;
+    player.prevLookYawDeg = 0;
+    player.propAngle = 0;
+    player.prevPropAngle = 0;
+  }
+
+  private applyCheckpoint(
+    def: CheckpointDef,
+    snapshot: SaveSnapshotV1 | null,
+    options: ApplyCheckpointOptions,
+  ): void {
+    const state = this.state;
+    const player = state.player;
+    const m = state.mission;
+
+    resetCombatState(this.combat);
+    this.rngSeed = m.rngSeed;
+    this.rng = createRng(this.rngSeed);
+    this.lastVolleys = 0;
+    this.lastBombs = 0;
+    this.lastExplosionId = this.combat.nextEventId;
+
+    let pos: Vec3 = def.spawnPosition;
+    let rot: Vec3 = def.spawnRotationDeg;
+    let speed = def.spawnSpeed;
+    let health = player.maxHealth;
+    if (snapshot) {
+      const p = snapshot.player;
+      pos = { x: p.position[0], y: p.position[1], z: p.position[2] };
+      rot = { x: p.rotation[0], y: p.rotation[1], z: p.rotation[2] };
+      speed = p.speed;
+      health = p.health;
+    }
+    this.applyPlayerSpawnAt(player, def, pos, rot, speed, health);
+    snapshotPlayerPrevious(player);
+
+    if (def.restoreFlags.objectives && snapshot) {
+      restoreObjectives(state, snapshot.objectives);
+    }
+
+    clearBanner(this.flow);
+    if (options.clearRadio) clearRadio(this.flow);
+    this.flow.state = def.state;
+    this.flow.stateTimerSec = 0;
+    this.flow.missionElapsedSec = 0;
+    this.flow.firstHitCuePlayed = false;
+    this.flow.flakCuePlayed = false;
+    this.flow.fighterCuePlayed = false;
+    this.flow.trucksCuePlayed = false;
+    this.flow.reconSmokeCuePlayed = false;
+    this.flow.reconFlakCuePlayed = false;
+    this.flow.wingTargetCuePlayed = false;
+    this.flow.wingFlakCuePlayed = false;
+    applyMissionState(state, def.state);
+    syncWingmenToCheckpoint(this.combat.wingmen, state, def.state);
+
+    m.checkpointId = def.id;
+    m.checkpointLabel = def.displayName;
+    m.paused = false;
+    this.respawnTimerSec = 0;
+    this.debrief = null;
+    if (options.showBanner) {
+      showBanner(this.flow, 'CHECKPOINT', def.displayName);
+    }
+    this.suppressHeldInput();
+    this.ensureWinnableAfterRestore();
+    this.updateCheckpointHud(def);
+  }
+
+  private buildDebrief(outcome: 'debrief' | 'game_over'): DebriefSummary {
+    const player = this.state.player;
+    const m = this.state.mission;
+    const sec = this.flow.missionElapsedSec;
+    const mm = Math.floor(sec / 60);
+    const ss = Math.floor(sec % 60);
+    return {
+      outcome,
+      bridgeDestroyed: isBridgeDestroyed(this.combat),
+      locomotiveDestroyed: isLocomotiveDestroyed(this.combat),
+      boxcarsDestroyed: countDestroyedBoxcars(this.combat),
+      boxcarsTotal: TRAIN_CONFIG.boxcarCount,
+      flaksDestroyed: countDestroyedFlaks(this.combat),
+      flaksTotal: TARGETS_CONFIG.flakPositions.length,
+      trucksDestroyed: countDestroyedTrucks(this.combat),
+      trucksTotal: TRUCKS_CONFIG.count,
+      trucksEscaped: countEscapedTrucks(this.combat),
+      fightersDestroyed: countKilledFighters(this.combat),
+      integrityPct: Math.round((player.health / player.maxHealth) * 100),
+      missionTimeSec: sec,
+      missionTimeText: `${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`,
+      resultText: DEBRIEF_RESULT_TEXT,
+      pilotName: getCurrentPilot(this.state),
+      pilotsLost: m.pilotsLostThisMission,
+      score: m.score,
+      state: m.state,
+    };
+  }
+
+  // ----- fixed-step simulation -----
+
+  step(dt: number, input: FlightInput): void {
+    const state = this.state;
+    const player = state.player;
+    const m = state.mission;
+
+    if (m.paused || m.screen === 'out_of_ordnance') return;
+    snapshotPlayerPrevious(player);
+    m.simTimeMs += dt * 1000;
+    if (m.rngSeed !== this.rngSeed) {
+      this.rngSeed = m.rngSeed;
+      this.rng = createRng(this.rngSeed);
+    }
+
+    const resetPressed = input.reset && !this.prevReset;
+    this.prevReset = input.reset;
+    if (m.screen !== 'mission') return;
+
+    if (player.isDead) {
+      stepExplosions(this.combat, dt);
+      stepMissionFlow(this.flow, state, this.combat, dt);
+      stepWingmen(this.combat.wingmen, state, this.flow.state, dt);
+      if (this.respawnTimerSec > 0) {
+        this.respawnTimerSec = Math.max(0, this.respawnTimerSec - dt);
+        if (this.respawnTimerSec <= 0) this.finishDeathRespawn();
+      }
+      return;
+    }
+
+    if (resetPressed) this.resetAircraftToPhaseSpawn();
+
+    if (!input.fire) this.fireLatch = true;
+    if (!input.bomb) this.bombLatch = true;
+    const fire = input.fire && this.fireLatch;
+    const bomb = input.bomb && this.bombLatch;
+    const gatedInput: FlightInput =
+      fire === input.fire && bomb === input.bomb ? input : { ...input, fire, bomb };
+    const effectiveInput: FlightInput = m.invertPitch
+      ? { ...gatedInput, pitch: gatedInput.pitch === 0 ? 0 : -gatedInput.pitch }
+      : gatedInput;
+    const result = stepPlayerFlight(player, effectiveInput, dt, {
+      groundY: GROUND_Y,
+      invincible: m.invincible,
+      assist: m.touchAssist,
+    });
+    if (result.crashed) this.crashPlayer('ground');
+    if (player.isDead) return;
+
+    this.updateDynamicTriggers();
+
+    if (this.flow.state === 'GERMAN_RESPONSE' && !this.combat.attackStarted) {
+      this.combat.attackStarted = true;
+      this.combat.attackElapsedSec = 0;
+    }
+
+    const eventIdBefore = this.combat.nextEventId;
+    stepCombat(
+      state,
+      this.combat,
+      effectiveInput,
+      dt,
+      this.rng,
+      GROUND_Y,
+      {
+        onPlayerDamage: (amount) => this.applyPlayerDamage(amount),
+      },
+      m.touchAssist,
+    );
+    if (this.combat.strikeStarted && !this.combat.trucksStarted) startTrucks(this.combat);
+
+    if (!player.isDead) {
+      const north = this.combat.pillars.find((p) => p.id === 'pillar_north');
+      if (north && north.destroyed) reportObjective(state, 'bridge_pillar');
+    }
+
+    const flowResult = stepMissionFlow(this.flow, state, this.combat, dt);
+    if (flowResult.transition && flowResult.previous) {
+      this.onFlowTransition(flowResult.transition);
+    }
+    stepWingmen(this.combat.wingmen, state, this.flow.state, dt);
+
+    this.checkOrdnanceDepleted();
+    this.collectStepEvents(eventIdBefore);
+  }
+
+  private checkOrdnanceDepleted(): void {
+    const m = this.state.mission;
+    const player = this.state.player;
+    if (m.screen !== 'mission' || player.isDead) return;
+    if (isBridgeDestroyed(this.combat)) return;
+    if (hasLivePlayerProjectiles(this.combat)) return;
+    if (isMissionWinnable(this.combat, player)) return;
+    this.suppressHeldInput();
+    m.paused = false;
+    m.screen = 'out_of_ordnance';
+    this.respawnTimerSec = 0;
+    this.emit({ type: 'ordnance_empty' });
+  }
+
+  private updateDynamicTriggers(): void {
+    const combat = this.combat;
+    if (combat.train.started) return;
+    if (!MISSION_FLOW_CONFIG.trainTriggerStates.includes(this.flow.state)) return;
+    const bridge = TARGETS_CONFIG.bridgePos;
+    const dx = this.state.player.pos.x - bridge.x;
+    const dz = this.state.player.pos.z - bridge.z;
+    if (Math.hypot(dx, dz) <= MISSION_FLOW_CONFIG.trainTriggerRadius) {
+      startTrain(combat);
+    }
+  }
+
+  private onFlowTransition(next: MissionState): void {
+    const m = this.state.mission;
+    const def = CheckpointRegistry.getEnabledByState(next);
+    if (def && def.savable && m.campaignStarted) {
+      this.persistCheckpoint(def.id);
+    }
+    if (next === 'DEBRIEFING') this.finishMission();
+  }
+
+  private finishMission(): void {
+    const m = this.state.mission;
+    completeMission(this.state);
+    this.debrief = this.buildDebrief('debrief');
+    m.paused = false;
+    m.screen = 'debrief';
+    this.suppressHeldInput();
+    this.emit({ type: 'mission_complete' });
+    if (m.campaignStarted) {
+      persistMissionComplete(this.state, this.save);
+      this.updateCheckpointHud(CheckpointRegistry.getById(m.checkpointId));
+    }
+  }
+
+  private collectStepEvents(eventIdBefore: number): void {
+    const stats = this.combat.stats;
+    if (stats.volleysFired > this.lastVolleys) {
+      const fired = Math.min(3, stats.volleysFired - this.lastVolleys);
+      for (let i = 0; i < fired; i += 1) this.emit({ type: 'volley' });
+      this.lastVolleys = stats.volleysFired;
+    }
+    if (stats.bombsDropped > this.lastBombs) {
+      this.emit({ type: 'bomb_drop' });
+      this.lastBombs = stats.bombsDropped;
+    }
+    for (const e of this.combat.explosions) {
+      if (e.id >= eventIdBefore && e.id > this.lastExplosionId) {
+        this.lastExplosionId = e.id;
+        this.emit({ type: 'explosion', kind: e.kind });
+      }
+    }
+    if (this.flow.radioSerial > this.lastRadioSerial) {
+      this.lastRadioSerial = this.flow.radioSerial;
+      this.emit({ type: 'radio', id: this.flow.radio?.id ?? '' });
+    }
+  }
+
+  // ----- damage / death / restore -----
+
+  applyPlayerDamage(amount: number): void {
+    const state = this.state;
+    const player = state.player;
+    if (player.isDead || state.mission.invincible || !(amount > 0)) return;
+    player.health = Math.max(0, player.health - amount);
+    if (player.health <= 0) this.crashPlayer('damage');
+  }
+
+  crashPlayer(_reason: CrashReason): void {
+    const state = this.state;
+    const player = state.player;
+    const m = state.mission;
+    if (player.isDead) return;
+
+    player.health = 0;
+    player.isDead = true;
+    player.crashGraceTimer = 0;
+    player.velocity.x = 0;
+    player.velocity.y = 0;
+    player.velocity.z = 0;
+    player.pitchRate = 0;
+    player.rollRate = 0;
+    this.suppressHeldInput();
+
+    this.lastExplosionId = Math.max(this.lastExplosionId, this.combat.nextEventId);
+    pushExplosion(this.combat, 'player', player.pos);
+    this.emit({ type: 'player_crash' });
+
+    checkpointDeath(state);
+    if (m.campaignStarted) persistDeathState(state, this.save);
+    this.respawnTimerSec = MISSION_FLOW_CONFIG.respawnDelaySec;
+    this.updateCheckpointHud(CheckpointRegistry.getById(m.checkpointId));
+  }
+
+  private finishDeathRespawn(): void {
+    this.respawnTimerSec = 0;
+    this.suppressHeldInput();
+    const state = this.state;
+    const m = state.mission;
+    if (isCampaignOver(state)) {
+      this.debrief = this.buildDebrief('game_over');
+      m.paused = false;
+      m.screen = 'game_over';
+      this.suppressHeldInput();
+      refreshSaveRuntime(state, this.save);
+      this.updateCheckpointHud(CheckpointRegistry.getById(m.checkpointId));
+      this.emit({ type: 'game_over' });
+      return;
+    }
+    const snapshot = this.save.loadSave(true);
+    if (snapshot) {
+      const def = CheckpointRegistry.getById(snapshot.checkpoint_id);
+      if (def && def.enabled) {
+        this.applyCheckpoint(def, prepareDeathSnapshot(snapshot), {
+          showBanner: true,
+          clearRadio: true,
+        });
+        return;
+      }
+    }
+    this.cleanStartFromTakeoff();
+  }
+
+  // QA __qa.killPlayer() entry point: always routes through the real crash path.
+  killPlayer(): void {
+    if (this.state.player.isDead) return;
+    if (this.state.mission.screen !== 'mission') return;
+    this.crashPlayer('qa');
+  }
+
+  // R key: back to the last checkpoint spawn without touching objectives or state.
+  resetAircraftToPhaseSpawn(): void {
+    const m = this.state.mission;
+    const def = CheckpointRegistry.getById(m.checkpointId || 'takeoff') ?? CheckpointRegistry.getById('takeoff')!;
+    const player = this.state.player;
+    this.applyPlayerSpawnAt(
+      player,
+      def,
+      def.spawnPosition,
+      def.spawnRotationDeg,
+      def.spawnSpeed,
+      player.maxHealth,
+    );
+    clearProjectiles(this.combat);
+    snapshotPlayerPrevious(player);
+    this.respawnTimerSec = 0;
+    this.suppressHeldInput();
+  }
+
+  // F9 selector / __qa.jumpToCheckpoint: in-memory only. Never writes save, never touches
+  // deaths, campaign, pending restore, or mission objectives; radio queue stays as-is.
+  jumpToCheckpoint(id: string): boolean {
+    const m = this.state.mission;
+    if (m.screen !== 'mission') return false;
+    const def = CheckpointRegistry.getById(id);
+    if (!def || !def.enabled) return false;
+
+    resetCombatState(this.combat);
+    this.rngSeed = m.rngSeed;
+    this.rng = createRng(this.rngSeed);
+    this.lastVolleys = 0;
+    this.lastBombs = 0;
+    this.lastExplosionId = this.combat.nextEventId;
+
+    const player = this.state.player;
+    this.applyPlayerSpawnAt(
+      player,
+      def,
+      def.spawnPosition,
+      def.spawnRotationDeg,
+      def.spawnSpeed,
+      player.maxHealth,
+    );
+    snapshotPlayerPrevious(player);
+    this.respawnTimerSec = 0;
+
+    this.flow.state = def.state;
+    this.flow.stateTimerSec = 0;
+    this.flow.missionElapsedSec = 0;
+    this.flow.firstHitCuePlayed = false;
+    this.flow.flakCuePlayed = false;
+    this.flow.fighterCuePlayed = false;
+    this.flow.trucksCuePlayed = false;
+    this.flow.reconSmokeCuePlayed = false;
+    this.flow.reconFlakCuePlayed = false;
+    this.flow.wingTargetCuePlayed = false;
+    this.flow.wingFlakCuePlayed = false;
+    applyMissionState(this.state, def.state);
+    syncWingmenToCheckpoint(this.combat.wingmen, this.state, def.state);
+    m.checkpointId = def.id;
+    m.checkpointLabel = def.displayName;
+    showBanner(this.flow, 'CHECKPOINT', def.displayName);
+    this.suppressHeldInput();
+    this.ensureWinnableAfterRestore();
+    this.updateCheckpointHud(def);
+    return true;
+  }
+}
+
+export function createMissionSession(
+  state: GameState,
+  options: MissionSessionOptions = {},
+): MissionSession {
+  return new MissionSession(state, options);
+}
