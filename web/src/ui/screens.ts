@@ -95,6 +95,7 @@ export class AppScreens {
   private readonly screens: Record<ScreenName, HTMLDivElement>;
   private readonly continueBtn: HTMLButtonElement;
   private readonly noticeEl: HTMLDivElement;
+  private readonly completeNoticeEl: HTMLDivElement;
   private readonly briefingCutsceneEl: HTMLDivElement;
   private readonly briefingCardEl: HTMLDivElement;
   private readonly cutscenePlates: [HTMLImageElement, HTMLImageElement];
@@ -166,6 +167,7 @@ export class AppScreens {
           <button type="button" class="screen-btn" data-action="quit">SAIR DO JOGO</button>
         </div>
         <div class="menu-notice" data-role="notice" hidden>Save inválido — use Novo Jogo.</div>
+        <div class="menu-notice menu-notice--complete" data-role="complete-notice" hidden>Missão 1 concluída — use Novo Jogo para jogar novamente.</div>
         <div class="menu-footer" data-role="menu-footer"></div>
       </div>`;
 
@@ -374,6 +376,7 @@ export class AppScreens {
 
     this.continueBtn = q<HTMLButtonElement>(menu, '[data-action="continue"]');
     this.noticeEl = q<HTMLDivElement>(menu, '[data-role="notice"]');
+    this.completeNoticeEl = q<HTMLDivElement>(menu, '[data-role="complete-notice"]');
     this.briefingCutsceneEl = q<HTMLDivElement>(briefing, '[data-role="briefing-cutscene"]');
     this.briefingCardEl = q<HTMLDivElement>(briefing, '[data-role="briefing-card"]');
     this.cutscenePlates = [
@@ -848,7 +851,7 @@ export class AppScreens {
     const m = state.mission;
     switch (name) {
       case 'menu':
-        return `menu|${m.screen}|${state.save.continueVisible}|${state.save.invalidSaveNotice}|${modeKey(modeUi)}`;
+        return `menu|${m.screen}|${state.save.continueVisible}|${state.save.invalidSaveNotice}|${state.save.completedNotice}|${modeKey(modeUi)}`;
       case 'briefing':
         return `briefing|${m.pilotIndex}|${m.pilotsRemaining}|${m.missionIndex}|${muted ? 'mudo' : 'ligado'}`;
       case 'debrief':
@@ -916,6 +919,7 @@ export class AppScreens {
   private updateMenu(state: GameState, modeUi: InputModeUi): void {
     this.continueBtn.hidden = !state.save.continueVisible;
     this.noticeEl.hidden = !state.save.invalidSaveNotice;
+    this.completeNoticeEl.hidden = !state.save.completedNotice;
     this.applyInputModeUi(modeUi);
   }
 

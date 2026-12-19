@@ -26,5 +26,13 @@ export const WORLD_CONFIG = {
     maxHealth: 100,
     maxAmmo: 400,
   },
+  operationsArea: {
+    minX: -1750,
+    maxX: 1750,
+    minZ: -1350,
+    maxZ: 3950,
+    maxAlt: 1100,
+    countdownSec: 10.0,
+  },
   storageKey: 'senta_a_pua_save.v1',
 } as const;

@@ -332,9 +332,9 @@ describe('Scripted mid-flight events (recon callouts, smoke beacons, flak barrag
 
     // Reach the IP: TARGET_RUN; after the recon delay the Flak callout + north-bank smoke activate.
     teleportAir(session, 0, 100, 3500, 180);
-    state.player.speed = 60;
-    state.player.throttle = 0.8;
-    state.player.velocity = { x: 0, y: 0, z: 60 };
+    state.player.speed = 25;
+    state.player.throttle = 0.35;
+    state.player.velocity = { x: 0, y: 0, z: 25 };
     stepFor(session, 0.1, makeInput());
     expect(session.flow.state).toBe('TARGET_RUN');
     expect(session.flow.radio?.text).toBe(RADIO_LINES.targetRun.text);

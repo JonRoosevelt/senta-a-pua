@@ -34,6 +34,7 @@ export const MISSION_RULES = {
     pillarsTotal: TARGETS_CONFIG.pillarIds.length,
     pillarHealth: TARGETS_CONFIG.pillarHealth,
     egressExitZ: MISSION_FLOW_CONFIG.egressExitZ,
+    returnConfirmDelaySec: MISSION_FLOW_CONFIG.returnConfirmDelaySec,
     baseReturnRadius: MISSION_FLOW_CONFIG.baseReturnRadius,
   },
   failure: {

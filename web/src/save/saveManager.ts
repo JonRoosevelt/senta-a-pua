@@ -17,6 +17,9 @@ export interface SaveFileStatus {
   lastCheckpointState: MissionState | '';
   savedAt: number | null;
   schemaVersion: number | null;
+  completed: boolean;
+  canContinue: boolean;
+  isInvalid: boolean;
 }
 
 export class SaveManager {
@@ -121,8 +124,14 @@ export class SaveManager {
     return result.ok ? result.snapshot : null;
   }
 
+  load(): SaveSnapshotV1 | null {
+    return this.loadSave();
+  }
+
   hasSave(): boolean {
-    return this.saveFileExists() && this.loadSave() !== null;
+    if (!this.saveFileExists()) return false;
+    const snapshot = this.loadSave();
+    return snapshot !== null && snapshot.campaign.completed !== true;
   }
 
   deleteSave(): void {
@@ -148,10 +157,14 @@ export class SaveManager {
         lastCheckpointState: '',
         savedAt: null,
         schemaVersion: null,
+        completed: false,
+        canContinue: false,
+        isInvalid: false,
       };
     }
     const snapshot = this.loadSave();
     if (snapshot) {
+      const completed = snapshot.campaign.completed === true;
       return {
         status: 'valid',
         fileExists: true,
@@ -159,6 +172,9 @@ export class SaveManager {
         lastCheckpointState: stateFromIndex(snapshot.state) ?? '',
         savedAt: snapshot.saved_at,
         schemaVersion: snapshot.version,
+        completed,
+        canContinue: !completed,
+        isInvalid: false,
       };
     }
     return {
@@ -168,6 +184,9 @@ export class SaveManager {
       lastCheckpointState: '',
       savedAt: null,
       schemaVersion: null,
+      completed: false,
+      canContinue: false,
+      isInvalid: true,
     };
   }
 

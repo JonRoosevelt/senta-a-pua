@@ -181,6 +181,12 @@
   letter-spacing: 0.06em;
 }
 
+.menu-notice--complete {
+  border-left-color: #d9b26a;
+  background: rgba(217, 178, 106, 0.14);
+  color: #f3e4c2;
+}
+
 .menu-notice[hidden] {
   display: none;
 }

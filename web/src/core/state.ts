@@ -80,6 +80,10 @@ export interface MissionRuntimeState {
   rngSeed: number;
   touchAssist: boolean;
   invertPitch: boolean;
+  outOfBounds: boolean;
+  outOfBoundsCountdownSec: number;
+  returnHeadingDeg: number;
+  reconActive: boolean;
 }
 
 export interface SaveRuntimeState {
@@ -89,6 +93,7 @@ export interface SaveRuntimeState {
   lastCheckpointState: MissionState | '';
   continueVisible: boolean;
   invalidSaveNotice: boolean;
+  completedNotice: boolean;
   lastWriteOk: boolean | null;
   lastWriteAt: number | null;
   writeCount: number;
@@ -198,6 +203,10 @@ export function createInitialGameState(): GameState {
       rngSeed: 19441106,
       touchAssist: false,
       invertPitch: false,
+      outOfBounds: false,
+      outOfBoundsCountdownSec: WORLD_CONFIG.operationsArea.countdownSec,
+      returnHeadingDeg: 0,
+      reconActive: false,
     },
     save: {
       status: 'none',
@@ -206,6 +215,7 @@ export function createInitialGameState(): GameState {
       lastCheckpointState: '',
       continueVisible: false,
       invalidSaveNotice: false,
+      completedNotice: false,
       lastWriteOk: null,
       lastWriteAt: null,
       writeCount: 0,

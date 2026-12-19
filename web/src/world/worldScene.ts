@@ -45,6 +45,7 @@ export class PoValleyWorldScene {
   private readonly sunLight: THREE.DirectionalLight;
   private readonly sunOffset = new THREE.Vector3();
   private readonly skyDome: THREE.Mesh;
+  private readonly dolomitesRing: THREE.Mesh;
   private readonly playerRoot: THREE.Group;
   private readonly playerPropBlur: THREE.Mesh;
   private readonly windsock: THREE.Object3D | null;
@@ -136,7 +137,8 @@ export class PoValleyWorldScene {
     });
 
     this.scene.add(createPoValleyTerrain());
-    this.scene.add(createDolomitesRing());
+    this.dolomitesRing = createDolomitesRing();
+    this.scene.add(this.dolomitesRing);
     this.scene.add(createWindingRoads());
     this.scene.add(createItalianVillages());
     this.scene.add(createGermanScrambleStrip());
@@ -205,6 +207,8 @@ export class PoValleyWorldScene {
     this.sunLight.target.updateMatrixWorld();
 
     this.skyDome.position.set(camera.position.x, 0, camera.position.z);
+    // Keep the Dolomites ring perpetually >= 5 km out on the horizon with subtle 10% parallax.
+    this.dolomitesRing.position.set(camera.position.x * 0.9, 0, camera.position.z * 0.9);
     updatePiaveWater(this.piaveGroup, renderState.simTimeSec);
     this.atmosphere.update(camera, renderState.simTimeSec, this.mobile);
   }

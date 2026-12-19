@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { PALETTE } from '../render/palette.ts';
 
 export function createSkyDome(sunDirection: THREE.Vector3): THREE.Mesh {
-  const geometry = new THREE.SphereGeometry(5600, 24, 16);
+  const geometry = new THREE.SphereGeometry(7800, 24, 16);
 
   const material = new THREE.ShaderMaterial({
     side: THREE.BackSide,

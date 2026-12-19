@@ -37,6 +37,7 @@ import { MemoryStorage, type StorageAdapter } from '../save/storage.ts';
 import type { SaveProgressV1, SaveSnapshotV1 } from '../save/saveSchema.ts';
 import {
   applySave,
+  buildSnapshot,
   checkpointDeath,
   clearPendingCheckpoint,
   completeMission,
@@ -55,6 +56,12 @@ import {
   startMission,
   startNewGame,
 } from './campaign.ts';
+import {
+  BANNER_OUT_OF_BOUNDS,
+  OPERATIONS_BOUNDS,
+  isOutsideOperationsArea,
+  returnHeadingDeg,
+} from './bounds.ts';
 import { DEBRIEF_RESULT_TEXT } from './catalog.ts';
 import { CheckpointRegistry, getPhaseRespawn, type CheckpointDef } from './checkpoints.ts';
 import {
@@ -92,7 +99,7 @@ export type SimEvent =
   | { type: 'ordnance_empty' }
   | { type: 'ui_confirm' };
 
-export type CrashReason = 'ground' | 'damage' | 'qa';
+export type CrashReason = 'ground' | 'damage' | 'qa' | 'boundary';
 
 export interface CheckpointHudView {
   checkpointId: CheckpointId | '';
@@ -167,6 +174,8 @@ export class MissionSession {
   readonly flow: MissionFlowState;
   readonly save: SaveManager;
   respawnTimerSec = 0;
+  private pendingBoundaryAbort = false;
+  private boundarySnapshot: SaveSnapshotV1 | null = null;
 
   private rng: Rng;
   private rngSeed: number;
@@ -301,7 +310,7 @@ export class MissionSession {
   continueFromMenu(): boolean {
     this.suppressHeldInput();
     const snapshot = this.save.loadSave(true);
-    if (!snapshot) {
+    if (!snapshot || snapshot.campaign.completed === true) {
       refreshSaveRuntime(this.state, this.save);
       return false;
     }
@@ -577,6 +586,7 @@ export class MissionSession {
     const m = state.mission;
 
     resetCombatState(this.combat);
+    this.clearOutOfBounds();
     this.rngSeed = m.rngSeed;
     this.rng = createRng(this.rngSeed);
     this.lastVolleys = 0;
@@ -649,6 +659,56 @@ export class MissionSession {
     this.ensureWinnableAfterRestore();
     this.markProgressSaved();
     this.updateCheckpointHud({ ...def, displayName: label });
+  }
+
+  private clearOutOfBounds(): void {
+    const m = this.state.mission;
+    m.outOfBounds = false;
+    m.outOfBoundsCountdownSec = OPERATIONS_BOUNDS.countdownSec;
+    m.returnHeadingDeg = 0;
+  }
+
+  private updateOutOfBounds(dt: number): boolean {
+    const m = this.state.mission;
+    const player = this.state.player;
+    if (m.screen !== 'mission' || player.isDead || player.isOnGround || m.paused || m.reconActive) {
+      if (m.outOfBounds && (player.isOnGround || m.reconActive || player.isDead)) {
+        this.clearOutOfBounds();
+      }
+      return false;
+    }
+    if (!isOutsideOperationsArea(player.pos)) {
+      if (m.outOfBounds) this.clearOutOfBounds();
+      return false;
+    }
+    m.returnHeadingDeg = returnHeadingDeg(player.pos);
+    if (!m.outOfBounds) {
+      m.outOfBounds = true;
+      m.outOfBoundsCountdownSec = OPERATIONS_BOUNDS.countdownSec;
+      playRadio(this.flow, RADIO_LINES.outOfBounds);
+    }
+    m.outOfBoundsCountdownSec = Math.max(0, m.outOfBoundsCountdownSec - dt);
+    if (m.outOfBoundsCountdownSec <= 0) {
+      this.triggerBoundaryAbort();
+      return true;
+    }
+    return false;
+  }
+
+  private triggerBoundaryAbort(): void {
+    const state = this.state;
+    const m = state.mission;
+    this.clearOutOfBounds();
+    const current = m.checkpointId ? CheckpointRegistry.getById(m.checkpointId) : null;
+    const def = current && current.enabled ? current : CheckpointRegistry.getById('takeoff')!;
+    this.boundarySnapshot = buildSnapshot(
+      state,
+      def,
+      this.save.nowSeconds(),
+      this.captureProgress(),
+    );
+    this.pendingBoundaryAbort = true;
+    this.crashPlayer('boundary');
   }
 
   private buildDebrief(outcome: 'debrief' | 'game_over'): DebriefSummary {
@@ -749,6 +809,7 @@ export class MissionSession {
     });
     if (result.crashed) this.crashPlayer('ground');
     if (player.isDead) return;
+    if (this.updateOutOfBounds(dt)) return;
 
     if (this.flow.state === 'GERMAN_RESPONSE' && !this.combat.attackStarted) {
       this.combat.attackStarted = true;
@@ -873,6 +934,11 @@ export class MissionSession {
     player.pitchRate = 0;
     player.rollRate = 0;
     this.suppressHeldInput();
+    this.clearOutOfBounds();
+    if (_reason !== 'boundary') {
+      this.pendingBoundaryAbort = false;
+      this.boundarySnapshot = null;
+    }
 
     this.lastExplosionId = Math.max(this.lastExplosionId, this.combat.nextEventId);
     pushExplosion(this.combat, 'player', player.pos);
@@ -894,6 +960,8 @@ export class MissionSession {
     const state = this.state;
     const m = state.mission;
     if (isCampaignOver(state)) {
+      this.pendingBoundaryAbort = false;
+      this.boundarySnapshot = null;
       this.debrief = this.buildDebrief('game_over');
       m.paused = false;
       m.screen = 'game_over';
@@ -903,7 +971,11 @@ export class MissionSession {
       this.emit({ type: 'game_over' });
       return;
     }
-    const snapshot = this.save.loadSave(true);
+    const boundarySnap = this.boundarySnapshot;
+    this.boundarySnapshot = null;
+    const wasBoundary = this.pendingBoundaryAbort;
+    this.pendingBoundaryAbort = false;
+    const snapshot = boundarySnap ?? this.save.loadSave(true);
     if (snapshot) {
       const def = CheckpointRegistry.getById(snapshot.checkpoint_id);
       if (def && def.enabled) {
@@ -911,10 +983,16 @@ export class MissionSession {
           showBanner: true,
           clearRadio: true,
         });
+        if (wasBoundary) {
+          showBanner(this.flow, BANNER_OUT_OF_BOUNDS.title, BANNER_OUT_OF_BOUNDS.text);
+        }
         return;
       }
     }
     this.cleanStartFromTakeoff();
+    if (wasBoundary) {
+      showBanner(this.flow, BANNER_OUT_OF_BOUNDS.title, BANNER_OUT_OF_BOUNDS.text);
+    }
   }
 
   // QA __qa.killPlayer() entry point: always routes through the real crash path.
@@ -966,6 +1044,7 @@ export class MissionSession {
     if (!def || !def.enabled) return false;
 
     resetCombatState(this.combat);
+    this.clearOutOfBounds();
     this.rngSeed = m.rngSeed;
     this.rng = createRng(this.rngSeed);
     this.lastVolleys = 0;

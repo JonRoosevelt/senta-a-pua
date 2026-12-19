@@ -90,6 +90,7 @@ function boot(): void {
   const endReconIfActive = (): void => {
     if (!spotter.isActive()) return;
     spotter.skip();
+    state.mission.reconActive = false;
     if (reconSavedInvincible !== null) {
       state.mission.invincible = reconSavedInvincible;
       reconSavedInvincible = null;
@@ -403,6 +404,7 @@ function boot(): void {
     }
     // Suppress Flak/collision damage during the 2.5 s Spotter Recon cut-in.
     state.mission.invincible = true;
+    state.mission.reconActive = true;
     resetInputs();
     return true;
   };
@@ -652,6 +654,7 @@ function boot(): void {
           reconSavedInvincible = null;
         }
       }
+      state.mission.reconActive = state.mission.screen === 'mission' && spotter.isActive();
       const effectiveTimeScale = spotter.getEffectiveTimeScale(state.mission.timeScale);
       session.tickMissionClock(frameMs * effectiveTimeScale);
       const stepResult = clock.step(

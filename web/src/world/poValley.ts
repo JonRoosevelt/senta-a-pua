@@ -63,7 +63,11 @@ export function createPoValleyTerrain(): THREE.Mesh {
     const x = posAttr.getX(i);
     const z = posAttr.getZ(i) + 1200;
     posAttr.setZ(i, z);
-    posAttr.setY(i, samplePoValleyHeight(x, z));
+    // Gently depress the riverbed mesh beneath the water plane so banks hug gravel margins with zero z-fighting,
+    // without changing samplePoValleyHeight (used by physics/railPath).
+    const distRiver = Math.abs(z - getPiaveCenterZ(x));
+    const bedCarve = (1 - THREE.MathUtils.smoothstep(distRiver, 118, 210)) * 1.45;
+    posAttr.setY(i, samplePoValleyHeight(x, z) - bedCarve);
   }
 
   const geometry = indexed.toNonIndexed();
@@ -139,19 +143,20 @@ export function createPoValleyTerrain(): THREE.Mesh {
 export function createDolomitesRing(): THREE.Mesh {
   const ringSegments = 96;
   const radialSteps = 3;
-  const innerRadius = 3100;
-  const peakRadius = 3850;
-  const outerRadius = 4650;
-  const centerZ = 1100;
+  // Centered around local origin so worldScene can horizon-lock with 0.90x camera parallax,
+  // keeping peaks >= 5 km away from every point in the playable corridor.
+  const innerRadius = 5100;
+  const peakRadius = 5950;
+  const outerRadius = 6950;
 
   const positions: number[] = [];
   const colors: number[] = [];
   const haze: number[] = [];
 
-  // Atmospheric perspective baked per vertex because the ring opts out of scene fog: the
-  // base sinks ~64% into the mist while snow caps keep >= ~85% of their colour.
+  // Deep lower-slope mist (80% at base) melts foothills seamlessly into Po Valley morning fog
+  // while purple-slate facets and snow caps stay crisp above the haze.
   const hazeAt = (y: number): number =>
-    THREE.MathUtils.lerp(0.64, 0.1, THREE.MathUtils.smoothstep(y, -25, 320));
+    THREE.MathUtils.lerp(0.8, 0.12, THREE.MathUtils.smoothstep(y, -35, 460));
 
   const bodyColor = new THREE.Color(PALETTE.dolomitesBody);
   const snowColor = new THREE.Color(PALETTE.dolomitesSnow);
@@ -173,14 +178,14 @@ export function createDolomitesRing(): THREE.Mesh {
       Math.abs(Math.cos(angle * 13.0 - 0.8)) * 0.35 +
       Math.abs(Math.sin(angle * 23.0 + 1.4)) * 0.2;
     const northBoost = 0.65 + 0.55 * Math.max(0, dirZ * 0.6 + 0.4);
-    const peakHeight = (240 + ridgeNoise * 560) * northBoost * corridorDrop;
+    const peakHeight = (355 + ridgeNoise * 820) * northBoost * corridorDrop;
     const shoulderHeight = peakHeight * 0.42;
 
     rings.push([
-      { r: innerRadius, y: -25 },
-      { r: innerRadius + 380, y: shoulderHeight },
-      { r: peakRadius + Math.sin(angle * 11) * 180, y: peakHeight },
-      { r: outerRadius, y: -40 },
+      { r: innerRadius, y: -35 },
+      { r: innerRadius + 480, y: shoulderHeight },
+      { r: peakRadius + Math.sin(angle * 11) * 240, y: peakHeight },
+      { r: outerRadius, y: -55 },
     ]);
   }
 
@@ -189,12 +194,12 @@ export function createDolomitesRing(): THREE.Mesh {
     const avgY = (a.y + b.y + c.y) / 3;
     const maxY = Math.max(a.y, b.y, c.y);
 
-    if (avgY > 300 || (maxY > 380 && avgY > 240)) {
+    if (avgY > 440 || (maxY > 560 && avgY > 350)) {
       triColor.copy(snowColor);
-    } else if (avgY > 195) {
+    } else if (avgY > 280) {
       triColor.copy(bodyColor).lerp(snowColor, 0.25);
     } else {
-      triColor.copy(avgY < 110 ? shadeColor : bodyColor);
+      triColor.copy(avgY < 160 ? shadeColor : bodyColor);
     }
 
     for (let k = 0; k < 3; k += 1) {
@@ -208,7 +213,7 @@ export function createDolomitesRing(): THREE.Mesh {
     const pt = rings[segIdx]?.[ringIdx];
     const r = pt?.r ?? innerRadius;
     const y = pt?.y ?? 0;
-    return new THREE.Vector3(Math.sin(angle) * r, y, centerZ + Math.cos(angle) * r);
+    return new THREE.Vector3(Math.sin(angle) * r, y, Math.cos(angle) * r);
   };
 
   for (let s = 0; s < ringSegments; s += 1) {
@@ -254,6 +259,7 @@ export function createDolomitesRing(): THREE.Mesh {
   const mesh = new THREE.Mesh(geometry, material);
   mesh.castShadow = false;
   mesh.receiveShadow = false;
+  mesh.frustumCulled = false;
   return mesh;
 }
 

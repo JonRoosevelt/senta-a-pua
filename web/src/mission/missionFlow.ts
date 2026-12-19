@@ -9,6 +9,7 @@ import {
   type CombatState,
 } from '../combat/targets.ts';
 import { WORLD_CONFIG } from '../core/config.ts';
+import { OUT_OF_BOUNDS_RADIO_TEXT } from './bounds.ts';
 import type { GameState, MissionState, Vec3 } from '../core/state.ts';
 import { getStateLabel } from './states.ts';
 
@@ -79,7 +80,9 @@ export const MISSION_FLOW_CONFIG = {
   attackCommitRadius: 650,
   suppressFlaksRequired: 2,
   germanResponseDurationSec: 8.0,
-  egressExitZ: 1500,
+  egressExitZ: 1650,
+  egressSouthPoint: { x: 0, y: 140, z: 600 },
+  returnConfirmDelaySec: 2.0,
   baseReturnCenter: { x: 0, z: -300 },
   baseReturnRadius: 600,
   respawnDelaySec: 1.5,
@@ -185,6 +188,12 @@ export const RADIO_LINES = {
     text: 'Ala 3: Flak na margem norte, abram os olhos!',
     durationSec: 2.8,
   },
+  outOfBounds: {
+    id: 'out_of_bounds',
+    text: OUT_OF_BOUNDS_RADIO_TEXT,
+    durationSec: 3.8,
+    priority: true,
+  },
 } as const satisfies Record<string, RadioLine>;
 
 export const BANNER_MISSION_START = {
@@ -195,6 +204,11 @@ export const BANNER_MISSION_START = {
 export const BANNER_FORM_UP = {
   title: 'MISSÃO',
   text: 'Forme com o esquadrão',
+} as const;
+
+export const BANNER_MISSION_COMPLETE = {
+  title: 'MISSÃO CUMPRIDA',
+  text: 'RETORNO À BASE CONFIRMADO',
 } as const;
 
 export const PHASE_ORDER: ReadonlyArray<MissionState> = [
@@ -454,12 +468,12 @@ export function stepMissionFlow(
     }
     case 'EGRESS': {
       if (player.pos.z <= cfg.egressExitZ) {
-        return enter('RETURN_TO_BASE', RADIO_LINES.returnToBase);
+        return enter('RETURN_TO_BASE', RADIO_LINES.returnToBase, BANNER_MISSION_COMPLETE);
       }
       break;
     }
     case 'RETURN_TO_BASE': {
-      if (dist2D(player.pos, cfg.baseReturnCenter) <= cfg.baseReturnRadius) {
+      if (flow.stateTimerSec >= cfg.returnConfirmDelaySec) {
         return enter('DEBRIEFING');
       }
       break;

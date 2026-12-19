@@ -25,6 +25,7 @@ export interface SaveCampaignV1 {
   dead_pilots: string[];
   score: number;
   pilots_lost_this_mission?: number;
+  completed?: boolean;
 }
 
 export interface SaveProgressDestroyedV1 {
@@ -213,6 +214,9 @@ export function validateSaveSchema(data: unknown): string[] {
       const pl = campaign.pilots_lost_this_mission;
       if (!isInt(pl) || pl < 0) errors.push('campaign.pilots_lost_this_mission: inteiro >= 0 esperado');
     }
+    if (hasOwn(campaign, 'completed') && typeof campaign.completed !== 'boolean') {
+      errors.push('campaign.completed: booleano esperado');
+    }
   }
 
   if (!isPlainObject(data.flags)) errors.push('flags: objeto esperado');
@@ -326,15 +330,33 @@ export function normalizeSave(data: unknown): SaveValidationResult {
       if (!isInt(pl) || pl < 0) errors.push('campaign.pilots_lost_this_mission: inteiro >= 0 esperado');
       else pilotsLost = pl;
     }
-    if (missionIndex !== null && pilotIndex !== null && score !== null && deadOk && !errors.some((e) => e.startsWith('campaign.pilots'))) {
+    let completed: boolean | undefined;
+    if (hasOwn(rawCampaign, 'completed')) {
+      if (typeof rawCampaign.completed !== 'boolean') {
+        errors.push('campaign.completed: booleano esperado');
+      } else {
+        completed = rawCampaign.completed;
+      }
+    }
+    if (
+      missionIndex !== null &&
+      pilotIndex !== null &&
+      score !== null &&
+      deadOk &&
+      !errors.some((e) => e.startsWith('campaign.pilots') || e.startsWith('campaign.completed'))
+    ) {
       campaign = {
         mission_index: missionIndex,
         pilot_index: pilotIndex,
         dead_pilots: [...(rawDead as string[])],
         score,
         ...(pilotsLost !== undefined ? { pilots_lost_this_mission: pilotsLost } : {}),
+        ...(completed !== undefined ? { completed } : {}),
       };
     }
+  }
+  if (campaign && campaign.completed === undefined && campaign.mission_index === MISSIONS.length) {
+    campaign.completed = true;
   }
 
   if (!isPlainObject(data.flags)) errors.push('flags: objeto esperado');
@@ -394,7 +416,10 @@ export function normalizeSave(data: unknown): SaveValidationResult {
 export function validateSaveSemantics(snapshot: SaveSnapshotV1): string[] {
   const errors: string[] = [];
   if (findMissionIndex(snapshot.mission_id) < 0) errors.push(`mission_id desconhecida: ${snapshot.mission_id}`);
-  if (snapshot.campaign.mission_index < 0 || snapshot.campaign.mission_index >= MISSIONS.length) {
+  const completed = snapshot.campaign.completed === true;
+  if (completed) {
+    if (snapshot.campaign.mission_index < MISSIONS.length) errors.push('campanha concluída incompleta');
+  } else if (snapshot.campaign.mission_index < 0 || snapshot.campaign.mission_index >= MISSIONS.length) {
     errors.push('campanha encerrada');
   }
   const def = CheckpointRegistry.getById(snapshot.checkpoint_id);
@@ -402,7 +427,8 @@ export function validateSaveSemantics(snapshot: SaveSnapshotV1): string[] {
     errors.push(`checkpoint desconhecido: ${snapshot.checkpoint_id}`);
   } else {
     if (!def.enabled) errors.push(`checkpoint desabilitado: ${snapshot.checkpoint_id}`);
-    if (snapshot.state !== def.stateIndex || stateFromIndex(snapshot.state) !== def.state) {
+    const legacyTerminalState = completed && stateFromIndex(snapshot.state) === 'DEBRIEFING';
+    if (!legacyTerminalState && (snapshot.state !== def.stateIndex || stateFromIndex(snapshot.state) !== def.state)) {
       errors.push('state divergente do checkpoint');
     }
   }

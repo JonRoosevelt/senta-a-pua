@@ -228,20 +228,25 @@ describe('Mission 1 flow state machine (full arc)', () => {
     expect(state.mission.stateLabel).toBe('Romper Contato');
     clearRadio(flow);
 
-    // EGRESS: exit at z <= 1500.
-    player.pos = { x: 80, y: 120, z: 1500.5 };
+    // EGRESS: disengage south past z <= 1650 (~800 m south of the bridge).
+    player.pos = { x: 80, y: 120, z: 1650.5 };
     expect(transition()).toBeNull();
-    player.pos = { x: 80, y: 120, z: 1500 };
+    player.pos = { x: 80, y: 120, z: 1650 };
     expect(transition()).toBe('RETURN_TO_BASE');
     expect(state.mission.stateLabel).toBe('Retorno à Base');
     expect(flow.radio?.text).toBe(RADIO_LINES.returnToBase.text);
+    expect(flow.banner).toMatchObject({ title: 'MISSÃO CUMPRIDA', text: 'RETORNO À BASE CONFIRMADO' });
     clearRadio(flow);
 
-    // RETURN_TO_BASE: base centre (0, -300) radius 600.
-    player.pos = { x: 600.5, y: 120, z: -300 };
-    expect(transition()).toBeNull();
-    player.pos = { x: 600, y: 120, z: -300 };
-    expect(transition()).toBe('DEBRIEFING');
+    // RETURN_TO_BASE: short celebration beat (2 s), no 2 km flight back to the runway.
+    stepForFlow(flow, state, combat, 1.9);
+    expect(flow.state).toBe('RETURN_TO_BASE');
+    let sawDebrief = false;
+    for (let i = 0; i < 12 && flow.state === 'RETURN_TO_BASE'; i += 1) {
+      if (stepMissionFlow(flow, state, combat, FIXED_DT).transition === 'DEBRIEFING') sawDebrief = true;
+    }
+    expect(sawDebrief).toBe(true);
+    expect(flow.state).toBe('DEBRIEFING');
     expect(state.mission.stateLabel).toBe('Debriefing');
 
     // DEBRIEFING is terminal.
@@ -420,7 +425,11 @@ describe('MissionSession full-loop playthrough with timed train & truck events',
       train.loco.s - (TRAIN_CONFIG.firstBoxcarOffset - TRAIN_CONFIG.locoCenterOffset),
       3,
     );
-    stepFor(session, 30, makeInput());
+    for (let i = 0; i < Math.round(30 / FIXED_DT); i += 1) {
+      teleportAir(session, 0, 150, 3500, 180);
+      session.step(FIXED_DT, makeInput());
+    }
+    expect(session.flow.state).toBe('TARGET_RUN');
     expect(train.headS - headStart).toBeCloseTo(TRAIN_CONFIG.speed * 31, 0);
     expect(train.escaped).toBe(false);
 
@@ -523,18 +532,25 @@ describe('MissionSession full-loop playthrough with timed train & truck events',
     const writesAtEgress = state.save.writeCount;
 
     // Let the egress cue finish so the return-to-base call is heard immediately.
-    for (let i = 0; i < Math.round(4.6 / FIXED_DT); i += 1) session.step(FIXED_DT, levelFlight());
+    for (let i = 0; i < Math.round(4.6 / FIXED_DT); i += 1) {
+      teleportAir(session, 80, 150, 3000, 0);
+      session.step(FIXED_DT, levelFlight());
+    }
     expect(session.flow.state).toBe('EGRESS');
-    teleportAir(session, 80, 150, 1400, 0);
+    expect(session.flow.banner).toBeNull();
+    teleportAir(session, 80, 150, 1600, 0);
     const toReturn = runUntil(() => session.flow.state === 'RETURN_TO_BASE', 5, levelFlight);
     expect(toReturn).toBeGreaterThanOrEqual(0);
     recordState();
     expect(session.flow.radio?.text).toBe(RADIO_LINES.returnToBase.text);
+    expect(session.flow.banner).toMatchObject({
+      title: 'MISSÃO CUMPRIDA',
+      text: 'RETORNO À BASE CONFIRMADO',
+    });
     // Phase advance EGRESS -> RETURN_TO_BASE autosaves progress on the current checkpoint.
     expect(state.save.writeCount).toBe(writesAtEgress + 1);
 
-    teleportAir(session, 0, 150, 150, 0);
-    const toDebrief = runUntil(() => session.flow.state === 'DEBRIEFING', 10, levelFlight);
+    const toDebrief = runUntil(() => session.flow.state === 'DEBRIEFING', 5, levelFlight);
     expect(toDebrief).toBeGreaterThanOrEqual(0);
     recordState();
     expect(seenStates).toEqual([
@@ -576,20 +592,24 @@ describe('MissionSession full-loop playthrough with timed train & truck events',
     expect(debrief.secondaryGroups.loco).toBe(locoDestroyedAtDebrief);
     expect(debrief.missionTimeText).toMatch(/^\d{2}:\d{2}$/);
 
-    // Victory closes the campaign on disk: file retained, Continue hidden, invalid notice shown.
+    // Victory closes the campaign on disk: valid completed save, Continue hidden, no invalid notice.
     expect(mgr.saveFileExists()).toBe(true);
     expect(mgr.hasSave()).toBe(false);
+    expect(mgr.loadSave()?.campaign.completed).toBe(true);
     expect(state.save.fileExists).toBe(true);
-    expect(state.save.status).toBe('invalid');
+    expect(state.save.status).toBe('valid');
     expect(state.save.continueVisible).toBe(false);
-    expect(state.save.invalidSaveNotice).toBe(true);
+    expect(state.save.invalidSaveNotice).toBe(false);
+    expect(state.save.completedNotice).toBe(true);
     expect(state.mission.checkpointId).toBe('target_run');
 
-    // Back at the menu: CONTINUAR stays hidden.
+    // Back at the menu: CONTINUAR stays hidden and a clean completion note replaces any error.
     session.returnToMenu();
     expect(state.mission.screen).toBe('menu');
     expect(state.save.continueVisible).toBe(false);
-    expect(state.save.invalidSaveNotice).toBe(true);
+    expect(state.save.invalidSaveNotice).toBe(false);
+    expect(state.save.completedNotice).toBe(true);
+    expect(session.continueFromMenu()).toBe(false);
     expect(storage.getItem(mgr.key)).not.toBeNull();
 
     // VOAR NOVAMENTE resets the campaign in memory and keeps the file until the next autosave.

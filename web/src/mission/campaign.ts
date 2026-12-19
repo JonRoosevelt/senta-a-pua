@@ -10,7 +10,7 @@ import {
   type SaveSnapshotV1,
 } from '../save/saveSchema.ts';
 import type { SaveManager } from '../save/saveManager.ts';
-import { stateIndex, type CheckpointId } from './states.ts';
+import type { CheckpointId } from './states.ts';
 
 export const SUBSTITUTE_PILOT = 'Piloto Substituto';
 
@@ -126,6 +126,7 @@ export function startNewGame(state: GameState, saveManager: SaveManager): void {
 }
 
 export function applySave(state: GameState, snapshot: SaveSnapshotV1): boolean {
+  if (snapshot.campaign.completed === true) return false;
   const missionIdx = findMissionIndex(snapshot.mission_id);
   if (missionIdx < 0) return false;
   const def = CheckpointRegistry.getById(snapshot.checkpoint_id);
@@ -206,6 +207,7 @@ export function cloneSnapshot(snapshot: SaveSnapshotV1): SaveSnapshotV1 {
       ...(snapshot.campaign.pilots_lost_this_mission !== undefined
         ? { pilots_lost_this_mission: snapshot.campaign.pilots_lost_this_mission }
         : {}),
+      ...(snapshot.campaign.completed !== undefined ? { completed: snapshot.campaign.completed } : {}),
     },
     deaths_at_checkpoint: snapshot.deaths_at_checkpoint,
     flags: { ...snapshot.flags },
@@ -253,8 +255,9 @@ export function refreshSaveRuntime(state: GameState, saveManager: SaveManager): 
   const s = state.save;
   s.status = status.status;
   s.fileExists = status.fileExists;
-  s.continueVisible = status.status === 'valid';
+  s.continueVisible = status.status === 'valid' && !status.completed;
   s.invalidSaveNotice = status.status === 'invalid';
+  s.completedNotice = status.status === 'valid' && status.completed;
   s.lastCheckpointId = status.lastCheckpointId as CheckpointId | '';
   s.lastCheckpointState = status.lastCheckpointState;
   s.savedAt = status.savedAt;
@@ -341,8 +344,8 @@ export function persistMissionComplete(
     CheckpointRegistry.getById(checkpointId) ?? CheckpointRegistry.getById('takeoff')!;
   const savedAt = saveManager.nowSeconds();
   const snapshot = buildSnapshot(state, def, savedAt, progress);
-  snapshot.state = stateIndex(m.state);
   snapshot.campaign.mission_index = m.missionIndex;
+  snapshot.campaign.completed = true;
   const ok = saveManager.saveSnapshot(snapshot);
   recordWrite(state, saveManager, ok, savedAt);
   return ok;

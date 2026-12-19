@@ -39,6 +39,7 @@ import {
   phaseOrdinal,
   type MissionFlowState,
 } from '../mission/missionFlow.ts';
+import { bearingDegTo } from '../mission/bounds.ts';
 import { SECONDARY_GROUPS, type SecondaryGroupId } from '../mission/rules.ts';
 
 export interface HudObjectiveRow {
@@ -55,6 +56,7 @@ export interface HudTargetMarker {
   angleRad: number;
   distanceM: number;
   locked: boolean;
+  labelHidden: boolean;
 }
 
 export interface HudWorldBracket {
@@ -101,6 +103,7 @@ export interface HudWaypoint {
   angleRad: number;
   distanceM: number;
   label: string;
+  bearingDeg: number;
 }
 
 export interface HudSecondaryMarker {
@@ -156,6 +159,9 @@ export interface HudOverlayData {
   pilotsTotal: number;
   deathsAtCheckpoint: number;
   maxDeathsAtCheckpoint: number;
+  outOfBounds: boolean;
+  outOfBoundsCountdownSec: number;
+  returnHeadingDeg: number;
   pilotLost: HudPilotLost | null;
   target: HudTargetMarker | null;
   flakMarkers: HudWorldBracket[];
@@ -263,6 +269,24 @@ function labelForLockedId(id: string): string {
   if (id.startsWith('truck:')) return 'COMBOIO';
   if (id === 'fighter') return 'BF-109';
   return 'ALVO';
+}
+
+export function separateSecondaryLabels(
+  secondary: HudSecondaryMarker[],
+  flakMarkers: readonly HudWorldBracket[],
+  height: number,
+): void {
+  for (const marker of secondary) {
+    if (!marker.onScreen) continue;
+    for (const flak of flakMarkers) {
+      if (!flak.onScreen) continue;
+      if (Math.abs(marker.x - flak.x) <= 85 && Math.abs(marker.y - flak.y) <= 26) {
+        const dir = marker.y >= flak.y ? 1 : -1;
+        const targetY = flak.y + dir * 28;
+        marker.y = Math.max(32, Math.min(Math.max(32, height - 32), targetY));
+      }
+    }
+  }
 }
 
 export function buildHudOverlay(
@@ -398,6 +422,7 @@ export function buildHudOverlay(
       ...proj,
       distanceM: Math.hypot(dx, dy, dz),
       locked: activeLockId.startsWith('pillar:') || activeLockId.startsWith('train:'),
+      labelHidden: false,
     };
   }
 
@@ -495,6 +520,16 @@ export function buildHudOverlay(
       ...proj,
       distanceM: Math.hypot(wp.x - player.pos.x, wp.y - player.pos.y, wp.z - player.pos.z),
       label: flow.state === 'FORM_UP' ? 'PIAVE · FORMAÇÃO' : 'PIAVE · APROXIMAÇÃO',
+      bearingDeg: bearingDegTo(player.pos, wp),
+    };
+  } else if (flow.state === 'EGRESS' && !player.isDead && !reconActive) {
+    const wp = cfg.egressSouthPoint;
+    const proj = projectPoint(wp, camera, width, height);
+    waypoint = {
+      ...proj,
+      distanceM: Math.hypot(wp.x - player.pos.x, wp.y - player.pos.y, wp.z - player.pos.z),
+      label: 'ROMPER CONTATO — VOE PARA O SUL',
+      bearingDeg: bearingDegTo(player.pos, wp),
     };
   }
 
@@ -569,6 +604,8 @@ export function buildHudOverlay(
     }
   }
 
+  separateSecondaryLabels(secondary, flakMarkers, height);
+
   let secondaryStatus: HudSecondaryStatus | null = null;
   const bridgePos = TARGETS_CONFIG.bridgePos;
   const nearPiave =
@@ -623,6 +660,19 @@ export function buildHudOverlay(
       released: Boolean(activeBomb),
       timeSec: impact.timeSec,
     };
+  }
+
+  if (
+    target &&
+    target.onScreen &&
+    bombSight &&
+    bombSight.onScreen &&
+    bombSight.onTarget &&
+    !bombSight.released &&
+    Math.abs(target.x - bombSight.x) <= 160 &&
+    Math.abs(target.y - bombSight.y) <= 48
+  ) {
+    target.labelHidden = true;
   }
 
   let flakWarning = false;
@@ -682,6 +732,9 @@ export function buildHudOverlay(
     pilotsTotal: WORLD_CONFIG.mission.totalPilots,
     deathsAtCheckpoint: state.mission.deathsAtCheckpoint,
     maxDeathsAtCheckpoint: state.mission.maxDeathsAtCheckpoint,
+    outOfBounds: state.mission.outOfBounds,
+    outOfBoundsCountdownSec: state.mission.outOfBoundsCountdownSec,
+    returnHeadingDeg: state.mission.returnHeadingDeg,
     pilotLost: pilotLostData,
     target,
     flakMarkers,

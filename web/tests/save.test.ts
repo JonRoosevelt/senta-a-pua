@@ -296,7 +296,6 @@ describe('SaveManager v1 atomic write & load', () => {
       { ...base, deaths_at_checkpoint: 9 },
       { ...base, campaign: { ...base.campaign, pilot_index: 6 } },
       { ...base, campaign: { ...base.campaign, pilot_index: 7 } },
-      { ...base, campaign: { ...base.campaign, mission_index: 1 } },
       { ...base, campaign: { ...base.campaign, mission_index: 2 } },
       { ...base, campaign: { ...base.campaign, dead_pilots: ['a', 'b', 'c', 'd', 'e', 'f', 'g'] } },
       { ...base, player: { ...base.player, health: -1 } },
@@ -751,7 +750,7 @@ describe('Campaign, 3-death pilot loss & save semantics', () => {
     expect(state.mission.objectives).toEqual({ progress: { pillar_1: 1 }, completed: ['pillar_1'] });
   });
 
-  it('mission completion increments missionIndex and writes a non-resumable terminal save', () => {
+  it('mission completion increments missionIndex and writes a valid, non-resumable completed save', () => {
     const { state, mgr, storage } = stateWithManager();
     startCampaign(state);
     state.mission.state = 'NAVIGATE';
@@ -761,11 +760,21 @@ describe('Campaign, 3-death pilot loss & save semantics', () => {
     expect(state.mission.missionIndex).toBe(1);
     expect(persistMissionComplete(state, mgr)).toBe(true);
     expect(storage.getItem(mgr.key)).not.toBeNull();
-    expect(mgr.loadSave()).toBeNull();
+    const loaded = mgr.loadSave();
+    expect(loaded).not.toBeNull();
+    expect(loaded!.campaign.completed).toBe(true);
+    expect(loaded!.campaign.mission_index).toBe(1);
     expect(mgr.hasSave()).toBe(false);
+    const status = mgr.readStatus();
+    expect(status.status).toBe('valid');
+    expect(status.completed).toBe(true);
+    expect(status.canContinue).toBe(false);
+    expect(status.isInvalid).toBe(false);
     refreshSaveRuntime(state, mgr);
+    expect(state.save.status).toBe('valid');
     expect(state.save.continueVisible).toBe(false);
-    expect(state.save.invalidSaveNotice).toBe(true);
+    expect(state.save.invalidSaveNotice).toBe(false);
+    expect(state.save.completedNotice).toBe(true);
     expect(state.save.fileExists).toBe(true);
     // Direct run never writes terminal save.
     const direct = stateWithManager();

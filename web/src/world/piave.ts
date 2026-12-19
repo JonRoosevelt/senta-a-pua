@@ -2,8 +2,8 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { WORLD_CONFIG } from '../core/config.ts';
 import type { AssetLoader } from '../render/assetLoader.ts';
-import { PALETTE } from '../render/palette.ts';
-import { getPiaveCenterZ } from './poValley.ts';
+import { LIGHTING_CONFIG, PALETTE } from '../render/palette.ts';
+import { getPiaveCenterZ, samplePoValleyHeight } from './poValley.ts';
 import { createEndlessRailway } from './railway.ts';
 
 function disposeGroupResources(group: THREE.Object3D): void {
@@ -29,11 +29,21 @@ export function createPiaveRiverAndBridge(
 ): THREE.Group {
   const group = new THREE.Group();
 
-  const riverUniforms = {
+  const bridgePos = WORLD_CONFIG.landmarks.piaveBridgePos;
+  const fogColorSrgb = new THREE.Color(PALETTE.horizonFog).convertLinearToSRGB();
+  const riverUniforms: RiverWaterUniforms = {
     uTime: { value: 0 },
-    uSunDir: { value: (sunDir ? sunDir.clone() : new THREE.Vector3(-0.76, 0.34, -0.54)).normalize() },
-    uWaterHighlight: { value: new THREE.Color(0x9bc0be) },
-    uSunGlint: { value: new THREE.Color(PALETTE.sunColor) },
+    uSunDir: {
+      value: (sunDir ? sunDir.clone() : new THREE.Vector3(-0.76, 0.34, -0.54)).normalize(),
+    },
+    uSkyZenith: { value: new THREE.Color(PALETTE.skyZenith) },
+    uSkyHorizon: { value: new THREE.Color(PALETTE.horizonFog) },
+    uSunColor: { value: new THREE.Color(PALETTE.sunColor) },
+    uFogColor: { value: fogColorSrgb },
+    uFogNear: { value: LIGHTING_CONFIG.fogNear },
+    uFogFar: { value: LIGHTING_CONFIG.fogFar },
+    uBridgeX: { value: bridgePos.x },
+    uPierZ: { value: new THREE.Vector3(bridgePos.z - 80, bridgePos.z, bridgePos.z + 80) },
   };
   group.userData.riverUniforms = riverUniforms;
 
@@ -54,122 +64,339 @@ export function updatePiaveWater(group: THREE.Group, simTimeSec: number): void {
 interface RiverWaterUniforms {
   uTime: { value: number };
   uSunDir: { value: THREE.Vector3 };
-  uWaterHighlight: { value: THREE.Color };
-  uSunGlint: { value: THREE.Color };
+  uSkyZenith: { value: THREE.Color };
+  uSkyHorizon: { value: THREE.Color };
+  uSunColor: { value: THREE.Color };
+  uFogColor: { value: THREE.Color };
+  uFogNear: { value: number };
+  uFogFar: { value: number };
+  uBridgeX: { value: number };
+  uPierZ: { value: THREE.Vector3 };
+}
+
+function riverWidthScale(x: number): number {
+  const bridgePin = THREE.MathUtils.smoothstep(Math.abs(x - 80), 110, 340);
+  const wave =
+    Math.sin(x * 0.0021 + 0.7) * 0.16 +
+    Math.cos(x * 0.0053 - 1.2) * 0.09 +
+    Math.sin(x * 0.0091 + 2.3) * 0.05;
+  return 1 + wave * bridgePin;
 }
 
 function createPiaveRiverRibbon(riverUniforms: RiverWaterUniforms): THREE.Mesh {
-  const lengthSegments = 56;
-  const xMin = -3200;
-  const xMax = 3200;
-  const halfWater = 105;
-  const halfBank = 152;
-  const offsets = [-halfBank, -halfWater, halfWater, halfBank];
+  const lengthSegments = 112;
+  const xMin = -3400;
+  const xMax = 3400;
+  const waterY = 0.28;
+
+  // 9 cross-river stations: outer grassy/gravel bank -> dry Dolomite shingle -> wet shore -> deep alpine channel.
+  const crossProfile: ReadonlyArray<{
+    offset: number;
+    yOffset: number;
+    water: number;
+    depth: number;
+    bankBlend: number;
+    pinToTerrain: boolean;
+  }> = [
+    { offset: -176, yOffset: -0.22, water: 0.0, depth: 0.0, bankBlend: 1.0, pinToTerrain: true },
+    { offset: -146, yOffset: 0.56, water: 0.0, depth: 0.0, bankBlend: 0.12, pinToTerrain: false },
+    { offset: -116, yOffset: 0.34, water: 0.18, depth: 0.0, bankBlend: 0.0, pinToTerrain: false },
+    { offset: -94, yOffset: waterY, water: 1.0, depth: 0.15, bankBlend: 0.0, pinToTerrain: false },
+    { offset: 0, yOffset: waterY, water: 1.0, depth: 1.0, bankBlend: 0.0, pinToTerrain: false },
+    { offset: 94, yOffset: waterY, water: 1.0, depth: 0.15, bankBlend: 0.0, pinToTerrain: false },
+    { offset: 116, yOffset: 0.34, water: 0.18, depth: 0.0, bankBlend: 0.0, pinToTerrain: false },
+    { offset: 146, yOffset: 0.56, water: 0.0, depth: 0.0, bankBlend: 0.12, pinToTerrain: false },
+    { offset: 176, yOffset: -0.22, water: 0.0, depth: 0.0, bankBlend: 1.0, pinToTerrain: true },
+  ];
 
   const positions: number[] = [];
-  const colors: number[] = [];
-  const waterMask: number[] = [];
+  const riverData: number[] = [];
 
-  const waterColor = new THREE.Color(PALETTE.piaveRiver);
-  const bankColor = new THREE.Color(PALETTE.riverGravel);
-
-  const pushTri = (
-    a: THREE.Vector3,
-    b: THREE.Vector3,
-    c: THREE.Vector3,
-    col: THREE.Color,
-    isWater: number,
+  const pushVert = (
+    x: number,
+    y: number,
+    z: number,
+    water: number,
+    depth: number,
+    bankBlend: number,
+    island: number,
   ) => {
-    positions.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
-    for (let k = 0; k < 3; k += 1) {
-      colors.push(col.r, col.g, col.b);
-      waterMask.push(isWater);
-    }
+    positions.push(x, y, z);
+    riverData.push(water, depth, bankBlend, island);
+  };
+
+  interface StationVert {
+    x: number;
+    y: number;
+    z: number;
+    water: number;
+    depth: number;
+    bankBlend: number;
+  }
+
+  const sampleStation = (x: number, idx: number): StationVert => {
+    const p = crossProfile[idx]!;
+    const wScale = riverWidthScale(x);
+    const centerZ = getPiaveCenterZ(x);
+    const z = centerZ + p.offset * wScale;
+    const y = p.pinToTerrain ? samplePoValleyHeight(x, z) + p.yOffset : p.yOffset;
+    return { x, y, z, water: p.water, depth: p.depth, bankBlend: p.bankBlend };
   };
 
   for (let i = 0; i < lengthSegments; i += 1) {
-    const t0 = i / lengthSegments;
-    const t1 = (i + 1) / lengthSegments;
-    const x0 = THREE.MathUtils.lerp(xMin, xMax, t0);
-    const x1 = THREE.MathUtils.lerp(xMin, xMax, t1);
-    const z0 = getPiaveCenterZ(x0);
-    const z1 = getPiaveCenterZ(x1);
+    const x0 = THREE.MathUtils.lerp(xMin, xMax, i / lengthSegments);
+    const x1 = THREE.MathUtils.lerp(xMin, xMax, (i + 1) / lengthSegments);
 
-    for (let band = 0; band < 3; band += 1) {
-      const oA = offsets[band]!;
-      const oB = offsets[band + 1]!;
-      const isWater = band === 1;
-      const yA = isWater ? 0.35 : band === 0 ? 0.25 : 0.35;
-      const yB = isWater ? 0.35 : band === 2 ? 0.25 : 0.35;
-      const col = isWater ? waterColor : bankColor;
-      const mask = isWater ? 1 : 0;
+    for (let c = 0; c < crossProfile.length - 1; c += 1) {
+      const a0 = sampleStation(x0, c);
+      const b0 = sampleStation(x0, c + 1);
+      const a1 = sampleStation(x1, c);
+      const b1 = sampleStation(x1, c + 1);
 
-      const p00 = new THREE.Vector3(x0, yA, z0 + oA);
-      const p10 = new THREE.Vector3(x1, yA, z1 + oA);
-      const p01 = new THREE.Vector3(x0, yB, z0 + oB);
-      const p11 = new THREE.Vector3(x1, yB, z1 + oB);
+      pushVert(a0.x, a0.y, a0.z, a0.water, a0.depth, a0.bankBlend, 0);
+      pushVert(b0.x, b0.y, b0.z, b0.water, b0.depth, b0.bankBlend, 0);
+      pushVert(b1.x, b1.y, b1.z, b1.water, b1.depth, b1.bankBlend, 0);
 
-      pushTri(p00, p01, p11, col, mask);
-      pushTri(p00, p11, p10, col, mask);
+      pushVert(a0.x, a0.y, a0.z, a0.water, a0.depth, a0.bankBlend, 0);
+      pushVert(b1.x, b1.y, b1.z, b1.water, b1.depth, b1.bankBlend, 0);
+      pushVert(a1.x, a1.y, a1.z, a1.water, a1.depth, a1.bankBlend, 0);
+    }
+  }
+
+  // Merge 4 braided Dolomite gravel bars/islands right into the river mesh (+0 DC),
+  // clear of the bridge piers at x = 80.
+  const gravelBars: ReadonlyArray<{
+    cx: number;
+    zOff: number;
+    rx: number;
+    rz: number;
+    height: number;
+  }> = [
+    { cx: -510, zOff: -24, rx: 112, rz: 20, height: 0.92 },
+    { cx: -195, zOff: 30, rx: 76, rz: 16, height: 0.82 },
+    { cx: 345, zOff: -26, rx: 88, rz: 18, height: 0.88 },
+    { cx: 810, zOff: 20, rx: 120, rz: 22, height: 0.95 },
+  ];
+
+  const barRingSteps = 14;
+  for (const bar of gravelBars) {
+    const centerZ = getPiaveCenterZ(bar.cx) + bar.zOff;
+    const rings = [
+      { r: 0.0, y: bar.height, water: 0.0 },
+      { r: 0.62, y: waterY + 0.36, water: 0.0 },
+      { r: 1.0, y: waterY + 0.02, water: 0.42 },
+      { r: 1.24, y: waterY - 0.14, water: 1.0 },
+    ];
+    const barPt = (ri: number, si: number): { x: number; y: number; z: number; water: number } => {
+      const ring = rings[ri]!;
+      const a = (si / barRingSteps) * Math.PI * 2;
+      const wobble = 1 + Math.sin(a * 3 + bar.cx * 0.02) * 0.14 + Math.cos(a * 5) * 0.07;
+      const x = bar.cx + Math.cos(a) * bar.rx * ring.r * wobble;
+      const z = getPiaveCenterZ(x) + bar.zOff + Math.sin(a) * bar.rz * ring.r * wobble;
+      return { x, y: ring.y, z, water: ring.water };
+    };
+
+    const apex = { x: bar.cx, y: bar.height, z: centerZ, water: 0.0 };
+    for (let s = 0; s < barRingSteps; s += 1) {
+      const p1 = barPt(1, s);
+      const p2 = barPt(1, (s + 1) % barRingSteps);
+      pushVert(apex.x, apex.y, apex.z, apex.water, 0, 0, 1);
+      pushVert(p2.x, p2.y, p2.z, p2.water, 0, 0, 1);
+      pushVert(p1.x, p1.y, p1.z, p1.water, 0, 0, 1);
+
+      for (let ri = 1; ri < rings.length - 1; ri += 1) {
+        const q00 = barPt(ri, s);
+        const q01 = barPt(ri, (s + 1) % barRingSteps);
+        const q10 = barPt(ri + 1, s);
+        const q11 = barPt(ri + 1, (s + 1) % barRingSteps);
+        pushVert(q00.x, q00.y, q00.z, q00.water, 0, 0, 1);
+        pushVert(q01.x, q01.y, q01.z, q01.water, 0, 0, 1);
+        pushVert(q11.x, q11.y, q11.z, q11.water, 0, 0, 1);
+
+        pushVert(q00.x, q00.y, q00.z, q00.water, 0, 0, 1);
+        pushVert(q11.x, q11.y, q11.z, q11.water, 0, 0, 1);
+        pushVert(q10.x, q10.y, q10.z, q10.water, 0, 0, 1);
+      }
     }
   }
 
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-  geometry.setAttribute('aWater', new THREE.Float32BufferAttribute(waterMask, 1));
+  geometry.setAttribute('aRiverData', new THREE.Float32BufferAttribute(riverData, 4));
   geometry.computeVertexNormals();
 
-  const material = new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    flatShading: true,
-    roughness: 0.44,
-    metalness: 0.12,
+  const material = new THREE.ShaderMaterial({
+    name: 'piave_alpine_river',
+    fog: false,
+    uniforms: riverUniforms as unknown as Record<string, THREE.IUniform>,
+    vertexShader: /* glsl */ `
+      attribute vec4 aRiverData;
+      varying vec3 vWorldPos;
+      varying vec3 vNormal;
+      varying vec4 vRiverData;
+      varying float vFogDepth;
+
+      void main() {
+        vec4 world = modelMatrix * vec4(position, 1.0);
+        vec4 mv = viewMatrix * world;
+        vWorldPos = world.xyz;
+        vNormal = normalize(mat3(modelMatrix) * normal);
+        vRiverData = aRiverData;
+        vFogDepth = -mv.z;
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uTime;
+      uniform vec3 uSunDir;
+      uniform vec3 uSkyZenith;
+      uniform vec3 uSkyHorizon;
+      uniform vec3 uSunColor;
+      uniform vec3 uFogColor;
+      uniform float uFogNear;
+      uniform float uFogFar;
+      uniform float uBridgeX;
+      uniform vec3 uPierZ;
+
+      varying vec3 vWorldPos;
+      varying vec3 vNormal;
+      varying vec4 vRiverData;
+      varying float vFogDepth;
+
+      float hash21(vec2 p) {
+        p = fract(p * vec2(127.1, 311.7));
+        p += dot(p, p + 34.5);
+        return fract(p.x * p.y);
+      }
+
+      float vnoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        float a = hash21(i);
+        float b = hash21(i + vec2(1.0, 0.0));
+        float c = hash21(i + vec2(0.0, 1.0));
+        float d = hash21(i + vec2(1.0, 1.0));
+        return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+      }
+
+      float fbm2(vec2 p) {
+        return vnoise(p) * 0.65 + vnoise(p * 2.13 + vec2(11.7, 5.3)) * 0.35;
+      }
+
+      float pierWake(vec2 xz, float pierZ, float flowT) {
+        float dx = xz.x - uBridgeX;
+        float dz = xz.y - pierZ;
+        float collar = 1.0 - smoothstep(7.5, 16.0, length(vec2(dx * 0.85, dz)));
+        float wakeLen = smoothstep(-6.0, 8.0, dx) * (1.0 - smoothstep(32.0, 125.0, dx));
+        float halfSpread = 7.5 + max(0.0, dx) * 0.16;
+        float arm = exp(-pow((abs(dz) - halfSpread) / (3.2 + max(0.0, dx) * 0.045), 2.0));
+        float tail = exp(-pow(dz / (5.5 + max(0.0, dx) * 0.08), 2.0)) * 0.48;
+        float n = fbm2(vec2(xz.x * 0.085 - flowT * 1.9, xz.y * 0.12));
+        return clamp((collar * 0.85 + wakeLen * (arm + tail)) * smoothstep(0.32, 0.78, n), 0.0, 1.0);
+      }
+
+      void main() {
+        vec3 sunDir = normalize(uSunDir);
+        vec3 toCam = cameraPosition - vWorldPos;
+        float camDist = length(toCam);
+        vec3 viewDir = toCam / max(camDist, 0.001);
+
+        // Organic shoreline & gravel-bar edge perturbation so margins never look ruler-straight.
+        float edgeNoise = (fbm2(vWorldPos.xz * 0.017) - 0.5) * 0.28 +
+                          (vnoise(vWorldPos.xz * 0.062) - 0.5) * 0.12;
+        float waterEdge = vRiverData.x + edgeNoise * (1.0 - abs(vRiverData.x * 2.0 - 1.0) * 0.65);
+        float waterMask = smoothstep(0.36, 0.58, waterEdge);
+
+        // Dual-layer scrolling alpine current waves + capillary wind ripples (distance-attenuated against aliasing).
+        float detailFade = 1.0 - smoothstep(450.0, 2600.0, camDist);
+        vec2 flowA = vWorldPos.xz * vec2(0.036, 0.052) + vec2(-uTime * 0.55, uTime * 0.14);
+        vec2 flowB = vWorldPos.xz * vec2(0.082, 0.095) + vec2(-uTime * 1.05, -uTime * 0.26);
+        vec2 capUV = vWorldPos.xz * 0.21 + vec2(-uTime * 1.45, uTime * 0.62);
+
+        float h0 = fbm2(flowA) * 0.62 + vnoise(flowB) * 0.38;
+        float hx = fbm2(flowA + vec2(0.09, 0.0)) * 0.62 + vnoise(flowB + vec2(0.14, 0.0)) * 0.38;
+        float hz = fbm2(flowA + vec2(0.0, 0.09)) * 0.62 + vnoise(flowB + vec2(0.0, 0.14)) * 0.38;
+        float capX = (vnoise(capUV + vec2(0.2, 0.0)) - vnoise(capUV)) * 0.45 * detailFade;
+        float capZ = (vnoise(capUV + vec2(0.0, 0.2)) - vnoise(capUV)) * 0.45 * detailFade;
+
+        vec3 waveN = normalize(vec3(
+          (h0 - hx) * 1.55 + capX,
+          1.0,
+          (h0 - hz) * 1.55 + capZ
+        ));
+
+        // Rich Piave alpine water depth gradient: deep blue-slate channel -> translucent teal-jade shallows.
+        float depthNoise = (fbm2(vWorldPos.xz * 0.011) - 0.5) * 0.24;
+        float depth = clamp(vRiverData.y * 0.92 + depthNoise, 0.0, 1.0);
+        vec3 deepAlpine = vec3(0.017, 0.062, 0.108);    // ~#22455C linear
+        vec3 midAlpine = vec3(0.032, 0.116, 0.185);     // ~#325F78 linear
+        vec3 shallowJade = vec3(0.075, 0.194, 0.194);   // ~#4D7A7A linear
+        vec3 waterBase = mix(shallowJade, mix(midAlpine, deepAlpine, smoothstep(0.35, 0.95, depth)), smoothstep(0.05, 0.65, depth));
+        waterBase *= 0.88 + h0 * 0.24;
+
+        // True Schlick Fresnel sky reflection (warm golden horizon -> alpine morning zenith).
+        float NdotV = max(dot(waveN, viewDir), 0.0);
+        float fresnel = 0.04 + 0.96 * pow(1.0 - NdotV, 4.0);
+        vec3 refl = reflect(-viewDir, waveN);
+        float reflH = clamp(refl.y, 0.0, 1.0);
+        vec3 skyRefl = mix(uSkyHorizon * 0.95, uSkyZenith, smoothstep(0.0, 0.48, reflH));
+        float sunReflGlow = pow(max(dot(refl, sunDir), 0.0), 8.0);
+        skyRefl += uSunColor * sunReflGlow * 0.32;
+
+        vec3 waterCol = mix(waterBase, skyRefl, clamp(fresnel * 0.88, 0.06, 0.86));
+
+        // Dual-lobe animated morning sun specular sparkle path across wave normals.
+        vec3 halfVec = normalize(sunDir + viewDir);
+        float NdotH = max(dot(waveN, halfVec), 0.0);
+        float specBroad = pow(NdotH, 38.0) * 0.46;
+        float specSparkle = pow(NdotH, 240.0) * (1.35 + detailFade * 0.75);
+        waterCol += uSunColor * (specBroad + specSparkle);
+
+        // Animated whitewater foam: downstream V-wakes behind all 3 bridge piers + shoreline lapping.
+        float wake = max(
+          pierWake(vWorldPos.xz, uPierZ.x, uTime),
+          max(pierWake(vWorldPos.xz, uPierZ.y, uTime), pierWake(vWorldPos.xz, uPierZ.z, uTime))
+        );
+        float lapWave = sin(uTime * 2.2 + vWorldPos.x * 0.04 + edgeNoise * 12.0) * 0.5 + 0.5;
+        float shoreFoamBand = smoothstep(0.38, 0.52, waterEdge) * (1.0 - smoothstep(0.54, 0.74, waterEdge));
+        float foamTex = fbm2(vWorldPos.xz * 0.14 + vec2(-uTime * 0.7, 0.0));
+        float shoreFoam = shoreFoamBand * smoothstep(0.38, 0.76, foamTex + lapWave * 0.25) * 0.62;
+        float foam = clamp(wake * 0.92 + shoreFoam, 0.0, 0.95);
+        vec3 foamCol = vec3(0.84, 0.86, 0.84);
+        waterCol = mix(waterCol, foamCol, foam);
+
+        // Dolomite shingle/gravel banks & mid-river islands: wet dark edge -> dry pale cobbles -> grassy verge.
+        float pebble = fbm2(vWorldPos.xz * 0.22) * 0.65 + vnoise(vWorldPos.xz * 0.048) * 0.35;
+        vec3 wetShingle = vec3(0.145, 0.128, 0.101);    // ~#6A6459 linear
+        vec3 dryGravelA = vec3(0.575, 0.532, 0.445);    // ~#C8C1B2 linear
+        vec3 dryGravelB = vec3(0.456, 0.418, 0.352);    // ~#B4ADA0 linear
+        vec3 grassBank = vec3(0.245, 0.232, 0.095);     // warm Po Valley bank grass
+        vec3 dryShingle = mix(dryGravelB, dryGravelA, smoothstep(0.25, 0.78, pebble));
+        float wetMask = smoothstep(0.16, 0.42, waterEdge);
+        vec3 bankAlbedo = mix(dryShingle, wetShingle, wetMask);
+        bankAlbedo = mix(bankAlbedo, grassBank, smoothstep(0.2, 0.95, vRiverData.z));
+
+        float NdotL = max(dot(normalize(vNormal), sunDir), 0.0);
+        vec3 bankLit = bankAlbedo * (0.48 + NdotL * 0.92 * uSunColor);
+        // Subtle wet-stone sheen right along the water's edge.
+        float wetSpec = pow(max(dot(normalize(vNormal), halfVec), 0.0), 24.0) * wetMask * 0.18;
+        bankLit += uSunColor * wetSpec;
+
+        vec3 finalLinear = mix(bankLit, waterCol, waterMask);
+        gl_FragColor = vec4(finalLinear, 1.0);
+
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+        float fogFactor = smoothstep(uFogNear, uFogFar, vFogDepth);
+        gl_FragColor.rgb = mix(gl_FragColor.rgb, uFogColor, fogFactor);
+      }
+    `,
   });
-  material.onBeforeCompile = (shader) => {
-    shader.uniforms.uTime = riverUniforms.uTime;
-    shader.uniforms.uSunDir = riverUniforms.uSunDir;
-    shader.uniforms.uWaterHighlight = riverUniforms.uWaterHighlight;
-    shader.uniforms.uSunGlint = riverUniforms.uSunGlint;
-    shader.vertexShader = shader.vertexShader
-      .replace(
-        '#include <common>',
-        '#include <common>\nattribute float aWater;\nvarying float vWater;\nvarying vec3 vWorldPos;',
-      )
-      .replace(
-        '#include <begin_vertex>',
-        '#include <begin_vertex>\nvWater = aWater;\nvWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;',
-      );
-    shader.fragmentShader = shader.fragmentShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-uniform float uTime;
-uniform vec3 uSunDir;
-uniform vec3 uWaterHighlight;
-uniform vec3 uSunGlint;
-varying float vWater;
-varying vec3 vWorldPos;`,
-      )
-      .replace(
-        '#include <tonemapping_fragment>',
-        `if (vWater > 0.5) {
-  vec3 viewDir = normalize(cameraPosition - vWorldPos);
-  float w1 = sin(vWorldPos.x * 0.048 - uTime * 1.15 + vWorldPos.z * 0.032);
-  float w2 = sin(vWorldPos.z * 0.082 + uTime * 0.85 - vWorldPos.x * 0.019);
-  float ripple = (w1 * 0.6 + w2 * 0.4) * 0.5 + 0.5;
-  vec3 rNorm = normalize(vec3((w1 - 0.3) * 0.14, 1.0, (w2 - 0.3) * 0.14));
-  float fresnel = pow(1.0 - max(viewDir.y, 0.0), 3.0);
-  float spec = pow(max(dot(reflect(-normalize(uSunDir), rNorm), viewDir), 0.0), 18.0);
-  gl_FragColor.rgb = mix(gl_FragColor.rgb, uWaterHighlight, (0.14 + ripple * 0.16 + fresnel * 0.28) * vWater);
-  gl_FragColor.rgb += uSunGlint * (spec * 0.42 + fresnel * ripple * 0.08) * vWater;
-}
-#include <tonemapping_fragment>`,
-      );
-  };
 
   const mesh = new THREE.Mesh(geometry, material);
-  mesh.receiveShadow = true;
+  mesh.name = 'piave_river_ribbon';
+  mesh.frustumCulled = false;
   return mesh;
 }
 

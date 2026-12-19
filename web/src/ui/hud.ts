@@ -104,8 +104,13 @@ export class HudShell {
   private readonly bannerEl: HTMLDivElement;
   private readonly bannerTitleEl: HTMLDivElement;
   private readonly bannerTextEl: HTMLDivElement;
+  private readonly oobEl: HTMLDivElement;
+  private readonly oobArrowEl: HTMLDivElement;
+  private readonly oobDetailEl: HTMLDivElement;
   private readonly muteEl: HTMLDivElement;
   private lastBannerSeq = -1;
+  private lastOobKey = '';
+  private lastOobArrowDeg = Number.NaN;
   private lastMuted = false;
   private lastAimLockKey = '';
   private lastSpotterActive = false;
@@ -338,6 +343,19 @@ export class HudShell {
 
     this.tipEl = el('div', 'hud-tip', '');
 
+    this.oobEl = el('div', 'hud-oob');
+    this.oobEl.setAttribute('role', 'alert');
+    this.oobArrowEl = el('div', 'hud-oob-arrow');
+    this.oobArrowEl.innerHTML =
+      '<svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true">' +
+      '<polygon points="13,2 22,21 13,16 4,21" fill="currentColor"/>' +
+      '</svg>';
+    const oobCopy = el('div', 'hud-oob-copy');
+    const oobTitle = el('div', 'hud-oob-title', 'FORA DA ÁREA DE OPERAÇÕES');
+    this.oobDetailEl = el('div', 'hud-oob-detail', '');
+    oobCopy.append(oobTitle, this.oobDetailEl);
+    this.oobEl.append(this.oobArrowEl, oobCopy);
+
     root.append(
       compass,
       reticle,
@@ -347,6 +365,7 @@ export class HudShell {
       ordnance,
       this.radioEl,
       warning,
+      this.oobEl,
       this.bannerEl,
       this.muteEl,
       pauseBtn,
@@ -432,10 +451,10 @@ export class HudShell {
       this.pitchContainer.style.transform = `translate3d(0, ${pitchShift.toFixed(1)}px, 0)`;
     }
 
-    if (overlay) this.updateOverlay(overlay);
+    if (overlay) this.updateOverlay(overlay, renderState.player.rotationDeg.y);
   }
 
-  private updateOverlay(overlay: HudOverlayData): void {
+  private updateOverlay(overlay: HudOverlayData, playerYawDeg: number): void {
     const stateKey = overlay.stateLabel;
     if (stateKey !== this.lastStateLabel) {
       this.lastStateLabel = stateKey;
@@ -567,8 +586,39 @@ export class HudShell {
     this.updateAimLock(overlay.aimLock);
     this.updateWorldBrackets(this.flakBracketPool, overlay.flakMarkers, true);
     this.updateSpotter(overlay.spotter);
+    this.updateOutOfBounds(overlay, playerYawDeg);
     this.updateTip(overlay.tip);
     this.updateControlsHint(overlay.controlsHint);
+  }
+
+  private updateOutOfBounds(overlay: HudOverlayData, playerYawDeg: number): void {
+    const visible = overlay.outOfBounds && !overlay.dead && !overlay.spotter?.active;
+    const countdown = Math.max(0, overlay.outOfBoundsCountdownSec).toFixed(1);
+    const hdg = Math.round(((overlay.returnHeadingDeg % 360) + 360) % 360);
+    const key = visible ? `${countdown}:${hdg}` : '';
+    if (key !== this.lastOobKey) {
+      this.lastOobKey = key;
+      this.oobEl.classList.toggle('is-visible', visible);
+      if (visible) {
+        const hdgStr = String(hdg === 360 ? 0 : hdg).padStart(3, '0');
+        this.oobDetailEl.textContent = `RETORNE EM ${countdown}s · RUMO ${hdgStr}°`;
+      }
+    }
+    if (!visible) return;
+    // Screen-space turn arrow: player forward is local -Z rotated by yawDeg, screen right is forward x up.
+    const yawRad = (playerYawDeg * Math.PI) / 180;
+    const fx = -Math.sin(yawRad);
+    const fz = -Math.cos(yawRad);
+    const retRad = (overlay.returnHeadingDeg * Math.PI) / 180;
+    const tx = Math.sin(retRad);
+    const tz = Math.cos(retRad);
+    const dotRight = tx * -fz + tz * fx;
+    const dotFwd = tx * fx + tz * fz;
+    const relDeg = Math.round((Math.atan2(dotRight, dotFwd) * 180) / Math.PI);
+    if (relDeg !== this.lastOobArrowDeg) {
+      this.lastOobArrowDeg = relDeg;
+      this.oobArrowEl.style.transform = `rotate(${relDeg}deg)`;
+    }
   }
 
   private updateControlsHint(text: string): void {
@@ -685,7 +735,7 @@ export class HudShell {
 
   private updateTarget(target: HudTargetMarker | null): void {
     const key = target
-      ? `${target.onScreen ? 'on' : 'off'}:${target.locked ? 'lock' : 'free'}:${formatDistance(target.distanceM)}`
+      ? `${target.onScreen ? 'on' : 'off'}:${target.locked ? 'lock' : 'free'}:${target.labelHidden ? 'nolabel' : 'label'}:${formatDistance(target.distanceM)}`
       : '';
     if (key !== this.lastTargetKey) {
       this.lastTargetKey = key;
@@ -694,6 +744,7 @@ export class HudShell {
         this.targetEl.classList.toggle('is-onscreen', target.onScreen);
         this.targetEl.classList.toggle('is-offscreen', !target.onScreen);
         this.targetEl.classList.toggle('is-locked', target.locked);
+        this.targetEl.classList.toggle('is-label-suppressed', target.labelHidden);
         this.targetLabelEl.textContent = `PONTE PIAVE · ${formatDistance(target.distanceM)}`;
       }
     }
