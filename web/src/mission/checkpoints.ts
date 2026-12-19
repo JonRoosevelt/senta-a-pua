@@ -71,6 +71,40 @@ function cloneDef(def: CheckpointDef): CheckpointDef {
   };
 }
 
+export interface PhaseRespawnPose {
+  position: Vec3;
+  rotationDeg: Vec3;
+  speed: number;
+  airborne: boolean;
+}
+
+// Safe airborne respawn pose + heading for every mission phase; restored progress uses these
+// when the saved phase has advanced past the checkpoint's base phase.
+const PHASE_RESPAWN: Record<MissionState, PhaseRespawnPose> = {
+  TAKEOFF: { position: { x: 0, y: 1.6, z: -690 }, rotationDeg: { x: 0, y: 180, z: 0 }, speed: 0, airborne: false },
+  FORM_UP: { position: { x: 0, y: 100, z: 600 }, rotationDeg: { x: 0, y: 180, z: 0 }, speed: 60, airborne: true },
+  NAVIGATE: { position: { x: 0, y: 100, z: 2500 }, rotationDeg: { x: 0, y: 180, z: 0 }, speed: 60, airborne: true },
+  TARGET_RUN: { position: { x: 80, y: 100, z: 3300 }, rotationDeg: { x: 0, y: 0, z: 0 }, speed: 60, airborne: true },
+  TARGET_RUN_ANALYSIS: { position: { x: 80, y: 120, z: 3150 }, rotationDeg: { x: 0, y: 0, z: 0 }, speed: 62, airborne: true },
+  TARGET_IDENTIFIED: { position: { x: 80, y: 130, z: 3450 }, rotationDeg: { x: 0, y: 0, z: 0 }, speed: 64, airborne: true },
+  SUPPRESS_DEFENSES: { position: { x: 80, y: 140, z: 3400 }, rotationDeg: { x: 0, y: 0, z: 0 }, speed: 64, airborne: true },
+  ATTACK_TARGET: { position: { x: 80, y: 140, z: 3350 }, rotationDeg: { x: 0, y: 0, z: 0 }, speed: 64, airborne: true },
+  GERMAN_RESPONSE: { position: { x: 80, y: 150, z: 3300 }, rotationDeg: { x: 0, y: 0, z: 0 }, speed: 64, airborne: true },
+  EGRESS: { position: { x: 80, y: 145, z: 2050 }, rotationDeg: { x: 0, y: 0, z: 0 }, speed: 64, airborne: true },
+  RETURN_TO_BASE: { position: { x: 0, y: 140, z: 600 }, rotationDeg: { x: 0, y: 0, z: 0 }, speed: 60, airborne: true },
+  DEBRIEFING: { position: { x: 0, y: 140, z: 600 }, rotationDeg: { x: 0, y: 0, z: 0 }, speed: 60, airborne: true },
+};
+
+export function getPhaseRespawn(phase: MissionState): PhaseRespawnPose {
+  const pose = PHASE_RESPAWN[phase] ?? PHASE_RESPAWN.NAVIGATE;
+  return {
+    position: { ...pose.position },
+    rotationDeg: { ...pose.rotationDeg },
+    speed: pose.speed,
+    airborne: pose.airborne,
+  };
+}
+
 export const CheckpointRegistry = {
   getAll(): CheckpointDef[] {
     return DEFINITIONS.map(cloneDef);

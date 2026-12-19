@@ -8,7 +8,9 @@ import {
 import type { GameState } from '../core/state.ts';
 import { DEBUG_GATE } from '../debug/gate.ts';
 import { MISSIONS, PILOTS } from '../mission/catalog.ts';
+import { MISSION_RULES, SECONDARY_GROUPS, type MissionGrade } from '../mission/rules.ts';
 import type { DebriefSummary } from '../mission/session.ts';
+import { BRIEFING_SLIDES, getCaptionAtTime } from './briefingScript.ts';
 import './screens.css';
 
 export interface ScreenCallbacks {
@@ -28,6 +30,16 @@ export interface ScreenCallbacks {
   onRewindCheckpoint: () => void;
   onRestartMission: () => void;
   onToggleInputMode: () => void;
+  onPlayBriefingAudio?: (
+    url: string,
+    onEnded: () => void,
+    onBlocked: () => void,
+    onPlaying: () => void,
+  ) => void;
+  onStopBriefingAudio?: () => void;
+  onRetryBriefingAudio?: (onPlaying: () => void) => void;
+  onGetBriefingAudioTime?: () => number | null;
+  onBriefingSlideChime?: () => void;
 }
 
 export interface InputModeUi {
@@ -53,90 +65,20 @@ type ScreenName =
   | 'farewell'
   | 'pause';
 
-const BRIEFING_MAP_SVG = `
-<svg class="briefing-map" viewBox="0 0 440 280" role="img" aria-label="Mapa tático do Vale do Pó com rota até a ponte do Rio Piave">
-  <rect width="440" height="280" fill="#e9e1c8"/>
-  <g stroke="#b7ac8a" stroke-width="1">
-    <polygon points="0,150 90,120 130,190 40,230 0,220" fill="#cfd5a8"/>
-    <polygon points="70,0 190,0 170,70 90,80" fill="#dccf96"/>
-    <polygon points="180,150 290,130 320,190 230,215 170,195" fill="#c3cc9c"/>
-    <polygon points="300,190 440,170 440,280 280,280" fill="#d8cb94"/>
-    <polygon points="200,70 330,50 360,130 250,140" fill="#e0d7b5"/>
-    <polygon points="0,230 60,215 100,280 0,280" fill="#c9d0a2"/>
-  </g>
-  <g fill="#8a6f9e" stroke="#5f4a73" stroke-width="1.5">
-    <polygon points="440,0 440,105 392,96 350,72 372,40 340,0"/>
-    <polygon points="340,0 372,40 350,72 300,58 282,22 300,0" fill="#9c84ad"/>
-    <polygon points="282,22 300,58 258,66 236,34 250,0 300,0" fill="#7b628f"/>
-  </g>
-  <path d="M -10 42 C 70 68, 120 112, 205 146 S 340 196, 450 232" fill="none" stroke="#4f9a94" stroke-width="11" stroke-linecap="round" opacity="0.9"/>
-  <path d="M -10 52 C 70 78, 122 120, 208 154 S 340 206, 450 242" fill="none" stroke="#7ab7b0" stroke-width="3" stroke-linecap="round" opacity="0.8"/>
-  <path d="M 20 170 C 90 150, 130 185, 200 190 S 320 220, 430 210" fill="none" stroke="#b89c6a" stroke-width="2.5" stroke-dasharray="4 5"/>
-  <g transform="translate(46 196)">
-    <rect x="-18" y="-4" width="44" height="8" fill="#2c3238" transform="rotate(-24)"/>
-    <text x="-20" y="22" font-family="monospace" font-size="9" fill="#2c3238" letter-spacing="1.5">BASE AÉREA</text>
-  </g>
-  <path d="M 50 194 C 80 150, 108 162, 140 170 S 186 128, 210 118 S 268 140, 300 156" fill="none" stroke="#c0392b" stroke-width="3" stroke-dasharray="8 5" stroke-linecap="round"/>
-  <polygon points="300,156 288,149 291,160" fill="#c0392b"/>
-  <g font-family="monospace" font-size="9" fill="#2c3238" letter-spacing="1.2">
-    <circle cx="140" cy="170" r="4" fill="#e0b020" stroke="#2c3238" stroke-width="1.5"/>
-    <text x="112" y="188">FORMAÇÃO</text>
-    <circle cx="210" cy="118" r="4" fill="#e0b020" stroke="#2c3238" stroke-width="1.5"/>
-    <text x="196" y="108">IP</text>
-  </g>
-  <g transform="translate(303 157)">
-    <g transform="rotate(37)">
-      <rect x="-34" y="-3.5" width="68" height="7" fill="#2c3238"/>
-      <line x1="-34" y1="-1.5" x2="34" y2="-1.5" stroke="#e9e1c8" stroke-width="1"/>
-      <line x1="-34" y1="1.5" x2="34" y2="1.5" stroke="#e9e1c8" stroke-width="1"/>
-    </g>
-    <circle cx="0" cy="0" r="18" fill="none" stroke="#c0392b" stroke-width="2.5"/>
-    <circle cx="0" cy="0" r="27" fill="none" stroke="#c0392b" stroke-width="1.5" opacity="0.7"/>
-    <line x1="-34" y1="0" x2="-22" y2="0" stroke="#c0392b" stroke-width="2"/>
-    <line x1="22" y1="0" x2="34" y2="0" stroke="#c0392b" stroke-width="2"/>
-    <line x1="0" y1="-34" x2="0" y2="-22" stroke="#c0392b" stroke-width="2"/>
-    <line x1="0" y1="22" x2="0" y2="34" stroke="#c0392b" stroke-width="2"/>
-    <polygon points="0,-8 8,0 0,8 -8,0" fill="#c0392b"/>
-  </g>
-  <text x="352" y="142" font-family="monospace" font-size="9" fill="#2c3238" letter-spacing="1.2">PONTE PIAVE</text>
-  <g font-family="monospace" font-size="9" fill="#5f4a73" letter-spacing="1.2">
-    <text x="352" y="30">ALPES</text>
-  </g>
-  <text x="16" y="272" font-family="monospace" font-size="9" fill="#2c3238" letter-spacing="1.6">VALE DO PÓ · VÊNETO · NOV 1944</text>
-</svg>`;
+type BriefingViewMode = 'cutscene' | 'card';
 
-const RETICLE_SVG = `
-<svg width="88" height="88" viewBox="0 0 88 88" aria-hidden="true">
-  <circle cx="44" cy="44" r="26" fill="none" stroke="#e0b020" stroke-width="2" stroke-dasharray="6 5"/>
-  <circle cx="44" cy="44" r="12" fill="none" stroke="#e0b020" stroke-width="2"/>
-  <line x1="44" y1="6" x2="44" y2="30" stroke="#e0b020" stroke-width="2"/>
-  <line x1="44" y1="58" x2="44" y2="82" stroke="#e0b020" stroke-width="2"/>
-  <line x1="6" y1="44" x2="30" y2="44" stroke="#e0b020" stroke-width="2"/>
-  <line x1="58" y1="44" x2="82" y2="44" stroke="#e0b020" stroke-width="2"/>
-  <polygon points="64,62 72,70 64,78 56,70" fill="#c94a38"/>
-</svg>`;
+const CUTSCENE_TAIL_SEC = 0.5;
+const GRADE_LABELS: Record<MissionGrade, string> = {
+  ouro: 'OURO',
+  prata: 'PRATA',
+  bronze: 'BRONZE',
+};
 
-const P47_SVG = `
-<svg width="120" height="52" viewBox="0 0 120 52" aria-hidden="true">
-  <path d="M6 27 C 24 24, 38 22, 56 21 L 74 20 C 86 15, 100 10, 112 8 C 110 14, 104 19, 96 22 L 106 24 C 112 25, 116 27, 118 29 C 112 30, 104 30, 96 30 L 70 31 C 62 36, 54 40, 44 41 L 40 36 L 30 35 C 22 36, 14 34, 6 32 Z" fill="#d9d2bd" stroke="#2c3238" stroke-width="1.5"/>
-  <path d="M 92 21 L 98 13 L 102 13 L 98 21 Z" fill="#c94a38"/>
-  <ellipse cx="112" cy="27" rx="4" ry="9" fill="#2c3238" opacity="0.5"/>
-  <circle cx="48" cy="30" r="5" fill="#2f7d3a"/>
-  <circle cx="48" cy="30" r="3.4" fill="#e6c62f"/>
-  <circle cx="48" cy="30" r="2" fill="#254b8a"/>
-</svg>`;
-
-const BADGE_SVG = `
-<svg class="briefing-badge" viewBox="0 0 80 80" role="img" aria-label="Distintivo do 1º Grupo de Aviação de Caça">
-  <circle cx="40" cy="40" r="37" fill="#2f7d3a" stroke="#e6dec8" stroke-width="2.5"/>
-  <polygon points="40,16 62,40 40,64 18,40" fill="#e6c62f"/>
-  <circle cx="40" cy="40" r="12" fill="#254b8a" stroke="#e6dec8" stroke-width="1.5"/>
-  <path d="M 30 40 Q 40 33 50 40" fill="none" stroke="#f0e8d2" stroke-width="2"/>
-  <circle cx="36" cy="38" r="1.5" fill="#f0e8d2"/>
-  <circle cx="40" cy="36.5" r="1.5" fill="#f0e8d2"/>
-  <circle cx="44" cy="38" r="1.5" fill="#f0e8d2"/>
-  <path d="M 16 62 L 64 62" stroke="#f0e8d2" stroke-width="2.5" stroke-dasharray="3 3"/>
-</svg>`;
+function resolvePublicUrl(path: string): string {
+  const base = import.meta.env.BASE_URL ?? '/';
+  const normalizedBase = base.endsWith('/') ? base : `${base}/`;
+  return `${normalizedBase}${path.replace(/^\/+/, '')}`;
+}
 
 function q<T extends HTMLElement>(root: HTMLElement, selector: string): T {
   const node = root.querySelector(selector);
@@ -153,8 +95,19 @@ export class AppScreens {
   private readonly screens: Record<ScreenName, HTMLDivElement>;
   private readonly continueBtn: HTMLButtonElement;
   private readonly noticeEl: HTMLDivElement;
+  private readonly briefingCutsceneEl: HTMLDivElement;
+  private readonly briefingCardEl: HTMLDivElement;
+  private readonly cutscenePlates: [HTMLImageElement, HTMLImageElement];
+  private readonly cutsceneDots: HTMLSpanElement[];
+  private readonly cutsceneStampEl: HTMLDivElement;
+  private readonly cutsceneCaptionEl: HTMLDivElement;
+  private readonly cutsceneSoundBtn: HTMLButtonElement;
+  private readonly cutsceneAudioPromptBtn: HTMLButtonElement;
+  private readonly cutsceneNextBtn: HTMLButtonElement;
+  private readonly cutsceneLaunchBtn: HTMLButtonElement;
   private readonly pilotLineEl: HTMLDivElement;
   private readonly debriefTitleEl: HTMLDivElement;
+  private readonly debriefGradeEl: HTMLDivElement;
   private readonly debriefTableEl: HTMLDivElement;
   private readonly debriefResultEl: HTMLDivElement;
   private readonly debriefActionsEl: HTMLDivElement;
@@ -168,12 +121,22 @@ export class AppScreens {
   private readonly menuFooterEl: HTMLDivElement;
   private readonly pauseLegendEl: HTMLDivElement;
   private readonly soundToggleEl: HTMLButtonElement;
+  private readonly invertToggleEl: HTMLButtonElement;
+
   private focusIndex = -1;
   private focusList: HTMLButtonElement[] = [];
-  private readonly invertToggleEl: HTMLButtonElement;
   private active: ScreenName | null = null;
   private lastKey = '';
   private farewellActive = false;
+  private briefingMode: BriefingViewMode = 'cutscene';
+  private slideIndex = 0;
+  private slideElapsedSec = 0;
+  private slideEndTailSec: number | null = null;
+  private slideAudioFinished = false;
+  private slideRevealShown = false;
+  private activePlateSlot: 0 | 1 = 0;
+  private lastCaptionText = '';
+  private preloadedSlides = false;
 
   constructor(root: HTMLElement, callbacks: ScreenCallbacks) {
     this.callbacks = callbacks;
@@ -181,6 +144,10 @@ export class AppScreens {
     root.innerHTML = '';
 
     const mission = MISSIONS[0]!;
+    const v = MISSION_RULES.victory;
+    const f = MISSION_RULES.failure;
+    const r = MISSION_RULES.resources;
+    const g = MISSION_RULES.grade;
 
     // Menu
     const menu = document.createElement('div');
@@ -202,76 +169,86 @@ export class AppScreens {
         <div class="menu-footer" data-role="menu-footer"></div>
       </div>`;
 
-    // Briefing
+    // Briefing (4-slide illustrated cutscene + compact ORDEM DE OPERAÇÃO card)
+    const secondaryRuleList = SECONDARY_GROUPS.map((sec) => {
+      const targetTxt = sec.total === 1 ? 'destruir' : `≥ ${sec.threshold} de ${sec.total}`;
+      return `<li><strong>${sec.label}:</strong> ${targetTxt}</li>`;
+    }).join('');
+
     const briefing = document.createElement('div');
-    briefing.className = 'screen';
+    briefing.className = 'screen screen--briefing';
     briefing.dataset.screen = 'briefing';
     briefing.innerHTML = `
-      <div class="screen-card briefing-card">
-        <div class="screen-eyebrow">MISSÃO 01 · BRIEFING TÁTICO</div>
-        <h1 class="screen-title">${mission.title}</h1>
-        <div class="screen-subtitle">${mission.subtitle}</div>
-        <div class="screen-rule"></div>
-        <div class="briefing-grid">
-          <div class="briefing-panel">
-            ${BRIEFING_MAP_SVG}
+      <div class="briefing-cutscene" data-role="briefing-cutscene">
+        <div class="cutscene-stage">
+          <img class="cutscene-plate cutscene-plate--a" data-role="plate-a" alt="" decoding="async" />
+          <img class="cutscene-plate cutscene-plate--b" data-role="plate-b" alt="" decoding="async" />
+          <div class="cutscene-vignette"></div>
+        </div>
+        <div class="cutscene-topbar">
+          <div class="cutscene-eyebrow">MISSÃO 01 · PONTE DO PIAVE</div>
+          <div class="cutscene-dots" data-role="cutscene-dots" aria-label="Progresso do briefing">
+            <span class="cutscene-dot"></span>
+            <span class="cutscene-dot"></span>
+            <span class="cutscene-dot"></span>
+            <span class="cutscene-dot"></span>
           </div>
-          <div class="briefing-side">
-            <div class="briefing-compass-tape">
-              <span>250</span><strong>260 W</strong><span>280</span><span>290</span>
-            </div>
-            <div class="briefing-instruments">
-              ${RETICLE_SVG}
-              ${P47_SVG}
-              ${BADGE_SVG}
-            </div>
-            <div class="briefing-text">${mission.briefing}</div>
+          <div class="cutscene-controls">
+            <button type="button" class="cutscene-ctrl-btn cutscene-ctrl-btn--audio" data-action="cutscene-retry-audio" data-role="cutscene-audio-prompt" hidden>TOQUE PARA OUVIR</button>
+            <button type="button" class="cutscene-ctrl-btn" data-action="toggle-sound" data-role="cutscene-sound">SOM: LIGADO</button>
+            <button type="button" class="cutscene-ctrl-btn cutscene-ctrl-btn--skip" data-action="cutscene-skip">PULAR</button>
           </div>
         </div>
-        <div class="briefing-grid" style="margin-top: 14px;">
-          <div>
-            <div class="briefing-section-title">OBJETIVO PRINCIPAL</div>
-            <ul class="briefing-objectives briefing-objectives--primary" data-role="objectives"></ul>
-            <div class="briefing-section-title">OBJETIVOS PRIMÁRIOS</div>
-            <ul class="briefing-objectives" data-role="primary"></ul>
-            <div class="briefing-section-title">OBJETIVOS SECUNDÁRIOS</div>
-            <ul class="briefing-objectives" data-role="secondary"></ul>
-          </div>
-          <div>
-            <div class="briefing-section-title">OPCIONAIS</div>
-            <ul class="briefing-objectives" data-role="optional"></ul>
-            <div class="briefing-section-title">DADOS DA MISSÃO</div>
-            <ul class="briefing-objectives">
-              <li>Defesas antiaéreas estimadas: ${mission.enemyTowers} posições Flak</li>
-              <li>Caças inimigos na área: ${mission.enemyFighters}</li>
-              <li>Tentativas por checkpoint: ${mission.checkpointDeaths}</li>
-            </ul>
+        <div class="cutscene-stamp" data-role="cutscene-stamp" hidden></div>
+        <div class="cutscene-bottom">
+          <div class="cutscene-caption" data-role="cutscene-caption" aria-live="polite"></div>
+          <div class="cutscene-bottom-actions">
+            <button type="button" class="screen-btn cutscene-next-btn" data-action="cutscene-next" data-role="cutscene-next">PRÓXIMO</button>
+            <button type="button" class="screen-btn screen-btn--primary cutscene-launch-btn" data-action="launch" data-role="cutscene-launch" hidden>DECOLAR</button>
           </div>
         </div>
+      </div>
+      <div class="screen-card briefing-card briefing-card--compact" data-role="briefing-card" hidden>
+        <div class="screen-eyebrow">ORDEM DE OPERAÇÃO · MISSÃO 01</div>
+        <div class="briefing-header-row">
+          <h1 class="screen-title">${mission.title}</h1>
+          <div class="screen-subtitle">${mission.subtitle}</div>
+        </div>
+        <div class="briefing-lead">Decole, atravesse o Vale do Pó, destrua a ponte ferroviária do Rio Piave, rompa contato e volte à base.</div>
+        <div class="briefing-chips">
+          <div class="briefing-chip">
+            <span class="briefing-chip-label">VITÓRIA</span>
+            <span class="briefing-chip-value">${v.pillarsToDestroy} de ${v.pillarsTotal} pilares + volta à base</span>
+          </div>
+          <div class="briefing-chip briefing-chip--warn">
+            <span class="briefing-chip-label">FALHA</span>
+            <span class="briefing-chip-value">${f.pilotsTotal} pilotos perdidos ou munição esgotada</span>
+          </div>
+          <div class="briefing-chip">
+            <span class="briefing-chip-label">PILOTOS</span>
+            <span class="briefing-chip-value">${f.pilotsTotal} · ${f.deathsPerPilot} quedas no mesmo checkpoint = 1 piloto</span>
+          </div>
+          <div class="briefing-chip briefing-chip--gold">
+            <span class="briefing-chip-label">NOTA</span>
+            <span class="briefing-chip-value">Ouro · Prata · Bronze (detalhes no debrief)</span>
+          </div>
+        </div>
+        <details class="briefing-rules-details">
+          <summary class="briefing-rules-summary">REGRAS</summary>
+          <div class="briefing-rules-body">
+            <div><strong>Recursos:</strong> Casco ${r.hullPct}% · ${r.ammo} cartuchos .50 cal · ${r.bombs} bombas de 500 lb (recarregam no checkpoint; alvos destruídos permanecem).</div>
+            <div><strong>Secundários (${MISSION_RULES.secondariesRequired} grupos):</strong></div>
+            <ul class="briefing-rules-list">${secondaryRuleList}</ul>
+            <div><strong>Notas:</strong> Ouro (0 pilotos perdidos, casco ≥ ${g.ouro.minIntegrityPct}%, ≥ ${g.ouro.minSecondaries}/5 sec.) · Prata (≤ ${g.prata.maxPilotsLost} piloto, ≥ ${g.prata.minSecondaries}/5 sec.) · Bronze (ponte derrubada e retorno).</div>
+          </div>
+        </details>
         <div class="briefing-pilot-line" data-role="pilot-line"></div>
-        <div class="screen-btn-row">
+        <div class="screen-btn-row briefing-btn-row">
           <button type="button" class="screen-btn screen-btn--primary" data-action="launch">DECOLAR</button>
+          <button type="button" class="screen-btn" data-action="replay-briefing">REVER BRIEFING</button>
           <button type="button" class="screen-btn" data-action="back">MENU PRINCIPAL</button>
         </div>
       </div>`;
-
-    const objectivesEl = q<HTMLUListElement>(briefing, '[data-role="objectives"]');
-    for (const obj of mission.objectives) {
-      const li = document.createElement('li');
-      li.textContent = obj.label;
-      objectivesEl.appendChild(li);
-    }
-    const fillList = (role: string, items: ReadonlyArray<string>): void => {
-      const list = q<HTMLUListElement>(briefing, `[data-role="${role}"]`);
-      for (const item of items) {
-        const li = document.createElement('li');
-        li.textContent = item;
-        list.appendChild(li);
-      }
-    };
-    fillList('primary', mission.designObjectives.primary);
-    fillList('secondary', mission.designObjectives.secondary);
-    fillList('optional', mission.designObjectives.optional);
 
     // Debrief
     const debrief = document.createElement('div');
@@ -279,9 +256,14 @@ export class AppScreens {
     debrief.dataset.screen = 'debrief';
     debrief.innerHTML = `
       <div class="screen-card debrief-card">
-        <div class="screen-eyebrow">DEBRIEFING OPERACIONAL · MISSÃO 01</div>
-        <h1 class="screen-title debrief-heading" data-role="debrief-title">MISSÃO CUMPRIDA!</h1>
-        <div class="screen-subtitle">${mission.title} · ${mission.subtitle}</div>
+        <div class="debrief-header">
+          <div>
+            <div class="screen-eyebrow">DEBRIEFING OPERACIONAL · MISSÃO 01</div>
+            <h1 class="screen-title debrief-heading" data-role="debrief-title">MISSÃO CUMPRIDA!</h1>
+            <div class="screen-subtitle">${mission.title} · ${mission.subtitle}</div>
+          </div>
+          <div class="debrief-grade-stamp" data-role="debrief-grade" hidden></div>
+        </div>
         <div class="screen-rule"></div>
         <div class="debrief-table" data-role="debrief-table"></div>
         <div class="debrief-result" data-role="debrief-result"></div>
@@ -357,6 +339,16 @@ export class AppScreens {
         <h1 class="screen-title pause-title">PAUSADO</h1>
         <div class="screen-subtitle">${mission.title} · ${mission.subtitle}</div>
         <div class="screen-rule"></div>
+        <div class="pause-rules">
+          <div class="pause-rules-title">REGRAS DA MISSÃO</div>
+          <div class="pause-rules-lines">
+            <div><strong>Vitória:</strong> ${v.pillarsToDestroy} de ${v.pillarsTotal} pilares + volta à base</div>
+            <div><strong>Falha:</strong> ${f.pilotsTotal} pilotos perdidos ou munição esgotada</div>
+            <div><strong>Pilotos:</strong> ${f.deathsPerPilot} quedas no mesmo checkpoint = 1 piloto (${f.pilotsTotal})</div>
+            <div><strong>Nota:</strong> Ouro · Prata · Bronze por objetivos secundários</div>
+          </div>
+          <div class="pause-rules-compact">${v.pillarsToDestroy} de ${v.pillarsTotal} pilares + voltar · ${f.deathsPerPilot} quedas = 1 piloto (${f.pilotsTotal}) · sem munição = missão comprometida</div>
+        </div>
         <div class="pause-actions">
           <button type="button" class="screen-btn screen-btn--primary" data-action="resume">CONTINUAR VOO</button>
           <button type="button" class="screen-btn" data-action="restart-checkpoint">REINICIAR CHECKPOINT</button>
@@ -382,8 +374,27 @@ export class AppScreens {
 
     this.continueBtn = q<HTMLButtonElement>(menu, '[data-action="continue"]');
     this.noticeEl = q<HTMLDivElement>(menu, '[data-role="notice"]');
+    this.briefingCutsceneEl = q<HTMLDivElement>(briefing, '[data-role="briefing-cutscene"]');
+    this.briefingCardEl = q<HTMLDivElement>(briefing, '[data-role="briefing-card"]');
+    this.cutscenePlates = [
+      q<HTMLImageElement>(briefing, '[data-role="plate-a"]'),
+      q<HTMLImageElement>(briefing, '[data-role="plate-b"]'),
+    ];
+    this.cutsceneDots = Array.from(
+      briefing.querySelectorAll<HTMLSpanElement>('[data-role="cutscene-dots"] .cutscene-dot'),
+    );
+    this.cutsceneStampEl = q<HTMLDivElement>(briefing, '[data-role="cutscene-stamp"]');
+    this.cutsceneCaptionEl = q<HTMLDivElement>(briefing, '[data-role="cutscene-caption"]');
+    this.cutsceneSoundBtn = q<HTMLButtonElement>(briefing, '[data-role="cutscene-sound"]');
+    this.cutsceneAudioPromptBtn = q<HTMLButtonElement>(
+      briefing,
+      '[data-role="cutscene-audio-prompt"]',
+    );
+    this.cutsceneNextBtn = q<HTMLButtonElement>(briefing, '[data-role="cutscene-next"]');
+    this.cutsceneLaunchBtn = q<HTMLButtonElement>(briefing, '[data-role="cutscene-launch"]');
     this.pilotLineEl = q<HTMLDivElement>(briefing, '[data-role="pilot-line"]');
     this.debriefTitleEl = q<HTMLDivElement>(debrief, '[data-role="debrief-title"]');
+    this.debriefGradeEl = q<HTMLDivElement>(debrief, '[data-role="debrief-grade"]');
     this.debriefTableEl = q<HTMLDivElement>(debrief, '[data-role="debrief-table"]');
     this.debriefResultEl = q<HTMLDivElement>(debrief, '[data-role="debrief-result"]');
     this.debriefActionsEl = q<HTMLDivElement>(debrief, '[data-role="debrief-actions"]');
@@ -402,9 +413,15 @@ export class AppScreens {
     root.addEventListener('click', (event) => {
       const target = event.target as HTMLElement | null;
       const btn = target?.closest<HTMLElement>('[data-action]');
-      if (!btn) return;
-      event.preventDefault();
-      this.handleAction(btn.dataset.action ?? '');
+      if (btn) {
+        event.preventDefault();
+        this.handleAction(btn.dataset.action ?? '');
+        return;
+      }
+      if (this.isCutsceneActive() && target?.closest('[data-role="briefing-cutscene"]')) {
+        event.preventDefault();
+        this.advanceCutscene(false);
+      }
     });
     this.applyInputModeUi(DEFAULT_INPUT_MODE_UI);
   }
@@ -423,10 +440,26 @@ export class AppScreens {
         this.show('farewell');
         break;
       case 'launch':
+        this.callbacks.onStopBriefingAudio?.();
         this.callbacks.onLaunch();
         break;
       case 'back':
+        this.callbacks.onStopBriefingAudio?.();
         this.callbacks.onBackToMenu();
+        break;
+      case 'cutscene-skip':
+        this.skipCutscene();
+        break;
+      case 'cutscene-next':
+        this.advanceCutscene(true);
+        break;
+      case 'cutscene-retry-audio':
+        this.callbacks.onRetryBriefingAudio?.(() => {
+          this.cutsceneAudioPromptBtn.hidden = true;
+        });
+        break;
+      case 'replay-briefing':
+        this.showBriefingSlide(0);
         break;
       case 'retry':
         this.callbacks.onRetry();
@@ -471,15 +504,224 @@ export class AppScreens {
     }
   }
 
+  isCutsceneActive(): boolean {
+    return this.active === 'briefing' && this.briefingMode === 'cutscene';
+  }
+
+  skipCutscene(): boolean {
+    if (this.active !== 'briefing') return false;
+    this.callbacks.onStopBriefingAudio?.();
+    this.briefingMode = 'card';
+    this.slideEndTailSec = null;
+    this.briefingCutsceneEl.hidden = true;
+    this.briefingCardEl.hidden = false;
+    this.screens.briefing.classList.remove('is-cutscene');
+    this.clearGamepadFocus();
+    return true;
+  }
+
+  showBriefingSlide(index: number): boolean {
+    if (this.active !== 'briefing') return false;
+    const clamped = Math.max(0, Math.min(BRIEFING_SLIDES.length - 1, Math.floor(index)));
+    this.enterCutsceneSlide(clamped);
+    return true;
+  }
+
+  advanceCutscene(allowLaunchOnLast = true): boolean {
+    if (!this.isCutsceneActive()) return false;
+    const lastIdx = BRIEFING_SLIDES.length - 1;
+    if (this.slideIndex < lastIdx) {
+      this.enterCutsceneSlide(this.slideIndex + 1);
+      return true;
+    }
+    if (!this.slideRevealShown) {
+      this.revealFinalSlideCallout();
+      return true;
+    }
+    if (allowLaunchOnLast) {
+      this.callbacks.onStopBriefingAudio?.();
+      this.callbacks.onLaunch();
+      return true;
+    }
+    return false;
+  }
+
+  tickBriefing(dtSec: number): void {
+    if (!this.isCutsceneActive()) return;
+    const slide = BRIEFING_SLIDES[this.slideIndex];
+    if (!slide) return;
+
+    const audioTime = this.callbacks.onGetBriefingAudioTime?.() ?? null;
+    if (audioTime !== null) {
+      this.slideElapsedSec = Math.max(this.slideElapsedSec, audioTime);
+    } else {
+      this.slideElapsedSec += Math.max(0, dtSec);
+    }
+
+    const caption = getCaptionAtTime(slide, this.slideElapsedSec);
+    if (caption !== this.lastCaptionText) {
+      this.lastCaptionText = caption;
+      this.cutsceneCaptionEl.textContent = caption;
+    }
+
+    const isLast = this.slideIndex === BRIEFING_SLIDES.length - 1;
+    if (isLast && !this.slideRevealShown) {
+      const lastCapStart = slide.captions[slide.captions.length - 1]?.startSec ?? slide.durationSec;
+      if (this.slideElapsedSec >= lastCapStart || this.slideAudioFinished) {
+        this.revealFinalSlideCallout();
+      }
+    }
+
+    if (this.slideEndTailSec !== null) {
+      this.slideEndTailSec -= Math.max(0, dtSec);
+      if (this.slideEndTailSec <= 0) {
+        this.slideEndTailSec = null;
+        if (!isLast) {
+          this.enterCutsceneSlide(this.slideIndex + 1);
+        }
+      }
+      return;
+    }
+
+    if (!this.slideAudioFinished && this.slideElapsedSec >= slide.durationSec + CUTSCENE_TAIL_SEC) {
+      if (!isLast) {
+        this.enterCutsceneSlide(this.slideIndex + 1);
+      } else if (!this.slideRevealShown) {
+        this.revealFinalSlideCallout();
+      }
+    }
+  }
+
+  private preloadBriefingImages(): void {
+    if (this.preloadedSlides || typeof Image === 'undefined') return;
+    this.preloadedSlides = true;
+    for (const slide of BRIEFING_SLIDES) {
+      const img = new Image();
+      img.src = resolvePublicUrl(slide.image);
+    }
+  }
+
+  private enterCutsceneSlide(index: number): void {
+    const slide = BRIEFING_SLIDES[index];
+    if (!slide) return;
+    this.preloadBriefingImages();
+
+    this.briefingMode = 'cutscene';
+    this.slideIndex = index;
+    this.slideElapsedSec = 0;
+    this.slideEndTailSec = null;
+    this.slideAudioFinished = false;
+    this.slideRevealShown = false;
+    this.lastCaptionText = '';
+
+    this.briefingCutsceneEl.hidden = false;
+    this.briefingCardEl.hidden = true;
+    this.screens.briefing.classList.add('is-cutscene');
+    this.briefingCutsceneEl.classList.remove('is-final-reveal');
+    this.briefingCutsceneEl.dataset.slide = String(index);
+    this.cutsceneAudioPromptBtn.hidden = true;
+    this.clearGamepadFocus();
+
+    // Crossfade between the two full-bleed plates and bind Ken Burns motion per slide.
+    const nextSlot: 0 | 1 = this.activePlateSlot === 0 ? 1 : 0;
+    const prevImg = this.cutscenePlates[this.activePlateSlot];
+    const nextImg = this.cutscenePlates[nextSlot];
+    this.activePlateSlot = nextSlot;
+
+    const kb = slide.kenBurns;
+    nextImg.style.setProperty('--kb-from-scale', String(kb.from.scale));
+    nextImg.style.setProperty('--kb-from-x', `${kb.from.translateXPct}%`);
+    nextImg.style.setProperty('--kb-from-y', `${kb.from.translateYPct}%`);
+    nextImg.style.setProperty('--kb-to-scale', String(kb.to.scale));
+    nextImg.style.setProperty('--kb-to-x', `${kb.to.translateXPct}%`);
+    nextImg.style.setProperty('--kb-to-y', `${kb.to.translateYPct}%`);
+    nextImg.style.setProperty('--kb-dur', `${slide.durationSec.toFixed(2)}s`);
+    nextImg.src = resolvePublicUrl(slide.image);
+    nextImg.alt = slide.captions[0]?.text ?? '';
+    nextImg.classList.remove('is-animating');
+    void nextImg.offsetWidth;
+    nextImg.classList.add('is-active', 'is-animating');
+    prevImg.classList.remove('is-active');
+
+    for (let i = 0; i < this.cutsceneDots.length; i += 1) {
+      const dot = this.cutsceneDots[i]!;
+      dot.classList.toggle('is-active', i === index);
+      dot.classList.toggle('is-done', i < index);
+    }
+
+    const isLast = index === BRIEFING_SLIDES.length - 1;
+    if (slide.stamp && !isLast) {
+      this.cutsceneStampEl.textContent = slide.stamp;
+      this.cutsceneStampEl.classList.remove('cutscene-stamp--hero');
+      this.cutsceneStampEl.hidden = false;
+    } else {
+      this.cutsceneStampEl.hidden = true;
+      this.cutsceneStampEl.classList.remove('cutscene-stamp--hero');
+    }
+
+    this.cutsceneNextBtn.hidden = isLast;
+    this.cutsceneLaunchBtn.hidden = !isLast;
+
+    const initialCaption = getCaptionAtTime(slide, 0);
+    this.lastCaptionText = initialCaption;
+    this.cutsceneCaptionEl.textContent = initialCaption;
+
+    if (index === 0) {
+      this.callbacks.onBriefingSlideChime?.();
+    }
+    this.callbacks.onPlayBriefingAudio?.(
+      resolvePublicUrl(slide.audio),
+      () => {
+        if (!this.isCutsceneActive() || this.slideIndex !== index) return;
+        this.slideAudioFinished = true;
+        if (isLast) {
+          this.revealFinalSlideCallout();
+        } else {
+          this.slideEndTailSec = CUTSCENE_TAIL_SEC;
+        }
+      },
+      () => {
+        if (!this.isCutsceneActive() || this.slideIndex !== index) return;
+        this.cutsceneAudioPromptBtn.hidden = false;
+      },
+      () => {
+        if (!this.isCutsceneActive() || this.slideIndex !== index) return;
+        this.cutsceneAudioPromptBtn.hidden = true;
+      },
+    );
+  }
+
+  private revealFinalSlideCallout(): void {
+    const slide = BRIEFING_SLIDES[BRIEFING_SLIDES.length - 1]!;
+    this.slideRevealShown = true;
+    this.briefingCutsceneEl.classList.add('is-final-reveal');
+    if (slide.stamp) {
+      this.cutsceneStampEl.textContent = slide.stamp;
+      this.cutsceneStampEl.classList.add('cutscene-stamp--hero');
+      this.cutsceneStampEl.hidden = false;
+    }
+    this.cutsceneLaunchBtn.hidden = false;
+    this.cutsceneNextBtn.hidden = true;
+  }
+
   show(screen: ScreenName | null): void {
     if (this.active === screen) return;
+    const prev = this.active;
     this.active = screen;
     this.clearGamepadFocus();
+    if (prev === 'briefing' && screen !== 'briefing') {
+      this.callbacks.onStopBriefingAudio?.();
+      this.slideEndTailSec = null;
+      this.screens.briefing.classList.remove('is-cutscene');
+    }
     for (const name of Object.keys(this.screens) as ScreenName[]) {
       const node = this.screens[name];
       const on = name === screen;
       node.classList.toggle('is-visible', on);
       node.hidden = !on;
+    }
+    if (screen === 'briefing') {
+      this.enterCutsceneSlide(0);
     }
   }
 
@@ -503,7 +745,7 @@ export class AppScreens {
   }
 
   handleGamepadNav(deltaY: number): void {
-    if (!deltaY) return;
+    if (!deltaY || this.isCutsceneActive()) return;
     const list = this.visibleActionButtons();
     if (list.length === 0) return;
     if (this.focusList.length !== list.length || this.focusList.some((b, i) => b !== list[i])) {
@@ -517,6 +759,9 @@ export class AppScreens {
   }
 
   handleGamepadConfirm(): boolean {
+    if (this.isCutsceneActive()) {
+      return this.advanceCutscene(true);
+    }
     const list = this.visibleActionButtons();
     if (list.length === 0) return false;
     if (this.focusIndex < 0 || this.focusIndex >= list.length) {
@@ -531,6 +776,9 @@ export class AppScreens {
   }
 
   handleGamepadCancel(): boolean {
+    if (this.isCutsceneActive()) {
+      return this.skipCutscene();
+    }
     if (this.active === 'pause') {
       this.callbacks.onResume();
       return true;
@@ -582,7 +830,7 @@ export class AppScreens {
     if (key === this.lastKey && this.active === name) return;
     this.lastKey = key;
     if (name === 'menu') this.updateMenu(state, modeUi);
-    else if (name === 'briefing') this.updateBriefing(state);
+    else if (name === 'briefing') this.updateBriefing(state, muted);
     else if (name === 'debrief') this.updateDebrief(state, summary);
     else if (name === 'game_over') this.updateGameOver(state, summary);
     else if (name === 'pause') this.updatePause(muted, state.mission.invertPitch, modeUi);
@@ -602,7 +850,7 @@ export class AppScreens {
       case 'menu':
         return `menu|${m.screen}|${state.save.continueVisible}|${state.save.invalidSaveNotice}|${modeKey(modeUi)}`;
       case 'briefing':
-        return `briefing|${m.pilotIndex}|${m.pilotsRemaining}|${m.missionIndex}`;
+        return `briefing|${m.pilotIndex}|${m.pilotsRemaining}|${m.missionIndex}|${muted ? 'mudo' : 'ligado'}`;
       case 'debrief':
         return `debrief|${m.screen}|${summary ? JSON.stringify(summary) : ''}`;
       case 'game_over':
@@ -671,25 +919,40 @@ export class AppScreens {
     this.applyInputModeUi(modeUi);
   }
 
-  private updateBriefing(state: GameState): void {
+  private updateBriefing(state: GameState, muted: boolean): void {
     const m = state.mission;
     const pilot = PILOTS[m.pilotIndex] ?? 'Piloto Substituto';
     this.pilotLineEl.textContent = `PILOTO: ${pilot.toUpperCase()} | PILOTOS RESTANTES: ${m.pilotsRemaining}`;
+    this.cutsceneSoundBtn.textContent = muted ? 'SOM: MUDO' : 'SOM: LIGADO';
+    this.cutsceneSoundBtn.setAttribute('aria-pressed', String(muted));
   }
 
   private updateDebrief(state: GameState, summary: DebriefSummary | null): void {
     if (!summary) {
+      this.debriefGradeEl.hidden = true;
       this.debriefTableEl.innerHTML = '';
       this.debriefResultEl.textContent = '';
       this.debriefActionsEl.innerHTML = '';
       return;
     }
     this.debriefTitleEl.textContent = 'MISSÃO CUMPRIDA!';
+    if (summary.grade) {
+      this.debriefGradeEl.hidden = false;
+      this.debriefGradeEl.className = `debrief-grade-stamp debrief-grade-stamp--${summary.grade}`;
+      this.debriefGradeEl.innerHTML = `<span class="debrief-grade-eyebrow">NOTA</span><span class="debrief-grade-value">${GRADE_LABELS[summary.grade]}</span>`;
+    } else {
+      this.debriefGradeEl.hidden = true;
+    }
     const rows: Array<{ label: string; value: string; tone: 'good' | 'bad' | 'neutral' }> = [
       {
         label: 'Ponte ferroviária',
         value: summary.bridgeDestroyed ? 'Destruída' : 'Operacional',
         tone: summary.bridgeDestroyed ? 'good' : 'bad',
+      },
+      {
+        label: 'Secundários',
+        value: `${summary.secondariesHit}/${MISSION_RULES.secondariesRequired}`,
+        tone: summary.secondariesHit >= MISSION_RULES.grade.prata.minSecondaries ? 'good' : 'neutral',
       },
       {
         label: 'Locomotiva',
@@ -719,7 +982,7 @@ export class AppScreens {
       {
         label: 'Integridade do P-47',
         value: `${summary.integrityPct}%`,
-        tone: summary.integrityPct >= 60 ? 'good' : 'bad',
+        tone: summary.integrityPct >= MISSION_RULES.grade.ouro.minIntegrityPct ? 'good' : 'bad',
       },
       {
         label: 'Tempo da missão',

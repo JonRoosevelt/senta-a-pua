@@ -1,7 +1,7 @@
 import { WORLD_CONFIG } from '../core/config.ts';
 import { MISSIONS, findMissionIndex } from '../mission/catalog.ts';
 import { CheckpointRegistry } from '../mission/checkpoints.ts';
-import { stateFromIndex, type MissionState } from '../mission/states.ts';
+import { isMissionState, stateFromIndex, type MissionState } from '../mission/states.ts';
 
 export const SAVE_VERSION = 1;
 export const SAVE_TMP_SUFFIX = '.tmp';
@@ -27,6 +27,21 @@ export interface SaveCampaignV1 {
   pilots_lost_this_mission?: number;
 }
 
+export interface SaveProgressDestroyedV1 {
+  pillars: string[];
+  flaks: string[];
+  train: string[];
+  trucks: string[];
+  fighter: boolean;
+}
+
+export interface SaveProgressV1 {
+  phase: MissionState;
+  destroyed: SaveProgressDestroyedV1;
+  train_started?: boolean;
+  trucks_started?: boolean;
+}
+
 export interface SaveSnapshotV1 {
   version: 1;
   mission_id: string;
@@ -38,6 +53,7 @@ export interface SaveSnapshotV1 {
   deaths_at_checkpoint: number;
   flags: Record<string, unknown>;
   saved_at: number;
+  progress?: SaveProgressV1;
 }
 
 export interface SaveValidationResult {
@@ -69,6 +85,70 @@ function isNonEmptyString(value: unknown): value is string {
 function nonNegIntField(obj: Record<string, unknown>, key: string, errors: string[]): void {
   const value = obj[key];
   if (!isInt(value) || value < 0) errors.push(`${key}: inteiro >= 0 esperado`);
+}
+
+function validateProgressSchema(raw: unknown, errors: string[]): void {
+  if (!isPlainObject(raw)) {
+    errors.push('progress: objeto esperado');
+    return;
+  }
+  if (!isMissionState(raw.phase)) errors.push('progress.phase: estado de missão inválido');
+  const destroyed = raw.destroyed;
+  if (!isPlainObject(destroyed)) {
+    errors.push('progress.destroyed: objeto esperado');
+  } else {
+    for (const key of ['pillars', 'flaks', 'train', 'trucks']) {
+      const list = destroyed[key];
+      if (!Array.isArray(list) || !list.every((v) => typeof v === 'string')) {
+        errors.push(`progress.destroyed.${key}: string[] esperado`);
+      }
+    }
+    if (typeof destroyed.fighter !== 'boolean') {
+      errors.push('progress.destroyed.fighter: booleano esperado');
+    }
+  }
+  for (const key of ['train_started', 'trucks_started']) {
+    if (hasOwn(raw, key) && typeof raw[key] !== 'boolean') {
+      errors.push(`progress.${key}: booleano esperado`);
+    }
+  }
+}
+
+function normalizeProgress(raw: unknown, errors: string[]): SaveProgressV1 | null {
+  const before = errors.length;
+  validateProgressSchema(raw, errors);
+  if (errors.length > before) return null;
+  const obj = raw as Record<string, unknown>;
+  const destroyed = obj.destroyed as Record<string, unknown>;
+  const progress: SaveProgressV1 = {
+    phase: obj.phase as MissionState,
+    destroyed: {
+      pillars: [...(destroyed.pillars as string[])],
+      flaks: [...(destroyed.flaks as string[])],
+      train: [...(destroyed.train as string[])],
+      trucks: [...(destroyed.trucks as string[])],
+      fighter: destroyed.fighter as boolean,
+    },
+  };
+  if (hasOwn(obj, 'train_started')) progress.train_started = obj.train_started as boolean;
+  if (hasOwn(obj, 'trucks_started')) progress.trucks_started = obj.trucks_started as boolean;
+  return progress;
+}
+
+export function cloneProgress(progress: SaveProgressV1): SaveProgressV1 {
+  const out: SaveProgressV1 = {
+    phase: progress.phase,
+    destroyed: {
+      pillars: [...progress.destroyed.pillars],
+      flaks: [...progress.destroyed.flaks],
+      train: [...progress.destroyed.train],
+      trucks: [...progress.destroyed.trucks],
+      fighter: progress.destroyed.fighter,
+    },
+  };
+  if (progress.train_started !== undefined) out.train_started = progress.train_started;
+  if (progress.trucks_started !== undefined) out.trucks_started = progress.trucks_started;
+  return out;
 }
 
 /** Structural validation only (mirrors save_schema.gd validate()); disabled checkpoints stay writable. */
@@ -136,6 +216,7 @@ export function validateSaveSchema(data: unknown): string[] {
   }
 
   if (!isPlainObject(data.flags)) errors.push('flags: objeto esperado');
+  if (hasOwn(data, 'progress')) validateProgressSchema(data.progress, errors);
   return errors;
 }
 
@@ -258,6 +339,11 @@ export function normalizeSave(data: unknown): SaveValidationResult {
 
   if (!isPlainObject(data.flags)) errors.push('flags: objeto esperado');
 
+  let progress: SaveProgressV1 | null = null;
+  if (hasOwn(data, 'progress')) {
+    progress = normalizeProgress(data.progress, errors);
+  }
+
   if (
     errors.length > 0 ||
     version === null ||
@@ -298,6 +384,7 @@ export function normalizeSave(data: unknown): SaveValidationResult {
       deaths_at_checkpoint: deaths,
       flags,
       saved_at: savedAt,
+      ...(progress !== null ? { progress } : {}),
     },
     errors: [],
   };

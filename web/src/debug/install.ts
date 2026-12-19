@@ -11,6 +11,7 @@ export interface DebugInstallContext {
   hooks: SimulationHooks;
   snapCamera: () => void;
   getCheckpointHud?: () => CheckpointHudView;
+  setAtmosphereEnabled?: (enabled: boolean) => void;
 }
 
 export interface DebugHandle {
@@ -21,6 +22,9 @@ export interface DebugHandle {
 
 export function installDebug(ctx: DebugInstallContext): DebugHandle {
   const glInfo = readGlEnvironmentInfo(ctx.renderer);
+  if (new URLSearchParams(location.search).get('fx') === 'mist-off') {
+    ctx.setAtmosphereEnabled?.(false);
+  }
   const tracker = new StatsTracker({
     glVendor: glInfo.glVendor,
     glRenderer: glInfo.glRenderer,
@@ -87,6 +91,8 @@ export function installDebug(ctx: DebugInstallContext): DebugHandle {
       ctx.snapCamera();
     },
     triggerRecon: () => ctx.hooks.onTriggerRecon?.() ?? false,
+    skipCutscene: () => ctx.hooks.onSkipCutscene?.() ?? false,
+    showSlide: (index: number) => ctx.hooks.onShowSlide?.(index) ?? false,
     storageKey: QA_STORAGE_KEY,
   };
 

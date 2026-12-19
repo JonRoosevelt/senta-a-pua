@@ -1,5 +1,6 @@
 import { WORLD_CONFIG } from '../core/config.ts';
 import type { Vec3 } from '../core/state.ts';
+import { RAIL_ESCAPE_Z } from './railPath.ts';
 
 export interface GunMount {
   x: number;
@@ -95,6 +96,7 @@ export const FLAK_CONFIG = {
 } as const;
 
 export const ENEMY_CONFIG = {
+  fighterCount: 1,
   speed: 52,
   turnSpeed: 1.6, // rad/s
   maxHealth: 36,
@@ -144,11 +146,10 @@ export const TARGETS_CONFIG = {
 export const TRAIN_CONFIG = {
   trackX: WORLD_CONFIG.landmarks.piaveBridgePos.x,
   y: 16.4,
-  headStartZ: 2268,
-  speed: 8.5,
-  escapeZ: 3150,
-  trackMinZ: 2240, // south causeway approach
-  trackMaxZ: TARGETS_CONFIG.bridgePos.z + TARGETS_CONFIG.deckHalfLength, // north deck end (2620)
+  startLocoZ: 1600,
+  speed: 11.0,
+  escapeZ: RAIL_ESCAPE_Z,
+  brakeTimeSec: 1.5,
   locoLength: 16,
   locoCenterOffset: 8,
   locoHealth: 60,
@@ -160,7 +161,6 @@ export const TRAIN_CONFIG = {
   boxcarRadius: 6.5,
   firstBoxcarOffset: 24.8, // 16 + 1.8 + 7
   boxcarSpacing: 15.8,
-  triggerRadius: 2000,
 } as const;
 
 export const TRUCKS_CONFIG = {
@@ -168,11 +168,11 @@ export const TRUCKS_CONFIG = {
   maxHealth: 14,
   hitRadius: 4.5,
   hitOffsetY: 1.6,
-  speed: 17,
+  speed: 12.5,
   spacing: 26,
   lateralJitter: 6.5,
   escapeDistance: 1500,
-  spawn: { x: -150, y: 0.1, z: 2130 },
+  spawn: { x: -120, y: 0.1, z: 2150 },
   fleeDir: { x: -0.98, y: 0, z: -0.2 }, // normalized at use; stays on the south bank
   triggerRadius: 450, // a bomb landing this close to the bridge counts as an attack
 } as const;
@@ -220,7 +220,7 @@ export const LIVE_EVENTS_CONFIG = {
   reconSmokeDelaySec: 1.5, // after entering NAVIGATE
   reconFlakDelaySec: 1.0, // after entering TARGET_RUN
   wingTargetDelaySec: 2.4, // after entering TARGET_RUN
-  reconSmokeIds: ['depot_south', 'depot_west', 'beacon_loco'] as ReadonlyArray<string>,
+  reconSmokeIds: ['depot_south', 'depot_west'] as ReadonlyArray<string>,
   reconFlakIds: ['beacon_flak'] as ReadonlyArray<string>,
   smokeColumns: [
     { id: 'depot_south', kind: 'depot', label: 'Depósito sul em chamas', pos: { x: -230, y: 0.1, z: 1620 } },

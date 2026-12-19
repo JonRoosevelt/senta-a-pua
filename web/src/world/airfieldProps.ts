@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { railXAtZ } from '../combat/railPath.ts';
 import type { AssetLoader } from '../render/assetLoader.ts';
 import { PALETTE } from '../render/palette.ts';
 import { getPiaveCenterZ, samplePoValleyHeight } from './poValley.ts';
@@ -517,7 +518,7 @@ export function createAutumnFoliage(): THREE.Group {
       const tx = cx + (rand() - 0.5) * 68;
       const tz = cz + (rand() - 0.5) * 68;
       if (Math.abs(tx) < 55 && tz > -750 && tz < 170) continue;
-      if (Math.abs(tx - 80) < 34 && tz > 2010 && tz < 2890) continue;
+      if (Math.abs(tx - railXAtZ(tz)) < 26) continue;
       if (Math.abs(tz - getPiaveCenterZ(tx)) < 140) continue;
       spots.push({
         x: tx,

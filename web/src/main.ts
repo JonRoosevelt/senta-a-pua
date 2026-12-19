@@ -72,6 +72,7 @@ function boot(): void {
   const assetLoader = new AssetLoader({ mobile: rendererProfile.mobile });
   const world = new PoValleyWorldScene(assetLoader, {
     shadowMapSize: rendererProfile.shadowMapSize,
+    mobile: rendererProfile.mobile,
   });
   const spotter = new SpotterReconController();
   const safeTipStorage: TipStorageLike | null = (() => {
@@ -381,6 +382,17 @@ function boot(): void {
       resetInputs();
       snapView();
     },
+    onPlayBriefingAudio: (url, onEnded, onBlocked, onPlaying) => {
+      sound.playVoiceover(url, { onEnded, onBlocked, onPlaying });
+    },
+    onStopBriefingAudio: () => {
+      sound.stopVoiceover();
+    },
+    onRetryBriefingAudio: (onPlaying) => {
+      sound.retryVoiceover({ onPlaying });
+    },
+    onGetBriefingAudioTime: () => sound.getVoiceoverTimeSec(),
+    onBriefingSlideChime: () => sound.playBriefingChime(),
   };
   const screens = new AppScreens(screensRoot, screenCallbacks);
 
@@ -402,6 +414,7 @@ function boot(): void {
       if (events.length > 0) sound.handleEvents(events);
     },
     onJumpToCheckpoint: (id: string) => {
+      sound.stopVoiceover();
       endReconIfActive();
       const ok = session.jumpToCheckpoint(id);
       if (ok) {
@@ -415,15 +428,12 @@ function boot(): void {
       session.killPlayer();
     },
     onDirectRun: () => {
+      sound.stopVoiceover();
       endReconIfActive();
       spotter.resetForNewRun();
       session.beginDirectMission();
       prevFlowState = session.flow.state;
       snapView();
-    },
-    onTriggerRecon: () => {
-      if (state.mission.screen !== 'mission') return false;
-      return startRecon(true);
     },
   };
 
@@ -491,11 +501,31 @@ function boot(): void {
     if (document.visibilityState === 'hidden') resetInputs();
   });
 
+  const preventSelection = (event: Event): void => {
+    event.preventDefault();
+  };
+  document.addEventListener('selectstart', preventSelection);
+  document.addEventListener('contextmenu', preventSelection);
+  document.addEventListener('dragstart', preventSelection);
+  document.addEventListener('gesturestart', preventSelection, { passive: false });
+
   // Audio unlock + mute toggle (M).
   window.addEventListener('pointerdown', () => sound.unlock(), { passive: true });
   window.addEventListener('touchstart', () => sound.unlock(), { passive: true });
   window.addEventListener('keydown', (event) => {
     sound.unlock();
+    if (screens.isCutsceneActive() && !event.repeat) {
+      if (event.code === 'Space' || event.code === 'Enter') {
+        event.preventDefault();
+        screens.advanceCutscene(true);
+        return;
+      }
+      if (event.code === 'Escape') {
+        event.preventDefault();
+        screens.skipCutscene();
+        return;
+      }
+    }
     if (spotter.isActive() && (event.code === 'Space' || event.code === 'Escape') && !event.repeat) {
       event.preventDefault();
       endReconIfActive();
@@ -524,6 +554,12 @@ function boot(): void {
   updateHud();
 
   if (DEBUG_GATE) {
+    hooks.onTriggerRecon = () => {
+      if (state.mission.screen !== 'mission') return false;
+      return startRecon(true);
+    };
+    hooks.onSkipCutscene = () => screens.skipCutscene();
+    hooks.onShowSlide = (index: number) => screens.showBriefingSlide(index);
     void import('./debug/install.ts').then((mod) => {
       const handle = mod.installDebug({
         renderer,
@@ -536,6 +572,7 @@ function boot(): void {
           world.syncCombat(session.combat, renderState, 1, camera);
         },
         getCheckpointHud: () => session.getCheckpointHud(),
+        setAtmosphereEnabled: (enabled: boolean) => world.setAtmosphereEnabled(enabled),
       });
       debugHandle = handle;
       debugSelectorOpen = () => handle.isSelectorOpen();
@@ -640,6 +677,7 @@ function boot(): void {
     buildWorldRenderState(state, alpha, renderState, session.combat.shakeIntensity);
     syncAll(alpha, frameDt);
     syncScreens();
+    screens.tickBriefing(realDtSec);
     updateHud(paused ? 0 : realDtSec);
     sound.updateEngine({
       throttle: state.player.throttle,

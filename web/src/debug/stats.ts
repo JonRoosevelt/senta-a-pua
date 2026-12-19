@@ -122,6 +122,8 @@ export interface QaBridge {
   setInvincible(on: boolean): void;
   teleportPlayer(x: number, y: number, z: number): void;
   triggerRecon?: () => boolean;
+  skipCutscene?: () => boolean;
+  showSlide?: (index: number) => boolean;
   storageKey: string;
 }
 

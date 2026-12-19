@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {
   BOMB_CONFIG,
+  ENEMY_CONFIG,
   FLAK_CONFIG,
   TARGETS_CONFIG,
   TRAIN_CONFIG,
@@ -12,6 +13,7 @@ import {
   countDestroyedFlaks,
   countDestroyedPillars,
   countDestroyedTrucks,
+  countKilledFighters,
   getAimCandidates,
   isBridgeDestroyed,
   isLocomotiveDestroyed,
@@ -24,6 +26,7 @@ import {
   predictBallisticImpact,
   type AimCandidate,
 } from '../combat/weapons.ts';
+import { WORLD_CONFIG } from '../core/config.ts';
 import { getControlHints } from '../core/input.ts';
 import {
   RECON_SUBTITLE,
@@ -36,6 +39,7 @@ import {
   phaseOrdinal,
   type MissionFlowState,
 } from '../mission/missionFlow.ts';
+import { SECONDARY_GROUPS, type SecondaryGroupId } from '../mission/rules.ts';
 
 export interface HudObjectiveRow {
   id: string;
@@ -90,6 +94,47 @@ export interface HudBombSight {
   timeSec: number;
 }
 
+export interface HudWaypoint {
+  x: number;
+  y: number;
+  onScreen: boolean;
+  angleRad: number;
+  distanceM: number;
+  label: string;
+}
+
+export interface HudSecondaryMarker {
+  id: string;
+  kind: 'train' | 'convoy';
+  label: string;
+  x: number;
+  y: number;
+  onScreen: boolean;
+  distanceM: number;
+  locked: boolean;
+}
+
+export interface HudSecondaryStatus {
+  train: string;
+  convoy: string;
+}
+
+export interface HudSecondaryGroup {
+  id: SecondaryGroupId;
+  label: string;
+  count: number;
+  total: number;
+  threshold: number;
+  done: boolean;
+  escaped: boolean;
+}
+
+export interface HudPilotLost {
+  name: string;
+  text: string;
+  seq: number;
+}
+
 export interface HudOverlayData {
   state: MissionState;
   stateLabel: string;
@@ -104,10 +149,21 @@ export interface HudOverlayData {
   maxHealth: number;
   radio: { text: string; remainingSec: number; durationSec: number } | null;
   objectives: HudObjectiveRow[];
+  primaryObjectives: HudObjectiveRow[];
+  secondaryGroups: HudSecondaryGroup[];
+  secondaryLine: string;
+  pilotsRemaining: number;
+  pilotsTotal: number;
+  deathsAtCheckpoint: number;
+  maxDeathsAtCheckpoint: number;
+  pilotLost: HudPilotLost | null;
   target: HudTargetMarker | null;
   flakMarkers: HudWorldBracket[];
   aimLock: HudAimLock | null;
   spotter: HudSpotterOverlay | null;
+  waypoint: HudWaypoint | null;
+  secondary: HudSecondaryMarker[];
+  secondaryStatus: HudSecondaryStatus | null;
   tip: ActiveMicroTip | null;
   bombSight: HudBombSight | null;
   flakWarning: boolean;
@@ -138,6 +194,7 @@ const MARKER_MARGIN_X_PX = 128;
 const MARKER_MARGIN_Y_PX = 84;
 const FLAK_WARN_LEAD_SEC = 1.2;
 const FLAK_BRACKET_ELEVATION_M = 9.5;
+const SECONDARY_MARKER_RANGE_M = 1500;
 
 const camSpace = new THREE.Vector3();
 const projected = new THREE.Vector3();
@@ -245,7 +302,7 @@ export function buildHudOverlay(
     },
     {
       id: 'navigate',
-      label: 'Navegar ao IP',
+      label: 'Rumo ao Piave',
       done: ord >= 3,
       detail: '',
     },
@@ -264,7 +321,7 @@ export function buildHudOverlay(
     {
       id: 'train',
       label: 'Trem / vagões',
-      done: false,
+      done: locoDown,
       detail: `Loco ${locoDown ? '✓' : '–'} · ${boxcars}/${TRAIN_CONFIG.boxcarCount}`,
     },
     {
@@ -280,6 +337,30 @@ export function buildHudOverlay(
       detail: '',
     },
   ];
+
+  const primaryIds = new Set(['takeoff', 'form_up', 'navigate', 'bridge', 'egress']);
+  const primaryObjectives = objectives.filter((row) => primaryIds.has(row.id));
+
+  const fighters = countKilledFighters(combat);
+  const trainEscaped = combat.train.escaped;
+  const secondaryCounts: Record<SecondaryGroupId, number> = {
+    flak: flaks,
+    loco: locoDown ? 1 : 0,
+    boxcars,
+    trucks,
+    fighters,
+  };
+  const secondaryGroups: HudSecondaryGroup[] = SECONDARY_GROUPS.map((rule) => ({
+    id: rule.id,
+    label: rule.label,
+    count: secondaryCounts[rule.id],
+    total: rule.total,
+    threshold: rule.threshold,
+    done: secondaryCounts[rule.id] >= rule.threshold,
+    escaped: rule.id === 'loco' && trainEscaped && !locoDown,
+  }));
+  const trainToken = trainEscaped ? 'escapou' : locoDown ? '✓' : '–';
+  const secondaryLine = `Flak ${flaks}/${TARGETS_CONFIG.flakPositions.length} · Trem ${trainToken} · Comboio ${trucks}/${TRUCKS_CONFIG.count} · Caças ${fighters}/${ENEMY_CONFIG.fighterCount}`;
 
   // Live aim-cone lock via Caio's findAimAssistTarget (14 deg touch / 5.5 deg desktop, <= 950 m).
   const reconActive = Boolean(extras?.reconActive);
@@ -406,6 +487,114 @@ export function buildHudOverlay(
     };
   }
 
+  let waypoint: HudWaypoint | null = null;
+  if ((flow.state === 'FORM_UP' || flow.state === 'NAVIGATE') && !player.isDead && !reconActive) {
+    const wp = flow.state === 'FORM_UP' ? cfg.formationPoint : cfg.ipPoint;
+    const proj = projectPoint(wp, camera, width, height);
+    waypoint = {
+      ...proj,
+      distanceM: Math.hypot(wp.x - player.pos.x, wp.y - player.pos.y, wp.z - player.pos.z),
+      label: flow.state === 'FORM_UP' ? 'PIAVE · FORMAÇÃO' : 'PIAVE · APROXIMAÇÃO',
+    };
+  }
+
+  const secondary: HudSecondaryMarker[] = [];
+  if (!player.isDead && !reconActive) {
+    const secMarginX = width < 960 ? 96 : 108;
+    const secMarginY = height < 500 ? 54 : 66;
+    const train = combat.train;
+    if (!train.escaped) {
+      const car = !train.loco.destroyed
+        ? train.loco
+        : train.boxcars.find((c) => !c.destroyed) ?? null;
+      if (car) {
+        const worldPos = { x: car.pos.x, y: car.pos.y + 7, z: car.pos.z };
+        const dist = Math.hypot(
+          worldPos.x - player.pos.x,
+          worldPos.y - player.pos.y,
+          worldPos.z - player.pos.z,
+        );
+        if (dist <= SECONDARY_MARKER_RANGE_M) {
+          const proj = projectPoint(worldPos, camera, width, height, secMarginX, secMarginY);
+          if (proj.onScreen) {
+            secondary.push({
+              id: 'secondary:train',
+              kind: 'train',
+              label: 'TREM',
+              x: proj.x,
+              y: proj.y,
+              onScreen: proj.onScreen,
+              distanceM: dist,
+              locked: activeLockId.startsWith('train:'),
+            });
+          }
+        }
+      }
+    }
+    if (combat.trucksStarted) {
+      let bestPos: { x: number; y: number; z: number } | null = null;
+      let bestDist = SECONDARY_MARKER_RANGE_M;
+      for (const truck of combat.trucks) {
+        if (!truck.active || truck.destroyed || truck.escaped) continue;
+        const worldPos = {
+          x: truck.pos.x,
+          y: truck.pos.y + TRUCKS_CONFIG.hitOffsetY + 2,
+          z: truck.pos.z,
+        };
+        const dist = Math.hypot(
+          worldPos.x - player.pos.x,
+          worldPos.y - player.pos.y,
+          worldPos.z - player.pos.z,
+        );
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestPos = worldPos;
+        }
+      }
+      if (bestPos) {
+        const proj = projectPoint(bestPos, camera, width, height, secMarginX, secMarginY);
+        if (proj.onScreen) {
+          secondary.push({
+            id: 'secondary:convoy',
+            kind: 'convoy',
+            label: 'COMBOIO',
+            x: proj.x,
+            y: proj.y,
+            onScreen: proj.onScreen,
+            distanceM: bestDist,
+            locked: activeLockId.startsWith('truck:'),
+          });
+        }
+      }
+    }
+  }
+
+  let secondaryStatus: HudSecondaryStatus | null = null;
+  const bridgePos = TARGETS_CONFIG.bridgePos;
+  const nearPiave =
+    !player.isDead &&
+    !reconActive &&
+    ord >= 3 &&
+    ord <= 8 &&
+    Math.hypot(player.pos.x - bridgePos.x, player.pos.z - bridgePos.z) <= 2600;
+  if (nearPiave) {
+    const train = combat.train;
+    const trainText = train.escaped
+      ? 'Trem escapou'
+      : `Loco ${locoDown ? '✓' : '–'} · ${boxcars}/${TRAIN_CONFIG.boxcarCount}`;
+    let convoyText: string;
+    if (!combat.trucksStarted) {
+      convoyText = 'Comboio: no depósito';
+    } else {
+      const live = combat.trucks.filter((t) => t.active && !t.destroyed && !t.escaped).length;
+      convoyText =
+        live > 0
+          ? `Comboio: ${trucks}/${TRUCKS_CONFIG.count} destruídos · ${live} em fuga`
+          : `Comboio: ${trucks}/${TRUCKS_CONFIG.count} destruídos`;
+    }
+    secondaryStatus = { train: trainText, convoy: convoyText };
+  }
+
   let bombSight: HudBombSight | null = null;
   const activeBomb = combat.bombs.items.find((b) => b.active);
   if (!player.isDead && !player.isOnGround && !reconActive && (combat.bombsRemaining > 0 || activeBomb)) {
@@ -458,6 +647,20 @@ export function buildHudOverlay(
       }
     : null;
 
+  const pilotLostData: HudPilotLost | null =
+    flow.pilotLost && flow.pilotLost.remainingSec > 0 && !reconActive
+      ? {
+          name: flow.pilotLost.name,
+          text: `PILOTO PERDIDO — ${flow.pilotLost.name}`,
+          seq: flow.pilotLost.seq,
+        }
+      : null;
+  const banner = pilotLostData
+    ? { title: 'PILOTO PERDIDO', text: pilotLostData.name, seq: 100000 + pilotLostData.seq }
+    : flow.banner && flow.banner.remainingSec > 0 && !reconActive
+      ? { title: flow.banner.title, text: flow.banner.text, seq: flow.banner.seq }
+      : null;
+
   return {
     state: flow.state,
     stateLabel: state.mission.stateLabel,
@@ -472,10 +675,21 @@ export function buildHudOverlay(
     maxHealth: player.maxHealth,
     radio,
     objectives,
+    primaryObjectives,
+    secondaryGroups,
+    secondaryLine,
+    pilotsRemaining: state.mission.pilotsRemaining,
+    pilotsTotal: WORLD_CONFIG.mission.totalPilots,
+    deathsAtCheckpoint: state.mission.deathsAtCheckpoint,
+    maxDeathsAtCheckpoint: state.mission.maxDeathsAtCheckpoint,
+    pilotLost: pilotLostData,
     target,
     flakMarkers,
     aimLock,
     spotter,
+    waypoint,
+    secondary,
+    secondaryStatus,
     tip: extras?.tip ?? null,
     bombSight,
     flakWarning,
@@ -483,10 +697,7 @@ export function buildHudOverlay(
     stall: !player.isOnGround && !player.isDead && player.speed < FLIGHT_CONFIG.liftFullSpeed - 6,
     dead: player.isDead,
     respawnSec: Math.max(0, respawnSec),
-    banner:
-      flow.banner && flow.banner.remainingSec > 0 && !reconActive
-        ? { title: flow.banner.title, text: flow.banner.text, seq: flow.banner.seq }
-        : null,
+    banner,
     muted,
     controlsHint: extras?.controlsHint ?? getControlHints('keyboard').footer,
   };

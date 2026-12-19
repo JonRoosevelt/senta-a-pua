@@ -1,8 +1,8 @@
 export const PALETTE = {
-  skyZenith: 0x7ba4c4,
-  skyMid: 0xb7c6cf,
-  horizonFog: 0xd9bc96,
-  sunColor: 0xfff0d4,
+  skyZenith: 0x6e96b8,
+  skyMid: 0xb9c8d0,
+  horizonFog: 0xdfd5c2,
+  sunColor: 0xffe9c8,
   ambientSky: 0x82aed0,
   ambientGround: 0x967228,
   skyRimColor: 0xa6c8e8,
@@ -60,13 +60,14 @@ export const PALETTE = {
 } as const;
 
 export const LIGHTING_CONFIG = {
-  sunIntensity: 2.85,
-  sunElevationDeg: 26,
+  // Lower sun drops NdotL on flat ground; intensity nudged up to keep the P-47 olive readable.
+  sunIntensity: 3.1,
+  sunElevationDeg: 20,
   sunAzimuthDeg: 235,
-  hemiIntensity: 0.95,
-  rimIntensity: 0.55,
-  fogNear: 1850,
-  fogFar: 9800,
+  hemiIntensity: 1.0,
+  rimIntensity: 0.6,
+  fogNear: 600,
+  fogFar: 7000,
   shadowMapSize: 2048,
   shadowFrustumHalf: 85,
 } as const;

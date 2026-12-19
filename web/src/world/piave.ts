@@ -4,6 +4,7 @@ import { WORLD_CONFIG } from '../core/config.ts';
 import type { AssetLoader } from '../render/assetLoader.ts';
 import { PALETTE } from '../render/palette.ts';
 import { getPiaveCenterZ } from './poValley.ts';
+import { createEndlessRailway } from './railway.ts';
 
 function disposeGroupResources(group: THREE.Object3D): void {
   const geometries = new Set<THREE.BufferGeometry>();
@@ -22,16 +23,42 @@ function disposeGroupResources(group: THREE.Object3D): void {
   for (const m of materials) m.dispose();
 }
 
-export function createPiaveRiverAndBridge(assetLoader?: AssetLoader): THREE.Group {
+export function createPiaveRiverAndBridge(
+  assetLoader?: AssetLoader,
+  sunDir?: THREE.Vector3,
+): THREE.Group {
   const group = new THREE.Group();
 
-  group.add(createPiaveRiverRibbon());
+  const riverUniforms = {
+    uTime: { value: 0 },
+    uSunDir: { value: (sunDir ? sunDir.clone() : new THREE.Vector3(-0.76, 0.34, -0.54)).normalize() },
+    uWaterHighlight: { value: new THREE.Color(0x9bc0be) },
+    uSunGlint: { value: new THREE.Color(PALETTE.sunColor) },
+  };
+  group.userData.riverUniforms = riverUniforms;
+
+  group.add(createPiaveRiverRibbon(riverUniforms));
   group.add(createPiaveRailwayBridge(assetLoader));
+  group.add(createEndlessRailway());
 
   return group;
 }
 
-function createPiaveRiverRibbon(): THREE.Mesh {
+export function updatePiaveWater(group: THREE.Group, simTimeSec: number): void {
+  const uniforms = group.userData.riverUniforms as { uTime?: { value: number } } | undefined;
+  if (uniforms?.uTime) {
+    uniforms.uTime.value = simTimeSec;
+  }
+}
+
+interface RiverWaterUniforms {
+  uTime: { value: number };
+  uSunDir: { value: THREE.Vector3 };
+  uWaterHighlight: { value: THREE.Color };
+  uSunGlint: { value: THREE.Color };
+}
+
+function createPiaveRiverRibbon(riverUniforms: RiverWaterUniforms): THREE.Mesh {
   const lengthSegments = 56;
   const xMin = -3200;
   const xMax = 3200;
@@ -41,14 +68,22 @@ function createPiaveRiverRibbon(): THREE.Mesh {
 
   const positions: number[] = [];
   const colors: number[] = [];
+  const waterMask: number[] = [];
 
   const waterColor = new THREE.Color(PALETTE.piaveRiver);
   const bankColor = new THREE.Color(PALETTE.riverGravel);
 
-  const pushTri = (a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, col: THREE.Color) => {
+  const pushTri = (
+    a: THREE.Vector3,
+    b: THREE.Vector3,
+    c: THREE.Vector3,
+    col: THREE.Color,
+    isWater: number,
+  ) => {
     positions.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
     for (let k = 0; k < 3; k += 1) {
       colors.push(col.r, col.g, col.b);
+      waterMask.push(isWater);
     }
   };
 
@@ -67,28 +102,71 @@ function createPiaveRiverRibbon(): THREE.Mesh {
       const yA = isWater ? 0.35 : band === 0 ? 0.25 : 0.35;
       const yB = isWater ? 0.35 : band === 2 ? 0.25 : 0.35;
       const col = isWater ? waterColor : bankColor;
+      const mask = isWater ? 1 : 0;
 
       const p00 = new THREE.Vector3(x0, yA, z0 + oA);
       const p10 = new THREE.Vector3(x1, yA, z1 + oA);
       const p01 = new THREE.Vector3(x0, yB, z0 + oB);
       const p11 = new THREE.Vector3(x1, yB, z1 + oB);
 
-      pushTri(p00, p01, p11, col);
-      pushTri(p00, p11, p10, col);
+      pushTri(p00, p01, p11, col, mask);
+      pushTri(p00, p11, p10, col, mask);
     }
   }
 
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geometry.setAttribute('aWater', new THREE.Float32BufferAttribute(waterMask, 1));
   geometry.computeVertexNormals();
 
   const material = new THREE.MeshStandardMaterial({
     vertexColors: true,
     flatShading: true,
-    roughness: 0.65,
-    metalness: 0.08,
+    roughness: 0.44,
+    metalness: 0.12,
   });
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = riverUniforms.uTime;
+    shader.uniforms.uSunDir = riverUniforms.uSunDir;
+    shader.uniforms.uWaterHighlight = riverUniforms.uWaterHighlight;
+    shader.uniforms.uSunGlint = riverUniforms.uSunGlint;
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nattribute float aWater;\nvarying float vWater;\nvarying vec3 vWorldPos;',
+      )
+      .replace(
+        '#include <begin_vertex>',
+        '#include <begin_vertex>\nvWater = aWater;\nvWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;',
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+uniform float uTime;
+uniform vec3 uSunDir;
+uniform vec3 uWaterHighlight;
+uniform vec3 uSunGlint;
+varying float vWater;
+varying vec3 vWorldPos;`,
+      )
+      .replace(
+        '#include <tonemapping_fragment>',
+        `if (vWater > 0.5) {
+  vec3 viewDir = normalize(cameraPosition - vWorldPos);
+  float w1 = sin(vWorldPos.x * 0.048 - uTime * 1.15 + vWorldPos.z * 0.032);
+  float w2 = sin(vWorldPos.z * 0.082 + uTime * 0.85 - vWorldPos.x * 0.019);
+  float ripple = (w1 * 0.6 + w2 * 0.4) * 0.5 + 0.5;
+  vec3 rNorm = normalize(vec3((w1 - 0.3) * 0.14, 1.0, (w2 - 0.3) * 0.14));
+  float fresnel = pow(1.0 - max(viewDir.y, 0.0), 3.0);
+  float spec = pow(max(dot(reflect(-normalize(uSunDir), rNorm), viewDir), 0.0), 18.0);
+  gl_FragColor.rgb = mix(gl_FragColor.rgb, uWaterHighlight, (0.14 + ripple * 0.16 + fresnel * 0.28) * vWater);
+  gl_FragColor.rgb += uSunGlint * (spec * 0.42 + fresnel * ripple * 0.08) * vWater;
+}
+#include <tonemapping_fragment>`,
+      );
+  };
 
   const mesh = new THREE.Mesh(geometry, material);
   mesh.receiveShadow = true;
@@ -235,7 +313,7 @@ function createPiaveRailwayBridge(assetLoader?: AssetLoader): THREE.Group {
   piers.instanceMatrix.needsUpdate = true;
   bridge.add(piers);
 
-  bridge.add(createRailwayApproaches(deckY));
+  bridge.add(createRiverAbutments(deckY));
 
   const proxySpans = createProxyBridgeSpans(deckY, deckWidth, spanLength);
   bridge.add(proxySpans);
@@ -271,11 +349,7 @@ function createPiaveRailwayBridge(assetLoader?: AssetLoader): THREE.Group {
   return bridge;
 }
 
-function createRailwayApproaches(deckY: number): THREE.Group {
-  // Stone river abutments + sloped dark railway causeways extending onto both banks
-  // so the railway corridor reads clearly from 1.5+ km away (2 draw calls).
-  const group = new THREE.Group();
-
+function createRiverAbutments(deckY: number): THREE.InstancedMesh {
   const abutmentGeo = new THREE.BoxGeometry(24, deckY + 1.4, 24);
   const abutmentMat = new THREE.MeshStandardMaterial({
     color: PALETTE.bridgePier,
@@ -294,28 +368,5 @@ function createRailwayApproaches(deckY: number): THREE.Group {
     abutments.setMatrixAt(i, dummy.matrix);
   }
   abutments.instanceMatrix.needsUpdate = true;
-  group.add(abutments);
-
-  const trackGeo = new THREE.BoxGeometry(15, 2.4, 300);
-  const trackMat = new THREE.MeshStandardMaterial({
-    color: PALETTE.ironBridge,
-    roughness: 0.88,
-    metalness: 0.12,
-    flatShading: true,
-  });
-  const approaches = new THREE.InstancedMesh(trackGeo, trackMat, 2);
-  approaches.frustumCulled = false;
-  const slopeRad = Math.atan2(deckY, 300);
-  for (let i = 0; i < 2; i += 1) {
-    const sign = i === 0 ? -1 : 1;
-    dummy.position.set(0, deckY * 0.5, sign * 316);
-    dummy.rotation.set(sign * slopeRad, 0, 0);
-    dummy.scale.set(1, 1, 1);
-    dummy.updateMatrix();
-    approaches.setMatrixAt(i, dummy.matrix);
-  }
-  approaches.instanceMatrix.needsUpdate = true;
-  group.add(approaches);
-
-  return group;
+  return abutments;
 }

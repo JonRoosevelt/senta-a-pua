@@ -4,9 +4,11 @@ import type { WorldRenderState } from '../core/state.ts';
 import type { AssetLoader } from '../render/assetLoader.ts';
 import { LIGHTING_CONFIG, PALETTE } from '../render/palette.ts';
 import { createAirfieldStructures, createAutumnFoliage } from './airfieldProps.ts';
+import { createAtmosphere, type Atmosphere } from './atmosphere.ts';
 import { CombatVisuals } from './combatVisuals.ts';
+import { createCountryside } from './countryside.ts';
 import { createP47Proxy } from './p47Proxy.ts';
-import { createPiaveRiverAndBridge } from './piave.ts';
+import { createPiaveRiverAndBridge, updatePiaveWater } from './piave.ts';
 import {
   createDolomitesRing,
   createGermanScrambleStrip,
@@ -19,6 +21,7 @@ import { createSkyDome } from './sky.ts';
 
 export interface WorldSceneOptions {
   shadowMapSize?: number;
+  mobile?: boolean;
 }
 
 function createPropBlurDisc(): THREE.Mesh {
@@ -45,7 +48,10 @@ export class PoValleyWorldScene {
   private readonly playerRoot: THREE.Group;
   private readonly playerPropBlur: THREE.Mesh;
   private readonly windsock: THREE.Object3D | null;
+  private readonly piaveGroup: THREE.Group;
   private readonly combatVisuals: CombatVisuals;
+  private readonly atmosphere: Atmosphere;
+  private readonly mobile: boolean;
   private propellerNode: THREE.Object3D | null = null;
   private readonly euler = new THREE.Euler(0, 0, 0, 'YXZ');
 
@@ -139,7 +145,13 @@ export class PoValleyWorldScene {
     this.windsock = airfieldGroup.getObjectByName('airfield_windsock') ?? null;
     this.scene.add(airfieldGroup);
     this.scene.add(createAutumnFoliage());
-    this.scene.add(createPiaveRiverAndBridge(assetLoader));
+    this.scene.add(createCountryside());
+    this.piaveGroup = createPiaveRiverAndBridge(assetLoader, sunDir);
+    this.scene.add(this.piaveGroup);
+
+    this.mobile = options?.mobile ?? false;
+    this.atmosphere = createAtmosphere(sunDir);
+    this.scene.add(this.atmosphere.group);
 
     // Combat visuals look up the bridge pier InstancedMesh by name, so build after the bridge.
     this.combatVisuals = new CombatVisuals(this.scene, assetLoader);
@@ -193,6 +205,12 @@ export class PoValleyWorldScene {
     this.sunLight.target.updateMatrixWorld();
 
     this.skyDome.position.set(camera.position.x, 0, camera.position.z);
+    updatePiaveWater(this.piaveGroup, renderState.simTimeSec);
+    this.atmosphere.update(camera, renderState.simTimeSec, this.mobile);
+  }
+
+  setAtmosphereEnabled(enabled: boolean): void {
+    this.atmosphere.setEnabled(enabled);
   }
 
   syncCombat(

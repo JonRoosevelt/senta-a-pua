@@ -132,6 +132,8 @@ export interface SimulationHooks {
   onKillPlayer?: () => void;
   onDirectRun?: () => void;
   onTriggerRecon?: () => boolean;
+  onSkipCutscene?: () => boolean;
+  onShowSlide?: (index: number) => boolean;
 }
 
 function cloneVec3(v: Vec3): Vec3 {

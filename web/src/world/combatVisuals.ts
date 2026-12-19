@@ -16,6 +16,32 @@ import type { WorldRenderState } from '../core/state.ts';
 import type { AssetLoader } from '../render/assetLoader.ts';
 import { PALETTE } from '../render/palette.ts';
 import { createP47Proxy } from './p47Proxy.ts';
+import { railPitchAtS, railSurfaceYAtZ } from './railway.ts';
+import {
+  EMBER_COLORS,
+  EMBER_STOPS,
+  FIREBALL_COLORS,
+  FIREBALL_STOPS,
+  FIRE_LAYER_COLORS,
+  FLAK_INKBLOT_COLORS,
+  FLAK_INKBLOT_STOPS,
+  LOCO_COAL_COLORS,
+  LOCO_COAL_STOPS,
+  LOCO_STEAM_COLORS,
+  LOCO_STEAM_STOPS,
+  OIL_SMOKE_COLORS,
+  OIL_SMOKE_STOPS,
+  VFX_CAPACITIES,
+  createBallisticEmberPool,
+  createEmberSparkGeometry,
+  createEmberSparkMaterial,
+  createExplosionResiduePool,
+  createFireCoreGeometry,
+  createSmokePlumeMaterial,
+  sampleColorStops,
+  type BallisticEmber,
+  type ExplosionPlumeResidue,
+} from './vfxLook.ts';
 
 interface PuffDesc {
   dx: number;
@@ -49,46 +75,28 @@ interface ContrailSeg {
   bornSec: number;
 }
 
-const EXPLOSION_PUFF_CAPACITY = 192;
-const FLAK_FX_CAPACITY = 160;
-const AA_TRACER_CAPACITY = 112;
-const FLAK_FLASH_CAPACITY = 32;
-const FIRE_CORE_CAPACITY = 32;
-const SMOKE_PUFF_CAPACITY = 176;
+const EXPLOSION_PUFF_CAPACITY = VFX_CAPACITIES.explosionPuffs;
+const FLAK_FX_CAPACITY = VFX_CAPACITIES.flakFx;
+const AA_TRACER_CAPACITY = VFX_CAPACITIES.aaTracers;
+const FLAK_FLASH_CAPACITY = VFX_CAPACITIES.flakFlash;
+const FIRE_CORE_CAPACITY = VFX_CAPACITIES.fireCores;
+const SMOKE_PUFF_CAPACITY = VFX_CAPACITIES.smokePuffs;
+const EMBER_SPARK_CAPACITY = VFX_CAPACITIES.emberSparks;
+const BALLISTIC_EMBER_SLOTS = 80;
+const EXPLOSION_RESIDUE_SLOTS = 8;
+const EXPLOSION_RESIDUE_MAX_PUFFS = 16;
+const TRAIN_HIDE_Z = 5800;
 const FLAK_TOWER_DECK_Y = 8.4;
 const GERMAN_DEPOT_POS = { x: 560, y: 1.5, z: 2980 } as const;
-const CONTRAIL_CAPACITY = 96;
+const CONTRAIL_CAPACITY = VFX_CAPACITIES.contrails;
 const CONTRAIL_LIFE_SEC = 0.75;
 const FLAK_CLOUD_LIFE_SEC = 3.4;
-const PILLAR_SMOKE_PUFFS = 10;
-const PILLAR_SMOKE_PERIOD_SEC = 5.5;
-const FLAK_SMOKE_PUFFS = 5;
-const FLAK_SMOKE_PERIOD_SEC = 4.0;
+const PILLAR_SMOKE_PUFFS = 12;
+const PILLAR_SMOKE_PERIOD_SEC = 6.2;
+const FLAK_SMOKE_PUFFS = 6;
+const FLAK_SMOKE_PERIOD_SEC = 4.4;
 const WIND_X = 3.2;
 const WIND_Z = 1.4;
-
-const FIRE_STOPS: ReadonlyArray<[number, number]> = [
-  [0, 0xfff6d0],
-  [0.16, 0xffc23a],
-  [0.4, 0xe2531d],
-  [0.6, 0x5a3324],
-  [1, 0x2a2725],
-];
-const FLAK_STOPS: ReadonlyArray<[number, number]> = [
-  [0, 0x221b18],
-  [0.14, 0x1b1c1e],
-  [0.58, 0x2a2c2f],
-  [1, 0x3d4044],
-];
-const SMOKE_STOPS: ReadonlyArray<[number, number]> = [
-  [0, 0x231f1d],
-  [0.5, 0x3d3835],
-  [1, 0x76706a],
-];
-
-const FIRE_COLORS = FIRE_STOPS.map(([, hex]) => new THREE.Color(hex));
-const FLAK_COLORS = FLAK_STOPS.map(([, hex]) => new THREE.Color(hex));
-const SMOKE_COLORS = SMOKE_STOPS.map(([, hex]) => new THREE.Color(hex));
 
 const ZERO_MATRIX = new THREE.Matrix4().makeScale(0, 0, 0);
 const UNIT_Z = new THREE.Vector3(0, 0, 1);
@@ -98,24 +106,6 @@ const tmpColor = new THREE.Color();
 const tmpDir = new THREE.Vector3();
 const tmpVecA = new THREE.Vector3();
 const tmpVecB = new THREE.Vector3();
-
-function sampleStops(
-  colors: readonly THREE.Color[],
-  stops: ReadonlyArray<[number, number]>,
-  t: number,
-  out: THREE.Color,
-): THREE.Color {
-  const clamped = clamp(t, 0, 1);
-  for (let i = 0; i < stops.length - 1; i += 1) {
-    const a = stops[i]!;
-    const b = stops[i + 1]!;
-    if (clamped <= b[0]) {
-      const local = (clamped - a[0]) / Math.max(1e-6, b[0] - a[0]);
-      return out.lerpColors(colors[i]!, colors[i + 1]!, local);
-    }
-  }
-  return out.copy(colors[colors.length - 1]!);
-}
 
 function normalizeGeometry(geo: THREE.BufferGeometry): THREE.BufferGeometry {
   const out = geo.index ? geo.toNonIndexed() : geo.clone();
@@ -520,6 +510,7 @@ export class CombatVisuals {
   private readonly flakFlash: THREE.InstancedMesh;
   private readonly fireCores: THREE.InstancedMesh;
   private readonly smokePuffs: THREE.InstancedMesh;
+  private readonly emberSparks: THREE.InstancedMesh;
   private readonly flakGuns: THREE.InstancedMesh;
   private readonly flakBunkers: THREE.InstancedMesh;
   private readonly trainLoco: THREE.InstancedMesh;
@@ -542,6 +533,17 @@ export class CombatVisuals {
   private readonly flakHidden: boolean[] = [];
   private readonly flakBunkerVisible: boolean[] = [];
   private readonly burstPuffs = new Map<number, PuffDesc[]>();
+  private readonly liveExplosionIds = new Set<number>();
+  private readonly seenExplosionIds = new Set<number>();
+  private readonly explosionResidues: ExplosionPlumeResidue[] = createExplosionResiduePool(
+    EXPLOSION_RESIDUE_SLOTS,
+    EXPLOSION_RESIDUE_MAX_PUFFS,
+  );
+  private explosionResidueCursor = 0;
+  private readonly ballisticEmbers: BallisticEmber[] =
+    createBallisticEmberPool(BALLISTIC_EMBER_SLOTS);
+  private ballisticEmberCursor = 0;
+  private lastSimTimeSec = -1;
   private readonly flakResidues: FlakResidue[] = [];
   private readonly seenFlakIds = new Set<number>();
   private readonly shellBornAt = new WeakMap<object, number>();
@@ -646,20 +648,35 @@ export class CombatVisuals {
     this.initInstanceColors(this.flakFlash);
     scene.add(this.flakFlash);
 
-    // Flickering bright orange fire cores at the base of burning pillars, train cars & depots (+1 DC).
+    const fireCoreGeo = createFireCoreGeometry();
     const fireCoreMat = new THREE.MeshBasicMaterial({ toneMapped: false });
-    this.fireCores = new THREE.InstancedMesh(flashGeo, fireCoreMat, FIRE_CORE_CAPACITY);
+    this.fireCores = new THREE.InstancedMesh(fireCoreGeo, fireCoreMat, FIRE_CORE_CAPACITY);
     this.fireCores.frustumCulled = false;
     this.fireCores.renderOrder = 4;
     this.zeroAll(this.fireCores);
     this.initInstanceColors(this.fireCores);
     scene.add(this.fireCores);
 
-    this.smokePuffs = new THREE.InstancedMesh(puffGeo, puffMat.clone(), SMOKE_PUFF_CAPACITY);
+    this.smokePuffs = new THREE.InstancedMesh(
+      puffGeo,
+      createSmokePlumeMaterial(),
+      SMOKE_PUFF_CAPACITY,
+    );
     this.smokePuffs.frustumCulled = false;
     this.zeroAll(this.smokePuffs);
     this.initInstanceColors(this.smokePuffs);
     scene.add(this.smokePuffs);
+
+    this.emberSparks = new THREE.InstancedMesh(
+      createEmberSparkGeometry(),
+      createEmberSparkMaterial(),
+      EMBER_SPARK_CAPACITY,
+    );
+    this.emberSparks.frustumCulled = false;
+    this.emberSparks.renderOrder = 5;
+    this.zeroAll(this.emberSparks);
+    this.initInstanceColors(this.emberSparks);
+    scene.add(this.emberSparks);
 
     const gunMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
@@ -869,9 +886,10 @@ export class CombatVisuals {
         if (loaded.source !== 'glb') return;
         const wrapper = new THREE.Group();
         wrapper.visible = false;
-        // steam_train.glb bottom is Y = 0 and nose is -X; offset -1.3 m to rest wheels on deck
-        // (16.4 - 1.3 = 15.1 m) and rotate +90 deg around Y so nose faces +Z along travel direction.
-        loaded.object.position.set(0, -1.3, 0);
+        wrapper.rotation.order = 'YXZ';
+        // steam_train.glb bottom is Y = 0 and nose is -X; rotate +90 deg around Y inside wrapper
+        // so wrapper +Z faces forward, then wrapper.rotation.y = headingRad aligns nose along +heading.
+        loaded.object.position.set(0, 0, 0);
         loaded.object.rotation.set(0, Math.PI / 2, 0);
         loaded.object.scale.set(0.92, 1.05, 1.15);
         loaded.object.traverse((child) => {
@@ -892,10 +910,11 @@ export class CombatVisuals {
         for (let i = 0; i < TRAIN_CONFIG.boxcarCount; i += 1) {
           const wrapper = new THREE.Group();
           wrapper.visible = false;
+          wrapper.rotation.order = 'YXZ';
           const model = i === 0 ? loaded.object : loaded.object.clone(true);
           // boxcar.glb is 10.53 x 4.98 x 3.62 m along X with bottom at Y = 0; scale to 13.9 m
           // length and 5.08 m height to match TRAIN_CONFIG.boxcarSpacing (15.8 m) and locomotive.
-          model.position.set(0, -1.3, 0);
+          model.position.set(0, 0, 0);
           model.rotation.set(0, -Math.PI / 2, 0);
           model.scale.set(1.32, 1.02, 1.15);
           model.traverse((child) => {
@@ -932,9 +951,13 @@ export class CombatVisuals {
     camera: THREE.PerspectiveCamera,
   ): void {
     const simTimeSec = renderState.simTimeSec;
+    if (this.lastSimTimeSec >= 0 && simTimeSec < this.lastSimTimeSec - 0.5) {
+      this.resetTransientVfx();
+    }
+    this.lastSimTimeSec = simTimeSec;
     this.syncTracers(combat);
     this.syncBombs(combat);
-    this.syncExplosions(combat);
+    this.syncExplosions(combat, simTimeSec);
     this.syncFlakFx(combat, simTimeSec, camera);
     this.syncSmoke(combat, simTimeSec);
     this.syncTrain(combat, alpha);
@@ -948,27 +971,27 @@ export class CombatVisuals {
   private syncTrain(combat: CombatState, alpha: number): void {
     const train = combat.train;
     const loco = train.loco;
-    const locoVisible = train.started && !train.escaped && !loco.destroyed;
+    const locoX = lerp(loco.prevPos.x, loco.pos.x, alpha);
+    const locoY = lerp(loco.prevPos.y, loco.pos.y, alpha);
+    const locoZ = lerp(loco.prevPos.z, loco.pos.z, alpha);
+    const locoSurfaceY = railSurfaceYAtZ(locoZ, locoY);
+    const locoPitch = railPitchAtS(loco.s);
+    const locoVisible = train.started && !loco.destroyed && locoZ < TRAIN_HIDE_Z;
     if (this.locoGlbNode) {
       this.locoGlbNode.visible = locoVisible;
       if (locoVisible) {
-        this.locoGlbNode.position.set(
-          loco.pos.x,
-          loco.pos.y,
-          lerp(loco.prevPos.z, loco.pos.z, alpha),
-        );
+        this.locoGlbNode.position.set(locoX, locoSurfaceY, locoZ);
+        this.locoGlbNode.rotation.set(locoPitch, loco.headingRad, 0);
       }
     } else {
       if (locoVisible) {
-        tmpObj.position.set(
-          loco.pos.x,
-          loco.pos.y,
-          lerp(loco.prevPos.z, loco.pos.z, alpha),
-        );
-        tmpObj.rotation.set(0, Math.PI, 0);
+        tmpObj.rotation.order = 'YXZ';
+        tmpObj.position.set(locoX, locoSurfaceY + 1.3, locoZ);
+        tmpObj.rotation.set(-locoPitch, loco.headingRad + Math.PI, 0);
         tmpObj.scale.set(1, 1, 1);
         tmpObj.updateMatrix();
         this.trainLoco.setMatrixAt(0, tmpObj.matrix);
+        tmpObj.rotation.order = 'XYZ';
       } else {
         this.trainLoco.setMatrixAt(0, ZERO_MATRIX);
       }
@@ -979,21 +1002,34 @@ export class CombatVisuals {
       for (let i = 0; i < this.boxcarGlbNodes.length; i += 1) {
         const car = train.boxcars[i];
         const node = this.boxcarGlbNodes[i]!;
-        const visible = Boolean(train.started && !train.escaped && car && !car.destroyed);
+        if (!car) {
+          node.visible = false;
+          continue;
+        }
+        const cx = lerp(car.prevPos.x, car.pos.x, alpha);
+        const cy = lerp(car.prevPos.y, car.pos.y, alpha);
+        const cz = lerp(car.prevPos.z, car.pos.z, alpha);
+        const visible = train.started && !car.destroyed && cz < TRAIN_HIDE_Z;
         node.visible = visible;
-        if (visible && car) {
-          node.position.set(car.pos.x, car.pos.y, lerp(car.prevPos.z, car.pos.z, alpha));
+        if (visible) {
+          node.position.set(cx, railSurfaceYAtZ(cz, cy), cz);
+          node.rotation.set(railPitchAtS(car.s), car.headingRad, 0);
         }
       }
     } else {
       for (let i = 0; i < this.trainBoxcars.count; i += 1) {
         const car = train.boxcars[i];
-        if (train.started && !train.escaped && car && !car.destroyed) {
-          tmpObj.position.set(car.pos.x, car.pos.y, lerp(car.prevPos.z, car.pos.z, alpha));
-          tmpObj.rotation.set(0, 0, 0);
+        if (train.started && car && !car.destroyed && car.pos.z < TRAIN_HIDE_Z) {
+          const cx = lerp(car.prevPos.x, car.pos.x, alpha);
+          const cy = lerp(car.prevPos.y, car.pos.y, alpha);
+          const cz = lerp(car.prevPos.z, car.pos.z, alpha);
+          tmpObj.rotation.order = 'YXZ';
+          tmpObj.position.set(cx, railSurfaceYAtZ(cz, cy) + 1.3, cz);
+          tmpObj.rotation.set(railPitchAtS(car.s), car.headingRad, 0);
           tmpObj.scale.set(1, 1, 1);
           tmpObj.updateMatrix();
           this.trainBoxcars.setMatrixAt(i, tmpObj.matrix);
+          tmpObj.rotation.order = 'XYZ';
         } else {
           this.trainBoxcars.setMatrixAt(i, ZERO_MATRIX);
         }
@@ -1075,14 +1111,121 @@ export class CombatVisuals {
     this.bombs.instanceMatrix.needsUpdate = true;
   }
 
-  private syncExplosions(combat: CombatState): void {
-    const live = new Set<number>();
+  private resetTransientVfx(): void {
+    this.seenExplosionIds.clear();
+    this.seenFlakIds.clear();
+    this.burstPuffs.clear();
+    this.flakResidues.length = 0;
+    for (const r of this.explosionResidues) r.active = false;
+    for (const e of this.ballisticEmbers) e.active = false;
+  }
+
+  private spawnEmberBurst(
+    x: number,
+    y: number,
+    z: number,
+    count: number,
+    speedMin: number,
+    speedMax: number,
+    bornSec: number,
+    seed: number,
+    upBias: number,
+  ): void {
+    const rng = createRng(seed);
+    for (let i = 0; i < count; i += 1) {
+      const slot = this.ballisticEmbers[this.ballisticEmberCursor]!;
+      this.ballisticEmberCursor = (this.ballisticEmberCursor + 1) % this.ballisticEmbers.length;
+      const d = randomInSphere(rng, 1);
+      const speed = rng.range(speedMin, speedMax);
+      slot.active = true;
+      slot.bornSec = bornSec;
+      slot.lifeSec = rng.range(0.6, 1.4);
+      slot.x = x + d.x * 1.4;
+      slot.y = y + Math.max(0, d.y) * 1.4;
+      slot.z = z + d.z * 1.4;
+      slot.vx = d.x * speed;
+      slot.vy = (Math.abs(d.y) * 0.7 + upBias) * speed;
+      slot.vz = d.z * speed;
+      slot.size = rng.range(0.85, 1.85);
+      slot.gravity = rng.range(16, 24);
+    }
+  }
+
+  private captureExplosionPlume(event: ExplosionEvent, simTimeSec: number): void {
+    const slot = this.explosionResidues[this.explosionResidueCursor]!;
+    this.explosionResidueCursor = (this.explosionResidueCursor + 1) % this.explosionResidues.length;
+    const rng = createRng(event.seed ^ 0x2e91);
+    const visual = EXPLOSION_VISUALS[event.kind];
+    const puffCount = clamp(visual ? visual.puffs : 12, 8, EXPLOSION_RESIDUE_MAX_PUFFS);
+    slot.active = true;
+    slot.id = event.id;
+    slot.x = event.pos.x;
+    slot.y = event.pos.y;
+    slot.z = event.pos.z;
+    slot.bornSec = simTimeSec - event.ageSec;
+    slot.puffCount = puffCount;
+    let maxLife = 0;
+    const radiusScale = Math.max(0.6, event.radius / 34);
+    for (let i = 0; i < puffCount; i += 1) {
+      const p = slot.puffs[i]!;
+      const d = randomInSphere(rng, 1);
+      p.ox = d.x * event.radius * rng.range(0.08, 0.28);
+      p.oy = Math.max(0, d.y) * event.radius * rng.range(0.04, 0.22);
+      p.oz = d.z * event.radius * rng.range(0.08, 0.28);
+      p.riseSpeed = rng.range(14, 24);
+      p.size0 = rng.range(2.8, 4.5) * radiusScale;
+      p.size1 = rng.range(11.0, 15.5) * radiusScale;
+      p.delaySec = rng.range(0.08, 0.34);
+      p.lifeSec = rng.range(6.0, 9.0);
+      p.curlAmp = rng.range(1.6, 4.2);
+      p.phase = rng.range(0, Math.PI * 2);
+      const end = p.delaySec + p.lifeSec;
+      if (end > maxLife) maxLife = end;
+    }
+    slot.maxLifeSec = maxLife;
+  }
+
+  private syncExplosions(combat: CombatState, simTimeSec: number): void {
+    this.liveExplosionIds.clear();
     let cursor = 0;
     const capacity = this.explosionPuffs.count;
 
     for (const event of combat.explosions) {
-      live.add(event.id);
+      this.liveExplosionIds.add(event.id);
       if (event.kind === 'flak') continue;
+      if (!this.seenExplosionIds.has(event.id)) {
+        this.seenExplosionIds.add(event.id);
+        this.captureExplosionPlume(event, simTimeSec);
+        this.spawnEmberBurst(
+          event.pos.x,
+          event.pos.y + 1.2,
+          event.pos.z,
+          event.kind === 'truck' ? 10 : 16,
+          16,
+          40,
+          simTimeSec - event.ageSec,
+          event.seed ^ 0x9b31,
+          0.55,
+        );
+      }
+
+      // Phase 1 hot flash core (0.00 - 0.35 s).
+      if (event.ageSec < 0.35 && cursor < capacity) {
+        const ft = event.ageSec / 0.35;
+        const flashScale =
+          event.radius * 0.26 * (ft < 0.16 ? ft / 0.16 : 1 - (ft - 0.16) / 0.84);
+        if (flashScale > 0.2) {
+          tmpObj.position.set(event.pos.x, event.pos.y + 1.5, event.pos.z);
+          tmpObj.rotation.set(event.seed, ft * 4.0, event.seed * 0.7);
+          tmpObj.scale.setScalar(flashScale);
+          tmpObj.updateMatrix();
+          this.explosionPuffs.setMatrixAt(cursor, tmpObj.matrix);
+          sampleColorStops(FIREBALL_COLORS, FIREBALL_STOPS, ft * 0.65, tmpColor);
+          this.explosionPuffs.setColorAt(cursor, tmpColor);
+          cursor += 1;
+        }
+      }
+
       let puffs = this.burstPuffs.get(event.id);
       if (!puffs) {
         puffs = buildPuffDescs(event);
@@ -1098,7 +1241,7 @@ export class CombatVisuals {
         }
         const t = age / puff.life;
         const easeOut = 1 - (1 - t) * (1 - t);
-        const envelope = Math.min(1, t / 0.07) * (1 - smoothstep(0.72, 1, t));
+        const envelope = Math.min(1, t / 0.06) * (1 - smoothstep(0.68, 1, t));
         const size = lerp(puff.size0, puff.size1, easeOut) * envelope;
         const x = event.pos.x + puff.dx * (puff.scatter + 0.62 * easeOut);
         const y = event.pos.y + puff.dy * (puff.scatter + 0.62 * easeOut) + puff.rise * t;
@@ -1108,7 +1251,7 @@ export class CombatVisuals {
         tmpObj.scale.setScalar(Math.max(0.001, size));
         tmpObj.updateMatrix();
         this.explosionPuffs.setMatrixAt(cursor, tmpObj.matrix);
-        sampleStops(FIRE_COLORS, FIRE_STOPS, t, tmpColor);
+        sampleColorStops(FIREBALL_COLORS, FIREBALL_STOPS, t, tmpColor);
         this.explosionPuffs.setColorAt(cursor, tmpColor);
         cursor += 1;
       }
@@ -1120,7 +1263,7 @@ export class CombatVisuals {
     if (this.explosionPuffs.instanceColor) this.explosionPuffs.instanceColor.needsUpdate = true;
 
     for (const id of this.burstPuffs.keys()) {
-      if (!live.has(id)) this.burstPuffs.delete(id);
+      if (!this.liveExplosionIds.has(id)) this.burstPuffs.delete(id);
     }
   }
 
@@ -1201,6 +1344,17 @@ export class CombatVisuals {
     for (const event of combat.explosions) {
       if (event.kind !== 'flak' || this.seenFlakIds.has(event.id)) continue;
       this.seenFlakIds.add(event.id);
+      this.spawnEmberBurst(
+        event.pos.x,
+        event.pos.y,
+        event.pos.z,
+        5,
+        14,
+        30,
+        simTimeSec - event.ageSec,
+        event.seed ^ 0x3c17,
+        0.1,
+      );
       const puffs = buildPuffDescs(event);
       const rng = createRng(event.seed ^ 0x51a7);
       const sparks: Array<{ dx: number; dy: number; dz: number; len: number }> = [];
@@ -1323,7 +1477,7 @@ export class CombatVisuals {
         tmpObj.scale.setScalar(size);
         tmpObj.updateMatrix();
         this.flakFx.setMatrixAt(puffCursor, tmpObj.matrix);
-        sampleStops(FLAK_COLORS, FLAK_STOPS, t, tmpColor);
+        sampleColorStops(FLAK_INKBLOT_COLORS, FLAK_INKBLOT_STOPS, t, tmpColor);
         this.flakFx.setColorAt(puffCursor, tmpColor);
         puffCursor += 1;
       }
@@ -1347,21 +1501,55 @@ export class CombatVisuals {
     const capacity = this.smokePuffs.count;
     let fireCursor = 0;
     const fireCap = this.fireCores.count;
+    let emberCursor = 0;
+    const emberCap = this.emberSparks.count;
 
-    const writeFireCore = (x: number, y: number, z: number, baseScale: number, phaseOffset: number): void => {
-      for (let layer = 0; layer < 2 && fireCursor < fireCap; layer += 1) {
-        const flicker = 0.78 + 0.34 * Math.sin(simTimeSec * (11.5 + layer * 4.3) + phaseOffset);
-        const s = baseScale * (layer === 0 ? 1.0 : 0.62) * flicker;
-        tmpObj.position.set(x, y + layer * baseScale * 0.45, z);
-        tmpObj.rotation.set(simTimeSec * 2.1 + phaseOffset, simTimeSec * 3.4 + layer, phaseOffset);
-        tmpObj.scale.set(s * 0.85, s * 1.45, s * 0.85);
+    // 3-layer flickering flame tongues (#E2531D outer -> #FF9B26 mid -> #FFF0A8 core) + rising embers.
+    const writeFireCore = (
+      x: number,
+      y: number,
+      z: number,
+      baseScale: number,
+      phaseOffset: number,
+    ): void => {
+      for (let layer = 0; layer < 3 && fireCursor < fireCap; layer += 1) {
+        const freq = 11.5 + layer * 3.4;
+        const flicker = 0.76 + 0.34 * Math.sin(simTimeSec * freq + phaseOffset + layer * 1.7);
+        const s = baseScale * (layer === 0 ? 1.1 : layer === 1 ? 0.78 : 0.48) * flicker;
+        const swayX = Math.sin(simTimeSec * 5.1 + phaseOffset + layer) * baseScale * 0.14;
+        const swayZ = Math.cos(simTimeSec * 4.4 + phaseOffset + layer) * baseScale * 0.14;
+        tmpObj.position.set(x + swayX, y + layer * baseScale * 0.28, z + swayZ);
+        tmpObj.rotation.set(
+          Math.sin(simTimeSec * 3.2 + phaseOffset) * 0.16,
+          simTimeSec * (2.6 + layer * 0.9) + phaseOffset,
+          Math.cos(simTimeSec * 2.9 + phaseOffset) * 0.16,
+        );
+        tmpObj.scale.set(s * 0.88, s * (1.75 - layer * 0.18), s * 0.88);
         tmpObj.updateMatrix();
         this.fireCores.setMatrixAt(fireCursor, tmpObj.matrix);
-        this.fireCores.setColorAt(
-          fireCursor,
-          tmpColor.setHex(layer === 0 ? 0xff7a1e : 0xfff0a8),
-        );
+        this.fireCores.setColorAt(fireCursor, tmpColor.setHex(FIRE_LAYER_COLORS[layer]!));
         fireCursor += 1;
+      }
+
+      const ambientCount = 4;
+      const period = 1.6;
+      for (let e = 0; e < ambientCount && emberCursor < emberCap; e += 1) {
+        const phase = ((simTimeSec / period + phaseOffset * 0.13 + e / ambientCount) % 1 + 1) % 1;
+        const angle = phase * 5.2 + phaseOffset + e * 1.57;
+        const spiralR = baseScale * (0.45 + phase * 1.1);
+        const ex = x + Math.cos(angle) * spiralR + WIND_X * phase * 1.4;
+        const ey = y + 1.0 + phase * (baseScale * 7.5 + 14);
+        const ez = z + Math.sin(angle) * spiralR + WIND_Z * phase * 1.4;
+        const scale = (1 - phase) * (0.85 + baseScale * 0.18);
+        if (scale <= 0.05) continue;
+        tmpObj.position.set(ex, ey, ez);
+        tmpObj.rotation.set(0.3, angle, 0.2);
+        tmpObj.scale.set(scale, scale, scale * 1.2);
+        tmpObj.updateMatrix();
+        this.emberSparks.setMatrixAt(emberCursor, tmpObj.matrix);
+        sampleColorStops(EMBER_COLORS, EMBER_STOPS, phase, tmpColor);
+        this.emberSparks.setColorAt(emberCursor, tmpColor);
+        emberCursor += 1;
       }
     };
 
@@ -1380,24 +1568,26 @@ export class CombatVisuals {
       for (let i = 0; i < puffCount; i += 1) {
         if (cursor >= capacity) return;
         const phase = ((clock / periodSec + i / puffCount) % 1 + 1) % 1;
-        const envelope = smoothstep(0, 0.08, phase) * (1 - smoothstep(0.8, 1, phase));
+        const envelope = smoothstep(0, 0.08, phase) * (1 - smoothstep(0.82, 1, phase));
         const size = lerp(size0, size1, phase) * envelope;
         if (size <= 0.01) {
           this.smokePuffs.setMatrixAt(cursor, ZERO_MATRIX);
           cursor += 1;
           continue;
         }
-        const drift = phase * periodSec * 0.45;
+        const drift = phase * periodSec * 0.48;
+        const curlAngle = phase * 6.283 + i * 1.3;
+        const curlAmp = 3.4 * phase;
         tmpObj.position.set(
-          baseX + WIND_X * drift,
+          baseX + WIND_X * drift + Math.sin(curlAngle) * curlAmp,
           baseY + phase * rise,
-          baseZ + WIND_Z * drift,
+          baseZ + WIND_Z * drift + Math.cos(curlAngle) * curlAmp,
         );
         tmpObj.rotation.set(phase * 2.2 + i, phase * 1.7, i * 0.9);
         tmpObj.scale.setScalar(size);
         tmpObj.updateMatrix();
         this.smokePuffs.setMatrixAt(cursor, tmpObj.matrix);
-        sampleStops(SMOKE_COLORS, SMOKE_STOPS, phase, tmpColor);
+        sampleColorStops(OIL_SMOKE_COLORS, OIL_SMOKE_STOPS, phase, tmpColor);
         this.smokePuffs.setColorAt(cursor, tmpColor);
         cursor += 1;
       }
@@ -1405,7 +1595,7 @@ export class CombatVisuals {
 
     for (const pillar of combat.pillars) {
       if (!pillar.destroyed) continue;
-      writeFireCore(pillar.pos.x, pillar.pos.y + 6.5, pillar.pos.z, 5.2, pillar.index * 2.1);
+      writeFireCore(pillar.pos.x, pillar.pos.y + 6.5, pillar.pos.z, 5.4, pillar.index * 2.1);
       writeColumn(
         pillar.pos.x,
         pillar.pos.y + 8,
@@ -1413,14 +1603,14 @@ export class CombatVisuals {
         pillar.destroyedAtSec,
         PILLAR_SMOKE_PUFFS,
         PILLAR_SMOKE_PERIOD_SEC,
-        150,
-        5,
-        30,
+        215,
+        6.0,
+        38.0,
       );
     }
     for (const flak of combat.flaks) {
       if (!flak.destroyed) continue;
-      writeFireCore(flak.pos.x, flak.pos.y + FLAK_TOWER_DECK_Y + 1.2, flak.pos.z, 3.0, flak.index * 3.3);
+      writeFireCore(flak.pos.x, flak.pos.y + FLAK_TOWER_DECK_Y + 1.2, flak.pos.z, 3.2, flak.index * 3.3);
       writeColumn(
         flak.pos.x,
         flak.pos.y + FLAK_TOWER_DECK_Y + 1.5,
@@ -1428,9 +1618,9 @@ export class CombatVisuals {
         flak.destroyedAtSec,
         FLAK_SMOKE_PUFFS,
         FLAK_SMOKE_PERIOD_SEC,
-        55,
-        2.4,
-        11,
+        88,
+        3.0,
+        16.0,
       );
     }
     if (combat.trucksStarted) {
@@ -1441,81 +1631,180 @@ export class CombatVisuals {
           truck.pos.y + 1.5,
           truck.pos.z,
           truck.destroyedAtSec,
-          4,
-          3.4,
-          34,
-          1.8,
-          7.5,
+          5,
+          3.8,
+          48,
+          2.2,
+          10.5,
         );
       }
     }
-    // Distant burning depots & recon smoke columns (visible from 1.5+ km).
+    // Distant burning depots & recon smoke columns (visible from 2+ km).
     for (let i = 0; i < combat.smokeColumns.length; i += 1) {
       const col = combat.smokeColumns[i]!;
       if (!col.active) continue;
       const isDepot = col.kind === 'depot';
       if (isDepot) {
-        writeFireCore(col.pos.x, col.pos.y + 2.2, col.pos.z, 4.4, i * 1.9);
+        writeFireCore(col.pos.x, col.pos.y + 2.2, col.pos.z, 4.6, i * 1.9);
       }
       writeColumn(
         col.pos.x,
         col.pos.y + (isDepot ? 4 : 3),
         col.pos.z,
         col.startedAtSec,
-        isDepot ? 9 : 6,
-        isDepot ? 5.6 : 4.2,
-        isDepot ? 175 : 95,
-        isDepot ? 4.5 : 2.6,
-        isDepot ? 26 : 14,
+        isDepot ? 10 : 6,
+        isDepot ? 6.0 : 4.5,
+        isDepot ? 205 : 115,
+        isDepot ? 5.5 : 3.0,
+        isDepot ? 36.0 : 18.0,
       );
     }
 
-    // Forward German scramble airstrip burning supply depot glow & plume (Panel 6).
-    writeFireCore(GERMAN_DEPOT_POS.x, GERMAN_DEPOT_POS.y + 1.8, GERMAN_DEPOT_POS.z, 3.8, 7.1);
+    // Forward German scramble airstrip burning supply depot glow & plume.
+    writeFireCore(GERMAN_DEPOT_POS.x, GERMAN_DEPOT_POS.y + 1.8, GERMAN_DEPOT_POS.z, 4.0, 7.1);
     writeColumn(
       GERMAN_DEPOT_POS.x,
       GERMAN_DEPOT_POS.y + 3,
       GERMAN_DEPOT_POS.z,
       0,
-      6,
-      5.0,
-      135,
-      3.5,
-      19,
+      8,
+      5.6,
+      180,
+      4.5,
+      28,
     );
 
-    // Live steam-train locomotive exhaust plume while crossing the Piave bridge.
-    if (combat.train.started && !combat.train.escaped && !combat.train.loco.destroyed) {
+    // Live steam/coal locomotive plume emitted at chimney and trailing behind along -heading.
+    if (combat.train.started && !combat.train.loco.destroyed && combat.train.loco.pos.z < TRAIN_HIDE_Z) {
       const loco = combat.train.loco;
-      writeColumn(
-        loco.pos.x,
-        loco.pos.y + 3.6,
-        loco.pos.z + 4.5,
-        combat.train.startedAtSec,
-        6,
-        2.6,
-        36,
-        1.5,
-        7.5,
-      );
+      const fwdX = Math.sin(loco.headingRad);
+      const fwdZ = Math.cos(loco.headingRad);
+      const rightX = Math.cos(loco.headingRad);
+      const rightZ = -Math.sin(loco.headingRad);
+      const baseY = railSurfaceYAtZ(loco.pos.z, loco.pos.y) + 4.4;
+      const chimX = loco.pos.x + fwdX * 4.2;
+      const chimZ = loco.pos.z + fwdZ * 4.2;
+      const locoPuffs = 14;
+      const periodSec = 4.8;
+      const trailSpeed = combat.train.stopped ? 0 : combat.train.speed;
+      const rise = combat.train.stopped ? 78 : 64;
+      const clock = Math.max(0, simTimeSec - combat.train.startedAtSec);
+      for (let i = 0; i < locoPuffs; i += 1) {
+        if (cursor >= capacity) break;
+        const phase = ((clock / periodSec + i / locoPuffs) % 1 + 1) % 1;
+        const envelope = smoothstep(0, 0.07, phase) * (1 - smoothstep(0.82, 1, phase));
+        const size = lerp(2.1, 12.0, phase) * envelope;
+        if (size <= 0.01) {
+          this.smokePuffs.setMatrixAt(cursor, ZERO_MATRIX);
+          cursor += 1;
+          continue;
+        }
+        const age = phase * periodSec;
+        const trail = trailSpeed * age * 0.78;
+        const windDrift = age * 0.36;
+        const lateralCurl = Math.sin(phase * 6.283 + i * 1.1) * 1.8 * phase;
+        tmpObj.position.set(
+          chimX - fwdX * trail + WIND_X * windDrift + rightX * lateralCurl,
+          baseY + phase * rise,
+          chimZ - fwdZ * trail + WIND_Z * windDrift + rightZ * lateralCurl,
+        );
+        tmpObj.rotation.set(phase * 2.1 + i, loco.headingRad + phase * 1.4, i * 0.7);
+        tmpObj.scale.setScalar(size);
+        tmpObj.updateMatrix();
+        this.smokePuffs.setMatrixAt(cursor, tmpObj.matrix);
+        if (i % 3 === 0) {
+          sampleColorStops(LOCO_COAL_COLORS, LOCO_COAL_STOPS, phase, tmpColor);
+        } else {
+          sampleColorStops(LOCO_STEAM_COLORS, LOCO_STEAM_STOPS, phase, tmpColor);
+        }
+        this.smokePuffs.setColorAt(cursor, tmpColor);
+        cursor += 1;
+      }
     }
 
     if (combat.train.started) {
       for (const car of trainCars(combat.train)) {
         if (!car.destroyed || !car.destroyedPos) continue;
-        writeFireCore(car.destroyedPos.x, car.destroyedPos.y + 1.4, car.destroyedPos.z, 3.4, car.index * 2.7);
+        const wreckY = railSurfaceYAtZ(car.destroyedPos.z, car.destroyedPos.y);
+        writeFireCore(car.destroyedPos.x, wreckY + 2.2, car.destroyedPos.z, 3.6, car.index * 2.7);
         writeColumn(
           car.destroyedPos.x,
-          car.destroyedPos.y + 1,
+          wreckY + 2.4,
           car.destroyedPos.z,
           car.destroyedAtSec,
-          4,
-          3.0,
-          30,
-          2.2,
-          9,
+          6,
+          4.0,
+          82,
+          3.2,
+          17,
         );
       }
+    }
+
+    // Phase 2-3 lingering buoyant dark oil plumes from recent explosions (6-9 s).
+    for (let r = 0; r < this.explosionResidues.length; r += 1) {
+      const res = this.explosionResidues[r]!;
+      if (!res.active) continue;
+      const elapsed = simTimeSec - res.bornSec;
+      if (elapsed < 0 || elapsed >= res.maxLifeSec) {
+        res.active = false;
+        continue;
+      }
+      for (let i = 0; i < res.puffCount && cursor < capacity; i += 1) {
+        const p = res.puffs[i]!;
+        const pAge = elapsed - p.delaySec;
+        if (pAge <= 0 || pAge >= p.lifeSec) continue;
+        const t = pAge / p.lifeSec;
+        const envelope = smoothstep(0, 0.08, t) * (1 - smoothstep(0.76, 1, t));
+        const size = lerp(p.size0, p.size1, t) * envelope;
+        if (size <= 0.1) continue;
+        const curlAngle = t * 5.0 + p.phase;
+        tmpObj.position.set(
+          res.x + p.ox + WIND_X * pAge * 0.42 + Math.sin(curlAngle) * p.curlAmp * t,
+          res.y + p.oy + p.riseSpeed * pAge * (1 - 0.25 * t),
+          res.z + p.oz + WIND_Z * pAge * 0.42 + Math.cos(curlAngle) * p.curlAmp * t,
+        );
+        tmpObj.rotation.set(t * 2.4 + p.phase, p.phase, t * 1.3);
+        tmpObj.scale.setScalar(size);
+        tmpObj.updateMatrix();
+        this.smokePuffs.setMatrixAt(cursor, tmpObj.matrix);
+        sampleColorStops(OIL_SMOKE_COLORS, OIL_SMOKE_STOPS, t, tmpColor);
+        this.smokePuffs.setColorAt(cursor, tmpColor);
+        cursor += 1;
+      }
+    }
+
+    // Ballistic ember sparks from explosions & Flak bursts.
+    for (let i = 0; i < this.ballisticEmbers.length && emberCursor < emberCap; i += 1) {
+      const e = this.ballisticEmbers[i]!;
+      if (!e.active) continue;
+      const age = simTimeSec - e.bornSec;
+      if (age < 0 || age >= e.lifeSec) {
+        e.active = false;
+        continue;
+      }
+      const t = age / e.lifeSec;
+      const px = e.x + e.vx * age;
+      const py = e.y + e.vy * age - 0.5 * e.gravity * age * age;
+      const pz = e.z + e.vz * age;
+      if (py < 0.1) {
+        e.active = false;
+        continue;
+      }
+      tmpDir.set(e.vx, e.vy - e.gravity * age, e.vz);
+      if (tmpDir.lengthSq() > 1e-4) {
+        tmpDir.normalize();
+        tmpQuat.setFromUnitVectors(UNIT_Z, tmpDir);
+        tmpObj.quaternion.copy(tmpQuat);
+      }
+      const scale = e.size * (1 - t * 0.72);
+      tmpObj.position.set(px, py, pz);
+      tmpObj.scale.set(scale, scale, scale * 1.4);
+      tmpObj.updateMatrix();
+      this.emberSparks.setMatrixAt(emberCursor, tmpObj.matrix);
+      sampleColorStops(EMBER_COLORS, EMBER_STOPS, t, tmpColor);
+      this.emberSparks.setColorAt(emberCursor, tmpColor);
+      emberCursor += 1;
     }
 
     for (let i = cursor; i < capacity; i += 1) {
@@ -1529,6 +1818,12 @@ export class CombatVisuals {
     }
     this.fireCores.instanceMatrix.needsUpdate = true;
     if (this.fireCores.instanceColor) this.fireCores.instanceColor.needsUpdate = true;
+
+    for (let i = emberCursor; i < emberCap; i += 1) {
+      this.emberSparks.setMatrixAt(i, ZERO_MATRIX);
+    }
+    this.emberSparks.instanceMatrix.needsUpdate = true;
+    if (this.emberSparks.instanceColor) this.emberSparks.instanceColor.needsUpdate = true;
   }
 
   private syncFighter(combat: CombatState, alpha: number): void {

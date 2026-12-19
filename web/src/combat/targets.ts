@@ -19,6 +19,7 @@ import {
   TRUCKS_CONFIG,
   WEAPONS_CONFIG,
 } from './config.ts';
+import { RAIL_POINTS, railPoseAt, sAtZ } from './railPath.ts';
 import { createWingmen } from './wingmen.ts';
 import {
   advanceBullets,
@@ -111,6 +112,8 @@ export interface TrainCarState {
   index: number;
   pos: Vec3;
   prevPos: Vec3;
+  s: number;
+  headingRad: number;
   radius: number;
   health: number;
   maxHealth: number;
@@ -123,7 +126,10 @@ export interface TrainState {
   started: boolean;
   escaped: boolean;
   stopped: boolean;
+  stopRequested: boolean;
   startedAtSec: number;
+  headS: number;
+  speed: number;
   headZ: number;
   loco: TrainCarState;
   boxcars: TrainCarState[];
@@ -299,6 +305,8 @@ function makeTrainCar(id: string, kind: 'loco' | 'boxcar', index: number, radius
     index,
     pos: { x: TRAIN_CONFIG.trackX, y: TRAIN_CONFIG.y, z: 0 },
     prevPos: { x: TRAIN_CONFIG.trackX, y: TRAIN_CONFIG.y, z: 0 },
+    s: 0,
+    headingRad: 0,
     radius,
     health,
     maxHealth: health,
@@ -316,34 +324,50 @@ function createTrain(): TrainState {
     );
   }
   const train: TrainState = {
-    started: false,
+    started: true,
     escaped: false,
     stopped: false,
+    stopRequested: false,
     startedAtSec: 0,
-    headZ: TRAIN_CONFIG.headStartZ,
+    headS: sAtZ(TRAIN_CONFIG.startLocoZ) + TRAIN_CONFIG.locoCenterOffset,
+    speed: TRAIN_CONFIG.speed,
+    headZ: TRAIN_CONFIG.startLocoZ,
     loco: makeTrainCar('loco', 'loco', 0, TRAIN_CONFIG.locoRadius, TRAIN_CONFIG.locoHealth),
     boxcars,
   };
-  layoutTrain(train);
+  layoutTrain(train, true);
   return train;
 }
 
-function layoutTrain(train: TrainState): void {
+function layoutTrain(train: TrainState, snapPrev = false): void {
   const cfg = TRAIN_CONFIG;
-  const place = (car: TrainCarState, z: number): void => {
-    car.pos.x = cfg.trackX;
-    car.pos.y = cfg.y;
-    car.pos.z = z;
-    if (!train.started) {
+  const place = (car: TrainCarState, s: number): void => {
+    if (car.destroyed) return;
+    car.s = s;
+    const pose = railPoseAt(s);
+    car.pos.x = pose.x;
+    car.pos.y = pose.y;
+    car.pos.z = pose.z;
+    car.headingRad = pose.headingRad;
+    if (snapPrev) {
       car.prevPos.x = car.pos.x;
       car.prevPos.y = car.pos.y;
       car.prevPos.z = car.pos.z;
     }
   };
-  place(train.loco, train.headZ + cfg.locoCenterOffset);
+  place(train.loco, train.headS - cfg.locoCenterOffset);
   for (let i = 0; i < train.boxcars.length; i += 1) {
-    place(train.boxcars[i]!, train.headZ + cfg.firstBoxcarOffset + i * cfg.boxcarSpacing);
+    place(train.boxcars[i]!, train.headS - (cfg.firstBoxcarOffset + i * cfg.boxcarSpacing));
   }
+  train.headZ = train.loco.pos.z;
+}
+
+function liveTrainCarOnDeck(train: TrainState): boolean {
+  for (const car of trainCars(train)) {
+    if (car.destroyed) continue;
+    if (car.pos.z >= RAIL_POINTS.deckStartZ && car.pos.z <= RAIL_POINTS.deckEndZ) return true;
+  }
+  return false;
 }
 
 function createTrucks(): TruckState[] {
@@ -465,7 +489,7 @@ export function trainCars(train: TrainState): TrainCarState[] {
 }
 
 export function isTrainCarTargetable(train: TrainState, car: TrainCarState): boolean {
-  return train.started && !train.escaped && !car.destroyed;
+  return !train.escaped && !car.destroyed;
 }
 
 export function isLocomotiveDestroyed(combat: CombatState): boolean {
@@ -542,6 +566,9 @@ export function damagePillar(
   pillar.destroyedAtSec = combat.timeSec;
   pillar.destroyedBy = source;
   pushExplosion(combat, 'pillar', pillar.pos);
+  if (isBridgeDestroyed(combat) && liveTrainCarOnDeck(combat.train)) {
+    combat.train.stopRequested = true;
+  }
   return true;
 }
 
@@ -584,6 +611,7 @@ export function damageTrainCar(
   car.destroyed = true;
   car.destroyedAtSec = combat.timeSec;
   car.destroyedPos = { x: car.pos.x, y: car.pos.y, z: car.pos.z };
+  if (car.kind === 'loco') combat.train.stopRequested = true;
   void source;
   pushExplosion(combat, 'train', { x: car.pos.x, y: car.pos.y, z: car.pos.z });
   return true;
@@ -610,50 +638,41 @@ export function damageTruck(
   return true;
 }
 
-export function startTrain(combat: CombatState): boolean {
-  if (combat.train.started) return false;
-  combat.train.started = true;
-  combat.train.stopped = false;
-  combat.train.escaped = false;
-  combat.train.startedAtSec = combat.timeSec;
-  combat.train.headZ = Math.max(TRAIN_CONFIG.trackMinZ, TRAIN_CONFIG.headStartZ);
-  layoutTrain(combat.train);
-  for (const car of trainCars(combat.train)) {
-    car.prevPos.x = car.pos.x;
-    car.prevPos.y = car.pos.y;
-    car.prevPos.z = car.pos.z;
-  }
-  return true;
-}
-
-// Head bounds keeping every car inside the south causeway and the bridge deck (never over open plain).
-export function trainHeadBounds(): { min: number; max: number } {
-  const cfg = TRAIN_CONFIG;
-  const leadExtent =
-    cfg.firstBoxcarOffset + (cfg.boxcarCount - 1) * cfg.boxcarSpacing + cfg.boxcarLength / 2;
-  return {
-    min: cfg.trackMinZ,
-    max: cfg.trackMaxZ - leadExtent,
-  };
-}
-
 export function stepTrain(combat: CombatState, dt: number): void {
   const train = combat.train;
-  if (!train.started || train.escaped) return;
+  if (train.escaped) return;
   for (const car of trainCars(train)) {
+    if (car.destroyed) {
+      if (car.destroyedPos) {
+        car.pos.x = car.destroyedPos.x;
+        car.pos.y = car.destroyedPos.y;
+        car.pos.z = car.destroyedPos.z;
+      }
+      car.prevPos.x = car.pos.x;
+      car.prevPos.y = car.pos.y;
+      car.prevPos.z = car.pos.z;
+      continue;
+    }
     car.prevPos.x = car.pos.x;
     car.prevPos.y = car.pos.y;
     car.prevPos.z = car.pos.z;
   }
-  const bounds = trainHeadBounds();
-  const nextHeadZ = Math.max(bounds.min, train.headZ + TRAIN_CONFIG.speed * dt);
-  if (nextHeadZ >= bounds.max) {
-    train.headZ = bounds.max;
-    train.stopped = true;
-  } else {
-    train.headZ = nextHeadZ;
+  if (train.stopRequested && train.speed > 0) {
+    const decel = TRAIN_CONFIG.speed / Math.max(0.05, TRAIN_CONFIG.brakeTimeSec);
+    train.speed = Math.max(0, train.speed - decel * dt);
+    if (train.speed < 1e-6) train.speed = 0;
   }
+  if (train.speed <= 0) {
+    train.speed = 0;
+    train.stopped = train.stopRequested;
+    layoutTrain(train);
+    return;
+  }
+  train.headS += train.speed * dt;
   layoutTrain(train);
+  if (train.loco.pos.z >= TRAIN_CONFIG.escapeZ) {
+    train.escaped = true;
+  }
 }
 
 export function activateSmokeColumn(combat: CombatState, id: string): boolean {
@@ -762,7 +781,7 @@ export function applyBlastDamage(
     const dmg = blastDamageAt(distVec3(center, center2), radius, maxDamage, minRatio);
     if (dmg > 0) damageFlak(combat, flak, dmg);
   }
-  if (combat.train.started && !combat.train.escaped) {
+  if (!combat.train.escaped) {
     for (const car of trainCars(combat.train)) {
       if (car.destroyed) continue;
       const dmg = blastDamageAt(distVec3(center, car.pos), radius, maxDamage, minRatio);
@@ -800,15 +819,15 @@ export function getAimCandidates(
       });
     }
   }
-  if (combat.train.started && !combat.train.escaped) {
+  if (!combat.train.escaped) {
     for (const car of trainCars(combat.train)) {
       if (car.destroyed) continue;
       const tof = distVec3(playerPos, car.pos) / WEAPONS_CONFIG.bulletSpeed;
       const lead = ENEMY_CONFIG.aimLeadFactor * tof;
-      const advance = combat.train.stopped ? 0 : TRAIN_CONFIG.speed * lead;
+      const pose = railPoseAt(car.s + combat.train.speed * lead);
       out.push({
         id: `train:${car.id}`,
-        pos: { x: car.pos.x, y: car.pos.y, z: car.pos.z + advance },
+        pos: { x: pose.x, y: pose.y, z: pose.z },
       });
     }
   }
@@ -885,7 +904,7 @@ export function stepPlayerBullets(combat: CombatState, dt: number, groundY: numb
         index = 0;
       }
     }
-    if (combat.train.started && !combat.train.escaped) {
+    if (!combat.train.escaped) {
       for (let i = 0; i < combat.train.boxcars.length; i += 1) {
         const car = combat.train.boxcars[i]!;
         if (car.destroyed) continue;
@@ -1017,7 +1036,7 @@ export function nearestBombAssistTarget(combat: CombatState, pos: Vec3): BombAss
       });
     }
   }
-  if (combat.train.started && !combat.train.escaped) {
+  if (!combat.train.escaped) {
     for (const car of trainCars(combat.train)) {
       if (!car.destroyed) consider(`train:${car.id}`, car.pos);
     }
@@ -1084,7 +1103,7 @@ export function stepBombsAndBlasts(
       const h = segmentSphereHit(p0, p1, c, FLAK_CONFIG.hitRadius + cfg.radius);
       if (h.hit && h.t < bestT) bestT = h.t;
     }
-    if (combat.train.started && !combat.train.escaped) {
+    if (!combat.train.escaped) {
       for (const car of trainCars(combat.train)) {
         if (car.destroyed) continue;
         const h = segmentSphereHit(p0, p1, car.pos, car.radius + cfg.radius);

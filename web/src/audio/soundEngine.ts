@@ -17,14 +17,24 @@ export interface EngineUpdate {
   running: boolean;
 }
 
+export interface VoiceoverCallbacks {
+  onEnded?: () => void;
+  onBlocked?: () => void;
+  onPlaying?: () => void;
+}
+
 const MASTER_GAIN = 0.55;
 
-// Fully procedural WebAudio score: no samples or external dependencies.
+// Procedural WebAudio score + optional static HTMLAudioElement briefing voiceover playback.
 export class SoundEngine {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private engine: EngineNodes | null = null;
+  private voiceEl: HTMLAudioElement | null = null;
+  private voiceGen = 0;
+  private voiceBlocked = false;
+  private voicePlaying = false;
   private muted = false;
   private paused = false;
   private engineState: EngineUpdate = {
@@ -66,7 +76,125 @@ export class SoundEngine {
     if (this.master && this.ctx) {
       this.master.gain.setTargetAtTime(this.muted ? 0 : MASTER_GAIN, this.ctx.currentTime, 0.03);
     }
+    if (this.voiceEl) {
+      this.voiceEl.muted = this.muted;
+    }
     return this.muted;
+  }
+
+  playBriefingChime(): void {
+    if (this.muted || !this.ctx || !this.master) return;
+    this.playRadioChime();
+  }
+
+  get isVoiceoverBlocked(): boolean {
+    return this.voiceBlocked;
+  }
+
+  getVoiceoverTimeSec(): number | null {
+    if (!this.voiceEl || !this.voicePlaying || this.voiceEl.paused) return null;
+    const t = this.voiceEl.currentTime;
+    return Number.isFinite(t) ? t : null;
+  }
+
+  playVoiceover(url: string, callbacks: VoiceoverCallbacks = {}): void {
+    this.stopVoiceover();
+    if (typeof Audio === 'undefined') {
+      this.voiceBlocked = true;
+      callbacks.onBlocked?.();
+      return;
+    }
+    const gen = this.voiceGen;
+    const el = this.voiceEl ?? new Audio();
+    el.preload = 'auto';
+    el.setAttribute('playsinline', '');
+    el.muted = this.muted;
+    el.volume = 0.96;
+    el.src = url;
+    el.currentTime = 0;
+    this.voiceEl = el;
+
+    el.onended = () => {
+      if (gen !== this.voiceGen) return;
+      this.voicePlaying = false;
+      callbacks.onEnded?.();
+    };
+    el.onerror = () => {
+      if (gen !== this.voiceGen) return;
+      this.voicePlaying = false;
+    };
+
+    try {
+      const promise = el.play();
+      if (promise && typeof promise.then === 'function') {
+        promise.then(
+          () => {
+            if (gen !== this.voiceGen) return;
+            this.voiceBlocked = false;
+            this.voicePlaying = true;
+            callbacks.onPlaying?.();
+          },
+          () => {
+            if (gen !== this.voiceGen) return;
+            this.voiceBlocked = true;
+            this.voicePlaying = false;
+            callbacks.onBlocked?.();
+          },
+        );
+      } else {
+        this.voiceBlocked = el.paused;
+        this.voicePlaying = !el.paused;
+        if (el.paused) callbacks.onBlocked?.();
+        else callbacks.onPlaying?.();
+      }
+    } catch {
+      this.voiceBlocked = true;
+      this.voicePlaying = false;
+      callbacks.onBlocked?.();
+    }
+  }
+
+  retryVoiceover(callbacks: { onPlaying?: () => void } = {}): void {
+    this.unlock();
+    const el = this.voiceEl;
+    if (!el || !el.src) return;
+    const gen = this.voiceGen;
+    el.muted = this.muted;
+    try {
+      const promise = el.play();
+      if (promise && typeof promise.then === 'function') {
+        promise.then(
+          () => {
+            if (gen !== this.voiceGen) return;
+            this.voiceBlocked = false;
+            this.voicePlaying = true;
+            callbacks.onPlaying?.();
+          },
+          () => undefined,
+        );
+      } else if (!el.paused) {
+        this.voiceBlocked = false;
+        this.voicePlaying = true;
+        callbacks.onPlaying?.();
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  stopVoiceover(): void {
+    this.voiceGen += 1;
+    this.voiceBlocked = false;
+    this.voicePlaying = false;
+    if (this.voiceEl) {
+      this.voiceEl.onended = null;
+      this.voiceEl.onerror = null;
+      try {
+        this.voiceEl.pause();
+      } catch {
+        // ignore
+      }
+    }
   }
 
   unlock(): void {
@@ -318,6 +446,8 @@ export class SoundEngine {
   }
 
   dispose(): void {
+    this.stopVoiceover();
+    this.voiceEl = null;
     try {
       this.ctx?.close();
     } catch {

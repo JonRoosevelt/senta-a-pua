@@ -3,21 +3,21 @@ import type {
   HudAimLock,
   HudBombSight,
   HudOverlayData,
+  HudSecondaryMarker,
+  HudSecondaryStatus,
   HudSpotterOverlay,
   HudTargetMarker,
+  HudWaypoint,
   HudWorldBracket,
 } from './hudData.ts';
 import './hud.css';
 
 const PIXELS_PER_DEGREE = 3;
-const OBJECTIVE_ROWS: ReadonlyArray<{ id: string; label: string }> = [
+const PRIMARY_OBJECTIVE_ROWS: ReadonlyArray<{ id: string; label: string }> = [
   { id: 'takeoff', label: 'Decolar' },
   { id: 'form_up', label: 'Formação' },
-  { id: 'navigate', label: 'Navegar ao IP' },
+  { id: 'navigate', label: 'Rumo ao Piave' },
   { id: 'bridge', label: 'Destruir a ponte' },
-  { id: 'flak', label: 'Suprimir Flak' },
-  { id: 'train', label: 'Trem / vagões' },
-  { id: 'trucks', label: 'Comboio' },
   { id: 'egress', label: 'Romper contato / retornar' },
 ];
 
@@ -63,10 +63,13 @@ export class HudShell {
 
   private readonly stateLabelEl: HTMLDivElement;
   private readonly objectiveRows = new Map<string, { row: HTMLDivElement; mark: HTMLSpanElement; detail: HTMLSpanElement }>();
+  private readonly secondaryLineEl: HTMLDivElement;
   private readonly speedEl: HTMLSpanElement;
   private readonly altEl: HTMLSpanElement;
   private readonly hullEl: HTMLSpanElement;
   private readonly hullFill: HTMLDivElement;
+  private readonly pilotsPipsEl: HTMLSpanElement;
+  private readonly attemptsPipsEl: HTMLSpanElement;
   private readonly flightEl: HTMLDivElement;
   private readonly ammoEl: HTMLSpanElement;
   private readonly ammoElRow: HTMLDivElement;
@@ -85,6 +88,13 @@ export class HudShell {
   private readonly aimLockEl: HTMLDivElement;
   private readonly aimLockTagEl: HTMLDivElement;
   private readonly flakBracketPool: PooledBracket[] = [];
+  private readonly secondaryPool: PooledBracket[] = [];
+  private readonly waypointEl: HTMLDivElement;
+  private readonly waypointArrowEl: HTMLDivElement;
+  private readonly waypointLabelEl: HTMLDivElement;
+  private readonly secondaryStatusEl: HTMLDivElement;
+  private readonly trainStatusEl: HTMLSpanElement;
+  private readonly convoyStatusEl: HTMLSpanElement;
   private readonly spotterEl: HTMLDivElement;
   private readonly spotterSubtitleEl: HTMLDivElement;
   private readonly spotterProgressFillEl: HTMLDivElement;
@@ -105,6 +115,8 @@ export class HudShell {
 
   private lastStateLabel = '';
   private lastObjectivesKey = '';
+  private lastSecondaryLine = '';
+  private lastPilotsKey = '';
   private lastSpeed = Number.NaN;
   private lastAlt = Number.NaN;
   private lastHullPct = -1;
@@ -119,6 +131,11 @@ export class HudShell {
   private lastTargetX = Number.NaN;
   private lastTargetY = Number.NaN;
   private lastTargetAngle = Number.NaN;
+  private lastWaypointKey = '';
+  private lastWaypointX = Number.NaN;
+  private lastWaypointY = Number.NaN;
+  private lastWaypointAngle = Number.NaN;
+  private lastSecondaryStatusKey = '';
   private lastBombSightKey = '';
   private lastBombSightX = Number.NaN;
   private lastBombSightY = Number.NaN;
@@ -190,9 +207,9 @@ export class HudShell {
 
     const stateWrap = el('div', 'hud-state');
     this.stateLabelEl = el('div', 'hud-state-label', 'DECOLAGEM');
-    const objTitle = el('div', 'hud-objectives-title', 'OBJETIVOS');
+    const objTitle = el('div', 'hud-objectives-title', 'PRIMÁRIOS');
     const objList = el('div', 'hud-objectives');
-    for (const def of OBJECTIVE_ROWS) {
+    for (const def of PRIMARY_OBJECTIVE_ROWS) {
       const row = el('div', 'hud-objective');
       const mark = el('span', 'hud-objective-mark', '☐');
       const label = el('span', 'hud-objective-label', def.label);
@@ -201,7 +218,20 @@ export class HudShell {
       objList.appendChild(row);
       this.objectiveRows.set(def.id, { row, mark, detail });
     }
-    stateWrap.append(this.stateLabelEl, objTitle, objList);
+    const secTitle = el('div', 'hud-objectives-title hud-objectives-title--secondary', 'SECUNDÁRIOS');
+    this.secondaryLineEl = el('div', 'hud-secondary-line', '');
+    this.secondaryStatusEl = el('div', 'hud-secondary-status');
+    this.trainStatusEl = el('span', 'hud-secondary-status-row', '');
+    this.convoyStatusEl = el('span', 'hud-secondary-status-row', '');
+    this.secondaryStatusEl.append(this.trainStatusEl, this.convoyStatusEl);
+    stateWrap.append(
+      this.stateLabelEl,
+      objTitle,
+      objList,
+      secTitle,
+      this.secondaryLineEl,
+      this.secondaryStatusEl,
+    );
 
     this.flightEl = el('div', 'hud-flight');
     const speedRow = el('div', 'hud-readout');
@@ -216,7 +246,15 @@ export class HudShell {
     this.hullFill = el('div', 'hud-hull-fill');
     hullBar.appendChild(this.hullFill);
     hullRow.append(el('span', 'hud-readout-label', 'CASCO'), this.hullEl, el('span', 'hud-readout-unit', '%'), hullBar);
-    this.flightEl.append(speedRow, altRow, hullRow);
+    const pilotsRow = el('div', 'hud-readout hud-readout--pilots');
+    this.pilotsPipsEl = el('span', 'hud-pilots-pips', '●●●●●●');
+    this.attemptsPipsEl = el('span', 'hud-attempts-pips', '◆◆◆');
+    pilotsRow.append(
+      el('span', 'hud-readout-label', 'PILOTOS'),
+      this.pilotsPipsEl,
+      this.attemptsPipsEl,
+    );
+    this.flightEl.append(speedRow, altRow, hullRow, pilotsRow);
 
     const ordnance = el('div', 'hud-ordinance');
     this.ammoElRow = el('div', 'hud-ammo');
@@ -249,6 +287,12 @@ export class HudShell {
     this.targetLabelEl = el('div', 'hud-target-label', '');
     this.targetEl.append(this.targetArrowEl, diamond, this.targetLabelEl);
 
+    this.waypointEl = el('div', 'hud-waypoint');
+    this.waypointArrowEl = el('div', 'hud-waypoint-arrow');
+    const waypointDiamond = el('div', 'hud-waypoint-diamond');
+    this.waypointLabelEl = el('div', 'hud-waypoint-label', '');
+    this.waypointEl.append(this.waypointArrowEl, waypointDiamond, this.waypointLabelEl);
+
     this.bombSightEl = el('div', 'hud-bombsight');
     const bombRing = el('div', 'hud-bombsight-ring');
     this.bombSightLabelEl = el('div', 'hud-bombsight-label', 'IMPACTO');
@@ -257,6 +301,13 @@ export class HudShell {
     const flakLayer = el('div', 'hud-flak-layer');
     for (let i = 0; i < 3; i += 1) {
       flakLayer.appendChild(this.createBracketSlot(this.flakBracketPool, 'hud-flak-bracket'));
+    }
+
+    const secondaryLayer = el('div', 'hud-secondary-layer');
+    for (let i = 0; i < 2; i += 1) {
+      secondaryLayer.appendChild(
+        this.createBracketSlot(this.secondaryPool, 'hud-secondary-bracket'),
+      );
     }
 
     this.spotterEl = el('div', 'hud-spotter');
@@ -301,8 +352,10 @@ export class HudShell {
       pauseBtn,
       this.deadEl,
       flakLayer,
+      secondaryLayer,
       this.bombSightEl,
       this.targetEl,
+      this.waypointEl,
       this.tipEl,
       this.spotterEl,
     );
@@ -389,16 +442,39 @@ export class HudShell {
       this.stateLabelEl.textContent = stateKey.toLocaleUpperCase('pt-BR');
     }
 
-    const objKey = overlay.objectives.map((o) => `${o.done ? '1' : '0'}:${o.detail}`).join('|');
+    const primaries = overlay.primaryObjectives;
+    const activeIdx = primaries.findIndex((o) => !o.done);
+    const activeId =
+      activeIdx >= 0 ? primaries[activeIdx]!.id : primaries[primaries.length - 1]?.id ?? '';
+    const objKey = `${activeId}|${primaries.map((o) => `${o.done ? '1' : '0'}:${o.detail}`).join('|')}`;
     if (objKey !== this.lastObjectivesKey) {
       this.lastObjectivesKey = objKey;
-      for (const o of overlay.objectives) {
+      for (const o of primaries) {
         const row = this.objectiveRows.get(o.id);
         if (!row) continue;
         row.row.classList.toggle('is-done', o.done);
+        row.row.classList.toggle('is-active', o.id === activeId);
         row.mark.textContent = o.done ? '☑' : '☐';
         row.detail.textContent = o.detail;
       }
+    }
+
+    if (overlay.secondaryLine !== this.lastSecondaryLine) {
+      this.lastSecondaryLine = overlay.secondaryLine;
+      this.secondaryLineEl.textContent = overlay.secondaryLine;
+    }
+
+    const pilotsKey = `${overlay.pilotsRemaining}/${overlay.pilotsTotal}|${overlay.deathsAtCheckpoint}/${overlay.maxDeathsAtCheckpoint}`;
+    if (pilotsKey !== this.lastPilotsKey) {
+      this.lastPilotsKey = pilotsKey;
+      const alive = Math.max(0, Math.min(overlay.pilotsTotal, overlay.pilotsRemaining));
+      const lost = Math.max(0, overlay.pilotsTotal - alive);
+      this.pilotsPipsEl.textContent = `${'●'.repeat(alive)}${'○'.repeat(lost)}`;
+      this.pilotsPipsEl.classList.toggle('is-low', alive <= 2);
+      const maxAttempts = Math.max(1, overlay.maxDeathsAtCheckpoint);
+      const remainingAttempts = Math.max(0, maxAttempts - overlay.deathsAtCheckpoint);
+      this.attemptsPipsEl.textContent = `${'◆'.repeat(remainingAttempts)}${'◇'.repeat(maxAttempts - remainingAttempts)}`;
+      this.attemptsPipsEl.classList.toggle('is-low', remainingAttempts <= 1);
     }
 
     if (overlay.speedMph !== this.lastSpeed) {
@@ -467,6 +543,7 @@ export class HudShell {
     if (bannerSeq !== this.lastBannerSeq) {
       this.lastBannerSeq = bannerSeq;
       this.bannerEl.classList.toggle('is-visible', overlay.banner !== null);
+      this.bannerEl.classList.toggle('is-pilot-lost', overlay.pilotLost !== null);
       if (overlay.banner) {
         this.bannerTitleEl.textContent = overlay.banner.title;
         this.bannerTextEl.textContent = overlay.banner.text;
@@ -483,6 +560,9 @@ export class HudShell {
     }
 
     this.updateTarget(overlay.target);
+    this.updateWaypoint(overlay.waypoint);
+    this.updateSecondary(overlay.secondary);
+    this.updateSecondaryStatus(overlay.secondaryStatus);
     this.updateBombSight(overlay.bombSight);
     this.updateAimLock(overlay.aimLock);
     this.updateWorldBrackets(this.flakBracketPool, overlay.flakMarkers, true);
@@ -632,6 +712,83 @@ export class HudShell {
         this.lastTargetAngle = angle;
         this.targetArrowEl.style.transform = `translate(-50%, -50%) rotate(${angle}rad)`;
       }
+    }
+  }
+
+  private updateWaypoint(waypoint: HudWaypoint | null): void {
+    const key = waypoint
+      ? `${waypoint.onScreen ? 'on' : 'off'}:${waypoint.label}:${formatDistance(waypoint.distanceM)}`
+      : '';
+    if (key !== this.lastWaypointKey) {
+      this.lastWaypointKey = key;
+      this.waypointEl.classList.toggle('is-visible', waypoint !== null);
+      if (waypoint) {
+        this.waypointEl.classList.toggle('is-onscreen', waypoint.onScreen);
+        this.waypointEl.classList.toggle('is-offscreen', !waypoint.onScreen);
+        this.waypointLabelEl.textContent = `${waypoint.label} · ${formatDistance(waypoint.distanceM)}`;
+      }
+    }
+    if (!waypoint) return;
+    const x = Math.round(waypoint.x * 2) / 2;
+    const y = Math.round(waypoint.y * 2) / 2;
+    if (x !== this.lastWaypointX || y !== this.lastWaypointY) {
+      this.lastWaypointX = x;
+      this.lastWaypointY = y;
+      this.waypointEl.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+    }
+    if (!waypoint.onScreen) {
+      const angle = Math.round(waypoint.angleRad * 100) / 100;
+      if (angle !== this.lastWaypointAngle) {
+        this.lastWaypointAngle = angle;
+        this.waypointArrowEl.style.transform = `translate(-50%, -50%) rotate(${angle}rad)`;
+      }
+    }
+  }
+
+  private updateSecondary(markers: readonly HudSecondaryMarker[]): void {
+    for (let i = 0; i < this.secondaryPool.length; i += 1) {
+      const slot = this.secondaryPool[i]!;
+      const item = markers[i];
+      if (!item) {
+        if (slot.lastKey !== '') {
+          slot.lastKey = '';
+          slot.root.classList.remove('is-visible', 'is-locked', 'is-train', 'is-convoy');
+        }
+        continue;
+      }
+      const text = `${item.label} · ${formatDistance(item.distanceM)}`;
+      const key = `${item.kind}:${item.locked ? '1' : '0'}:${text}`;
+      if (key !== slot.lastKey) {
+        slot.lastKey = key;
+        slot.root.classList.add('is-visible');
+        slot.root.classList.toggle('is-locked', item.locked);
+        slot.root.classList.toggle('is-train', item.kind === 'train');
+        slot.root.classList.toggle('is-convoy', item.kind === 'convoy');
+        slot.label.textContent = text;
+      }
+      const x = Math.round(item.x * 2) / 2;
+      const y = Math.round(item.y * 2) / 2;
+      if (x !== slot.lastX || y !== slot.lastY) {
+        slot.lastX = x;
+        slot.lastY = y;
+        slot.root.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+      }
+    }
+  }
+
+  private updateSecondaryStatus(status: HudSecondaryStatus | null): void {
+    const key = status ? `${status.train}|${status.convoy}` : '';
+    if (key === this.lastSecondaryStatusKey) return;
+    const previous = this.lastSecondaryStatusKey;
+    this.lastSecondaryStatusKey = key;
+    this.secondaryStatusEl.classList.toggle('is-visible', status !== null);
+    if (!status) return;
+    this.trainStatusEl.textContent = status.train;
+    this.convoyStatusEl.textContent = status.convoy;
+    if (previous !== '') {
+      this.secondaryStatusEl.classList.remove('is-flash');
+      void this.secondaryStatusEl.offsetWidth;
+      this.secondaryStatusEl.classList.add('is-flash');
     }
   }
 }

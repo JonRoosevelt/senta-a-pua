@@ -146,6 +146,12 @@ export function createDolomitesRing(): THREE.Mesh {
 
   const positions: number[] = [];
   const colors: number[] = [];
+  const haze: number[] = [];
+
+  // Atmospheric perspective baked per vertex because the ring opts out of scene fog: the
+  // base sinks ~64% into the mist while snow caps keep >= ~85% of their colour.
+  const hazeAt = (y: number): number =>
+    THREE.MathUtils.lerp(0.64, 0.1, THREE.MathUtils.smoothstep(y, -25, 320));
 
   const bodyColor = new THREE.Color(PALETTE.dolomitesBody);
   const snowColor = new THREE.Color(PALETTE.dolomitesSnow);
@@ -194,6 +200,7 @@ export function createDolomitesRing(): THREE.Mesh {
     for (let k = 0; k < 3; k += 1) {
       colors.push(triColor.r, triColor.g, triColor.b);
     }
+    haze.push(hazeAt(a.y), hazeAt(b.y), hazeAt(c.y));
   };
 
   const toVec = (segIdx: number, ringIdx: number): THREE.Vector3 => {
@@ -218,6 +225,7 @@ export function createDolomitesRing(): THREE.Mesh {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geometry.setAttribute('haze', new THREE.Float32BufferAttribute(haze, 1));
   geometry.computeVertexNormals();
 
   const material = new THREE.MeshStandardMaterial({
@@ -226,6 +234,22 @@ export function createDolomitesRing(): THREE.Mesh {
     roughness: 0.94,
     metalness: 0.0,
   });
+  // Linear scene fog would flatten the 3-5 km peaks into beige silhouettes.
+  material.fog = false;
+  const mistSrgb = new THREE.Color(PALETTE.horizonFog).convertLinearToSRGB();
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uMistColor = { value: mistSrgb };
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute float haze;\nvarying float vHaze;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvHaze = haze;');
+    // Mixed after colour-space conversion, like three's fog chunk, so it matches fogged terrain.
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform vec3 uMistColor;\nvarying float vHaze;')
+      .replace(
+        '#include <fog_fragment>',
+        'gl_FragColor.rgb = mix(gl_FragColor.rgb, uMistColor, vHaze);',
+      );
+  };
 
   const mesh = new THREE.Mesh(geometry, material);
   mesh.castShadow = false;

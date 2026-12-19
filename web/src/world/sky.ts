@@ -37,11 +37,24 @@ export function createSkyDome(sunDirection: THREE.Vector3): THREE.Mesh {
         vec3 lowerBlend = mix(uHorizonColor, uMidColor, smoothstep(0.0, 0.24, h));
         vec3 sky = mix(lowerBlend, uZenithColor, smoothstep(0.18, 0.72, h));
 
-        float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
+        vec3 sunDir = normalize(uSunDir);
+        float sunAzimuth = max(dot(normalize(dir.xz + vec2(1e-5)), normalize(sunDir.xz)), 0.0);
+
+        // Low morning mist band: exactly uHorizonColor at h = 0 so fogged terrain melts into it,
+        // warmed toward the sun azimuth.
+        float band = 1.0 - smoothstep(0.0, 0.08, h);
+        vec3 warmMist = mix(uHorizonColor, uSunColor, 0.38);
+        vec3 mist = mix(uHorizonColor, warmMist, pow(sunAzimuth, 5.0) * smoothstep(0.0, 0.035, h));
+        sky = mix(sky, mist, band * band * (3.0 - 2.0 * band));
+        sky += uSunColor * pow(sunAzimuth, 8.0) * exp(-h * 26.0) * smoothstep(0.0, 0.02, h) * 0.12;
+
+        float sunDot = max(dot(dir, sunDir), 0.0);
         float sunGlow = pow(sunDot, 18.0) * 0.28 + pow(sunDot, 220.0) * 0.45;
         sky += uSunColor * sunGlow;
 
         gl_FragColor = vec4(sky, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }
     `,
   });

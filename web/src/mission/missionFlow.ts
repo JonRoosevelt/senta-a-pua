@@ -53,6 +53,8 @@ export interface MissionFlowState {
   reconFlakCuePlayed: boolean;
   wingTargetCuePlayed: boolean;
   wingFlakCuePlayed: boolean;
+  pilotLost: { name: string; remainingSec: number; seq: number } | null;
+  pilotLostSerial: number;
 }
 
 export type PhaseState =
@@ -90,8 +92,6 @@ export const MISSION_FLOW_CONFIG = {
   flakTotal: TARGETS_CONFIG.flakPositions.length,
   pillarTotal: TARGETS_CONFIG.pillarOffsetsZ.length,
   pillarNeeded: TARGETS_CONFIG.bridgeDestroyThreshold,
-  trainTriggerStates: ['TARGET_RUN', 'SUPPRESS_DEFENSES', 'ATTACK_TARGET'] as ReadonlyArray<MissionState>,
-  trainTriggerRadius: 2000,
   truckTotal: 6,
   boxcarTotal: 5,
 } as const;
@@ -233,7 +233,22 @@ export function createMissionFlowState(startState: MissionState = 'TAKEOFF'): Mi
     reconFlakCuePlayed: false,
     wingTargetCuePlayed: false,
     wingFlakCuePlayed: false,
+    pilotLost: null,
+    pilotLostSerial: 0,
   };
+}
+
+export function showPilotLost(
+  flow: MissionFlowState,
+  name: string,
+  durationSec = 3.2,
+): void {
+  flow.pilotLostSerial += 1;
+  flow.pilotLost = { name, remainingSec: durationSec, seq: flow.pilotLostSerial };
+}
+
+export function clearPilotLost(flow: MissionFlowState): void {
+  flow.pilotLost = null;
 }
 
 export function showBanner(
@@ -311,6 +326,10 @@ export function stepMissionFlow(
   if (flow.banner) {
     flow.banner.remainingSec -= dt;
     if (flow.banner.remainingSec <= 0) flow.banner = null;
+  }
+  if (flow.pilotLost) {
+    flow.pilotLost.remainingSec -= dt;
+    if (flow.pilotLost.remainingSec <= 0) flow.pilotLost = null;
   }
 
   if (!player.isDead) {

@@ -14,12 +14,10 @@ import {
   damageTruck,
   getAimCandidates,
   isBridgeDestroyed,
-  startTrain,
   startTrucks,
   stepTrain,
   stepTrucks,
   trainCars,
-  trainHeadBounds,
 } from '../src/combat/targets.ts';
 import {
   bombReleaseState,
@@ -353,9 +351,11 @@ describe('MissionSession full-loop playthrough with timed train & truck events',
     expect(state.save.writeCount).toBe(1);
     expect(state.save.continueVisible).toBe(true);
     expect(session.getCheckpointHud()).toMatchObject({ displayName: 'Decolagem', hasSave: true, deathsAtCheckpoint: 0 });
-    // Flak hidden until approach, train & trucks idle.
+    // Flak hidden until approach, train rolling from t = 0, trucks idle.
     expect(session.combat.flaks[2]!.hidden).toBe(true);
-    expect(session.combat.train.started).toBe(false);
+    expect(session.combat.train.started).toBe(true);
+    expect(session.combat.train.escaped).toBe(false);
+    expect(session.combat.train.loco.pos.z).toBeCloseTo(TRAIN_CONFIG.startLocoZ, 0);
     expect(session.combat.trucksStarted).toBe(false);
 
     const seenStates: string[] = ['TAKEOFF'];
@@ -408,25 +408,20 @@ describe('MissionSession full-loop playthrough with timed train & truck events',
     expect(savedAtTargetRun.objectives).toEqual({ progress: { pillar_1: 0 }, completed: [] });
     expect(savedAtTargetRun.campaign.pilot_index).toBe(0);
 
-    // Timed event 1: steam train + 5 boxcars starts crossing the bridge once the target run begins.
-    expect(session.combat.train.started).toBe(false);
-    session.step(FIXED_DT, makeInput());
+    // Steam train + 5 boxcars is already rolling on the rail line at the target run.
     const train = session.combat.train;
     expect(train.started).toBe(true);
     expect(train.boxcars).toHaveLength(5);
     expect(trainCars(train)).toHaveLength(6);
-    const headStart = train.headZ;
-    expect(headStart).toBeCloseTo(TRAIN_CONFIG.headStartZ + TRAIN_CONFIG.speed * FIXED_DT, 4);
+    const headStart = train.headS;
     stepFor(session, 1, makeInput());
-    expect(train.headZ - headStart).toBeCloseTo(TRAIN_CONFIG.speed, 1);
-    // Advance 30 s more: the train is on the deck (deck spans z 2280..2620).
-    stepFor(session, 30, makeInput());
-    expect(train.loco.pos.z).toBeGreaterThan(2280);
-    expect(train.loco.pos.z).toBeLessThan(2620);
-    expect(train.boxcars[0]!.pos.z - train.loco.pos.z).toBeCloseTo(
-      TRAIN_CONFIG.firstBoxcarOffset - TRAIN_CONFIG.locoCenterOffset,
+    expect(train.headS - headStart).toBeCloseTo(TRAIN_CONFIG.speed, 1);
+    expect(train.boxcars[0]!.s).toBeCloseTo(
+      train.loco.s - (TRAIN_CONFIG.firstBoxcarOffset - TRAIN_CONFIG.locoCenterOffset),
       3,
     );
+    stepFor(session, 30, makeInput());
+    expect(train.headS - headStart).toBeCloseTo(TRAIN_CONFIG.speed * 31, 0);
     expect(train.escaped).toBe(false);
 
     // -------- Turn south toward the bridge: SUPPRESS_DEFENSES → ATTACK_TARGET --------
@@ -508,11 +503,15 @@ describe('MissionSession full-loop playthrough with timed train & truck events',
     // Secondary targets knocked out for the debrief counters.
     damageTruck(session.combat, trucks[0]!, 999, 'bomb');
     expect(countDestroyedTrucks(session.combat)).toBe(1);
-    damageTrainCar(session.combat, session.combat.train.boxcars[0]!, 999, 'gun');
-    damageTrainCar(session.combat, session.combat.train.loco, 999, 'gun');
+    const trainLiveAtDebrief = !session.combat.train.escaped;
+    if (trainLiveAtDebrief) {
+      damageTrainCar(session.combat, session.combat.train.boxcars[0]!, 999, 'gun');
+      damageTrainCar(session.combat, session.combat.train.loco, 999, 'gun');
+    }
     damageFlak(session.combat, session.combat.flaks[0]!, 999);
-    // With the train halted on the deck, the earlier bomb blast may also have caught a boxcar.
+    // The earlier bomb blast on the deck may also have caught a boxcar.
     const boxcarsDestroyedBeforeEgress = countDestroyedBoxcars(session.combat);
+    const locoDestroyedAtDebrief = session.combat.train.loco.destroyed;
     expect(boxcarsDestroyedBeforeEgress).toBeGreaterThanOrEqual(1);
 
     // -------- GERMAN_RESPONSE (8 s) → EGRESS → RETURN_TO_BASE → DEBRIEFING --------
@@ -531,7 +530,8 @@ describe('MissionSession full-loop playthrough with timed train & truck events',
     expect(toReturn).toBeGreaterThanOrEqual(0);
     recordState();
     expect(session.flow.radio?.text).toBe(RADIO_LINES.returnToBase.text);
-    expect(state.save.writeCount).toBe(writesAtEgress);
+    // Phase advance EGRESS -> RETURN_TO_BASE autosaves progress on the current checkpoint.
+    expect(state.save.writeCount).toBe(writesAtEgress + 1);
 
     teleportAir(session, 0, 150, 150, 0);
     const toDebrief = runUntil(() => session.flow.state === 'DEBRIEFING', 10, levelFlight);
@@ -556,7 +556,7 @@ describe('MissionSession full-loop playthrough with timed train & truck events',
     expect(debrief).toMatchObject({
       outcome: 'debrief',
       bridgeDestroyed: true,
-      locomotiveDestroyed: true,
+      locomotiveDestroyed: locoDestroyedAtDebrief,
       boxcarsDestroyed: boxcarsDestroyedBeforeEgress,
       boxcarsTotal: 5,
       flaksDestroyed: 1,
@@ -566,7 +566,14 @@ describe('MissionSession full-loop playthrough with timed train & truck events',
       fightersDestroyed: 0,
       integrityPct: 100,
       resultText: DEBRIEF_RESULT_TEXT,
+      grade: 'bronze',
     });
+    expect(debrief.secondariesHit).toBeGreaterThanOrEqual(locoDestroyedAtDebrief ? 1 : 0);
+    expect(debrief.secondaryGroups.flak).toBe(false);
+    expect(debrief.secondaryGroups.boxcars).toBe(false);
+    expect(debrief.secondaryGroups.trucks).toBe(false);
+    expect(debrief.secondaryGroups.fighters).toBe(false);
+    expect(debrief.secondaryGroups.loco).toBe(locoDestroyedAtDebrief);
     expect(debrief.missionTimeText).toMatch(/^\d{2}:\d{2}$/);
 
     // Victory closes the campaign on disk: file retained, Continue hidden, invalid notice shown.
@@ -599,47 +606,42 @@ describe('MissionSession full-loop playthrough with timed train & truck events',
     expect(mgr.getLastCheckpoint()).toBe('takeoff');
     expect(state.save.continueVisible).toBe(true);
     expect(state.save.invalidSaveNotice).toBe(false);
-    expect(session.combat.train.started).toBe(false);
+    expect(session.combat.train.started).toBe(true);
+    expect(session.combat.train.escaped).toBe(false);
+    expect(session.combat.train.loco.pos.z).toBeCloseTo(TRAIN_CONFIG.startLocoZ, 0);
     expect(session.combat.trucksStarted).toBe(false);
   });
 
-  it('train halts within the bridge deck and south causeway bounds; trucks escape after travelling their route', () => {
+  it('train keeps rolling across the bridge and escapes; trucks escape after travelling their route', () => {
     const combat = createCombatState();
-    expect(startTrain(combat)).toBe(true);
-    expect(startTrain(combat)).toBe(false);
-    for (let i = 0; i < Math.ceil(100 / FIXED_DT); i += 1) stepTrain(combat, FIXED_DT);
     const train = combat.train;
-    expect(train.escaped).toBe(false);
-    expect(train.stopped).toBe(true);
-    const bounds = trainHeadBounds();
-    expect(train.headZ).toBeCloseTo(bounds.max, 5);
-    for (const car of trainCars(train)) {
-      const half = car.kind === 'loco' ? TRAIN_CONFIG.locoLength / 2 : TRAIN_CONFIG.boxcarLength / 2;
-      expect(car.pos.z - half).toBeGreaterThanOrEqual(TRAIN_CONFIG.trackMinZ - 1e-6);
-      expect(car.pos.z + half).toBeLessThanOrEqual(TRAIN_CONFIG.trackMaxZ + 1e-6);
-      expect(car.pos.x).toBeCloseTo(TRAIN_CONFIG.trackX, 5);
-      expect(car.pos.y).toBeCloseTo(TRAIN_CONFIG.y, 5);
+    expect(train.started).toBe(true);
+    let t = 0;
+    let enteredDeck = false;
+    let passedDeck = false;
+    while (t < 240 && !train.escaped) {
+      stepTrain(combat, FIXED_DT);
+      t += FIXED_DT;
+      expect(train.stopped).toBe(false);
+      if (train.loco.pos.z >= 2280 && train.loco.pos.z <= 2620) {
+        enteredDeck = true;
+        expect(train.loco.pos.x).toBeCloseTo(TRAIN_CONFIG.trackX, 5);
+        expect(train.loco.pos.y).toBeCloseTo(TRAIN_CONFIG.y, 5);
+      }
+      if (enteredDeck && train.loco.pos.z > 2620) passedDeck = true;
     }
-    // Still targetable on the deck, with no lead offset while stopped.
+    expect(enteredDeck).toBe(true);
+    expect(passedDeck).toBe(true);
+    expect(train.escaped).toBe(true);
     const candidates: AimCandidate[] = [];
     getAimCandidates(combat, { x: 0, y: 100, z: 2000 }, candidates);
-    const locoCandidate = candidates.find((c) => c.id === 'train:loco');
-    expect(locoCandidate).toBeDefined();
-    expect(locoCandidate!.pos.z).toBeCloseTo(train.loco.pos.z, 6);
-    // The initial spawn layout also sits inside the causeway/deck corridor.
-    const fresh = createCombatState();
-    startTrain(fresh);
-    for (const car of trainCars(fresh.train)) {
-      const half = car.kind === 'loco' ? TRAIN_CONFIG.locoLength / 2 : TRAIN_CONFIG.boxcarLength / 2;
-      expect(car.pos.z - half).toBeGreaterThanOrEqual(TRAIN_CONFIG.trackMinZ - 1e-6);
-      expect(car.pos.z + half).toBeLessThanOrEqual(TRAIN_CONFIG.trackMaxZ + 1e-6);
-    }
+    expect(candidates.some((c) => c.id.startsWith('train:'))).toBe(false);
 
     const combat2 = createCombatState();
     expect(startTrucks(combat2)).toBe(true);
     expect(startTrucks(combat2)).toBe(false);
     expect(Math.hypot(TRUCKS_CONFIG.fleeDir.x, TRUCKS_CONFIG.fleeDir.z)).toBeCloseTo(1, 2);
-    for (let i = 0; i < Math.ceil(100 / FIXED_DT); i += 1) stepTrucks(combat2, FIXED_DT);
+    for (let i = 0; i < Math.ceil(140 / FIXED_DT); i += 1) stepTrucks(combat2, FIXED_DT);
     expect(combat2.trucks.every((t) => t.escaped && !t.active)).toBe(true);
     // Route stays on the south bank, never crossing the river channel (z < 2300).
     expect(combat2.trucks.every((t) => t.pos.z < 2300)).toBe(true);
@@ -673,8 +675,7 @@ describe('Combat timed events: train, boxcars, trucks and hidden Flak hit rules'
 
   it('airborne guns lock and destroy the crossing locomotive', () => {
     const h = combatHarness();
-    startTrain(h.combat);
-    for (let i = 0; i < 120; i += 1) stepTrain(h.combat, FIXED_DT);
+    for (let i = 0; i < Math.ceil(60 / FIXED_DT); i += 1) stepTrain(h.combat, FIXED_DT);
     const loco = h.combat.train.loco;
     const p = h.state.player;
     p.isOnGround = false;
@@ -682,11 +683,11 @@ describe('Combat timed events: train, boxcars, trucks and hidden Flak hit rules'
     p.altitudeAgl = 100;
     p.pos.x = loco.pos.x;
     p.pos.y = loco.pos.y;
-    p.pos.z = loco.pos.z - 140;
+    p.pos.z = loco.pos.z + 140;
     p.rotationDeg.x = 0;
-    p.rotationDeg.y = 180;
+    p.rotationDeg.y = 0;
     p.rotationDeg.z = 0;
-    h.step({ fire: true }, 20);
+    h.step({ fire: true }, 24);
     expect(h.combat.lockedTargetId.startsWith('train:')).toBe(true);
     expect(loco.health).toBeLessThan(loco.maxHealth);
     expect(h.combat.strikeStarted).toBe(true);
@@ -713,7 +714,6 @@ describe('Combat timed events: train, boxcars, trucks and hidden Flak hit rules'
     expect(leadTruck.pos.z).toBeLessThan(before.z);
 
     // Blast on the convoy and on the train.
-    startTrain(h.combat);
     const loco = h.combat.train.loco;
     const boxcar = h.combat.train.boxcars[0]!;
     applyBlastDamage(h.combat, { x: boxcar.pos.x, y: boxcar.pos.y, z: boxcar.pos.z }, 42, 160, 0.35, 'bomb');
@@ -1123,11 +1123,12 @@ describe('F9 debug jump invariants (jumpToCheckpoint)', () => {
     }
     expect(remainingBefore).toBeGreaterThan(0);
 
-    // TARGET_RUN jump starts the train on the next step; FORM_UP jump does not.
+    // Every checkpoint jump restarts the always-running train schedule at t = 0.
     expect(jump('form_up')).toBe(true);
     session.step(FIXED_DT, makeInput());
     expect(session.flow.state).toBe('FORM_UP');
-    expect(session.combat.train.started).toBe(false);
+    expect(session.combat.train.started).toBe(true);
+    expect(session.combat.train.loco.pos.z).toBeGreaterThan(TRAIN_CONFIG.startLocoZ);
     expect(jump('target_run')).toBe(true);
     // Spawn faces -Z toward the bridge (80, 2450), ~850 m out and closing.
     expect(state.player.rotationDeg.y).toBeCloseTo(0, 3);
@@ -1136,6 +1137,7 @@ describe('F9 debug jump invariants (jumpToCheckpoint)', () => {
     expect(session.flow.state).toBe('TARGET_RUN');
     expect(state.player.pos.z).toBeLessThan(3300);
     expect(session.combat.train.started).toBe(true);
+    expect(session.combat.train.loco.pos.z).toBeGreaterThan(TRAIN_CONFIG.startLocoZ);
     expect(session.combat.train.escaped).toBe(false);
 
     // Jump resets combat targets while objectives remain untouched.
@@ -1143,7 +1145,10 @@ describe('F9 debug jump invariants (jumpToCheckpoint)', () => {
     damageTrainCar(session.combat, session.combat.train.loco, 999, 'gun');
     expect(jump('navigate')).toBe(true);
     expect(session.combat.pillars[0]!.destroyed).toBe(false);
-    expect(session.combat.train.started).toBe(false);
+    expect(session.combat.train.started).toBe(true);
+    expect(session.combat.train.loco.destroyed).toBe(false);
+    expect(session.combat.train.stopRequested).toBe(false);
+    expect(session.combat.train.loco.pos.z).toBeCloseTo(TRAIN_CONFIG.startLocoZ, 0);
     expect(state.mission.objectives).toEqual({ progress: { pillar_1: 1 }, completed: ['pillar_1'] });
     expect(state.mission.deathsAtCheckpoint).toBe(2);
     expect(session.combat.flaks[0]!.shotsFired).toBe(0);

@@ -2,7 +2,13 @@ import { WORLD_CONFIG } from '../core/config.ts';
 import type { GameState } from '../core/state.ts';
 import { MISSIONS, PILOTS, findMissionIndex, getMissionDef } from './catalog.ts';
 import { CheckpointRegistry, type CheckpointDef } from './checkpoints.ts';
-import { SAVE_VERSION, type SaveObjectivesV1, type SaveSnapshotV1 } from '../save/saveSchema.ts';
+import {
+  SAVE_VERSION,
+  cloneProgress,
+  type SaveObjectivesV1,
+  type SaveProgressV1,
+  type SaveSnapshotV1,
+} from '../save/saveSchema.ts';
 import type { SaveManager } from '../save/saveManager.ts';
 import { stateIndex, type CheckpointId } from './states.ts';
 
@@ -204,10 +210,16 @@ export function cloneSnapshot(snapshot: SaveSnapshotV1): SaveSnapshotV1 {
     deaths_at_checkpoint: snapshot.deaths_at_checkpoint,
     flags: { ...snapshot.flags },
     saved_at: snapshot.saved_at,
+    ...(snapshot.progress ? { progress: cloneProgress(snapshot.progress) } : {}),
   };
 }
 
-export function buildSnapshot(state: GameState, checkpoint: CheckpointDef, savedAt: number): SaveSnapshotV1 {
+export function buildSnapshot(
+  state: GameState,
+  checkpoint: CheckpointDef,
+  savedAt: number,
+  progress?: SaveProgressV1 | null,
+): SaveSnapshotV1 {
   const p = state.player;
   const m = state.mission;
   return {
@@ -232,6 +244,7 @@ export function buildSnapshot(state: GameState, checkpoint: CheckpointDef, saved
     deaths_at_checkpoint: m.deathsAtCheckpoint,
     flags: {},
     saved_at: savedAt,
+    ...(progress ? { progress: cloneProgress(progress) } : {}),
   };
 }
 
@@ -263,14 +276,19 @@ function recordWrite(state: GameState, saveManager: SaveManager, ok: boolean, sa
 }
 
 /** Autosave at an enabled, savable checkpoint. Never called from debug jumps. */
-export function saveCheckpoint(state: GameState, saveManager: SaveManager, checkpointId: string): boolean {
+export function saveCheckpoint(
+  state: GameState,
+  saveManager: SaveManager,
+  checkpointId: string,
+  progress?: SaveProgressV1 | null,
+): boolean {
   const m = state.mission;
   if (!m.campaignStarted) return false;
   const def = CheckpointRegistry.getById(checkpointId);
   if (!def || !def.enabled || !def.savable) return false;
   m.deathsAtCheckpoint = 0;
   const savedAt = saveManager.nowSeconds();
-  const snapshot = buildSnapshot(state, def, savedAt);
+  const snapshot = buildSnapshot(state, def, savedAt, progress);
   const ok = saveManager.saveSnapshot(snapshot);
   recordWrite(state, saveManager, ok, savedAt);
   return ok;
@@ -311,14 +329,18 @@ export function completeMission(state: GameState): void {
 }
 
 /** Victory terminal: writes a closed-campaign snapshot; file stays on disk but is not resumable. */
-export function persistMissionComplete(state: GameState, saveManager: SaveManager): boolean {
+export function persistMissionComplete(
+  state: GameState,
+  saveManager: SaveManager,
+  progress?: SaveProgressV1 | null,
+): boolean {
   const m = state.mission;
   if (!m.campaignStarted) return false;
   const checkpointId = m.checkpointId || 'takeoff';
   const def =
     CheckpointRegistry.getById(checkpointId) ?? CheckpointRegistry.getById('takeoff')!;
   const savedAt = saveManager.nowSeconds();
-  const snapshot = buildSnapshot(state, def, savedAt);
+  const snapshot = buildSnapshot(state, def, savedAt, progress);
   snapshot.state = stateIndex(m.state);
   snapshot.campaign.mission_index = m.missionIndex;
   const ok = saveManager.saveSnapshot(snapshot);

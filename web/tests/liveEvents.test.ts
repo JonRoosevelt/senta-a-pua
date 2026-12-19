@@ -309,7 +309,7 @@ describe('Scripted mid-flight events (recon callouts, smoke beacons, flak barrag
     expect(session.flow.radio?.text).toBe(RADIO_LINES.navigate.text);
     expect(smoke.every((c) => !c.active)).toBe(true);
 
-    // Delay elapsed: recon smoke callout queued and depot + locomotive smoke beacons light up.
+    // Delay elapsed: recon smoke callout queued and depot columns light up; the static loco beacon stays off.
     stepFor(session, 1.6, makeInput());
     expect(session.flow.reconSmokeCuePlayed).toBe(true);
     for (const id of LIVE_EVENTS_CONFIG.reconSmokeIds) {
@@ -344,7 +344,8 @@ describe('Scripted mid-flight events (recon callouts, smoke beacons, flak barrag
     expect(flakSmoke.active).toBe(true);
     expect(flakSmoke.kind).toBe('beacon');
     expect(flakSmoke.startedAtSec).toBeGreaterThan(0);
-    expect(smoke.every((c) => c.active)).toBe(true);
+    expect(smoke.every((c) => c.active || c.id === 'beacon_loco')).toBe(true);
+    expect(smoke.find((c) => c.id === 'beacon_loco')!.active).toBe(false);
 
     // The Flak callout plays next, followed by the wingmen's target chatter.
     stepFor(session, 3.1, makeInput());
