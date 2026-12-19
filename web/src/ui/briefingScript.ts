@@ -40,19 +40,19 @@ export const BRIEFING_SLIDES: ReadonlyArray<BriefingSlide> = [
     id: 'slide_01_briefing_room',
     image: '/briefing/slide_01_briefing_room.webp',
     audio: '/audio/briefing/slide_01.mp3',
-    durationSec: 15.38,
+    durationSec: 11.11,
     kenBurns: {
       from: { scale: 1.0, translateXPct: 0, translateYPct: 0 },
       to: { scale: 1.08, translateXPct: -2.5, translateYPct: 2 },
     },
     captions: [
-      { startSec: 0.0, endSec: 6.1, text: 'Pilotos do Primeiro Grupo de Aviação de Caça.' },
+      { startSec: 0.0, endSec: 2.74, text: 'Pilotos do Primeiro Grupo de Aviação de Caça.' },
       {
-        startSec: 6.3,
-        endSec: 11.4,
+        startSec: 3.0,
+        endSec: 8.38,
         text: 'Os alemães movem homens e suprimentos pela ferrovia do Rio Piave.',
       },
-      { startSec: 11.6, endSec: 15.38, text: 'Uma única ponte. E ela vai cair.' },
+      { startSec: 8.64, endSec: 11.11, text: 'Uma única ponte. E ela vai cair.' },
     ],
     ttsText:
       'Pilotos do Primeiro Grupo de Aviação de Caça. A inteligência confirmou: os alemães movem homens e suprimentos pela ferrovia do Rio Piave. Uma única ponte. E ela vai cair.',
@@ -62,7 +62,7 @@ export const BRIEFING_SLIDES: ReadonlyArray<BriefingSlide> = [
     id: 'slide_02_po_valley_fog',
     image: '/briefing/slide_02_po_valley_fog.webp',
     audio: '/audio/briefing/slide_02.mp3',
-    durationSec: 13.72,
+    durationSec: 9.76,
     kenBurns: {
       from: { scale: 1.04, translateXPct: 3, translateYPct: 0 },
       to: { scale: 1.04, translateXPct: -2, translateYPct: 0 },
@@ -70,15 +70,15 @@ export const BRIEFING_SLIDES: ReadonlyArray<BriefingSlide> = [
     captions: [
       {
         startSec: 0.0,
-        endSec: 5.75,
+        endSec: 3.53,
         text: 'Vocês vão voar baixo, dentro da neblina da manhã, até o Vale do Pó.',
       },
       {
-        startSec: 5.95,
-        endSec: 11.2,
+        startSec: 3.79,
+        endSec: 7.91,
         text: 'Baterias antiaéreas e caças inimigos esperam por vocês.',
       },
-      { startSec: 11.4, endSec: 13.72, text: 'Olhos abertos.' },
+      { startSec: 8.15, endSec: 9.76, text: 'Olhos abertos.' },
     ],
     ttsText:
       'Vocês vão voar baixo, dentro da neblina da manhã, até o Vale do Pó. Lá embaixo, baterias antiaéreas e caças inimigos esperam por vocês. Olhos abertos.',
@@ -88,7 +88,7 @@ export const BRIEFING_SLIDES: ReadonlyArray<BriefingSlide> = [
     id: 'slide_03_piave_bridge_train',
     image: '/briefing/slide_03_piave_bridge_train.webp',
     audio: '/audio/briefing/slide_03.mp3',
-    durationSec: 15.0,
+    durationSec: 11.17,
     kenBurns: {
       from: { scale: 1.06, translateXPct: 0, translateYPct: 0 },
       to: { scale: 1.12, translateXPct: -2, translateYPct: 1.5 },
@@ -96,17 +96,17 @@ export const BRIEFING_SLIDES: ReadonlyArray<BriefingSlide> = [
     captions: [
       {
         startSec: 0.0,
-        endSec: 4.65,
+        endSec: 2.47,
         text: 'O trem de suprimentos já cruza a ponte.',
       },
       {
-        startSec: 4.85,
-        endSec: 10.35,
+        startSec: 2.71,
+        endSec: 6.09,
         text: 'Dois pilares bem atingidos derrubam a estrutura inteira.',
       },
       {
-        startSec: 10.55,
-        endSec: 15.0,
+        startSec: 6.33,
+        endSec: 11.17,
         text: 'Bombas nos pilares. Metralhadoras no trem, nas baterias e nos caças.',
       },
     ],
@@ -118,7 +118,7 @@ export const BRIEFING_SLIDES: ReadonlyArray<BriefingSlide> = [
     id: 'slide_04_senta_a_pua_scram',
     image: '/briefing/slide_04_senta_a_pua_scram.webp',
     audio: '/audio/briefing/slide_04.mp3',
-    durationSec: 15.76,
+    durationSec: 10.38,
     kenBurns: {
       from: { scale: 1.12, translateXPct: 0, translateYPct: 0 },
       to: { scale: 1.02, translateXPct: 0, translateYPct: -1.5 },
@@ -126,16 +126,16 @@ export const BRIEFING_SLIDES: ReadonlyArray<BriefingSlide> = [
     captions: [
       {
         startSec: 0.0,
-        endSec: 3.9,
+        endSec: 3.1,
         text: 'Três quedas custam um piloto. Vocês têm seis.',
       },
-      { startSec: 4.1, endSec: 8.1, text: 'Munição é pouca: não desperdice.' },
+      { startSec: 3.34, endSec: 5.43, text: 'Munição é pouca: não desperdice.' },
       {
-        startSec: 8.3,
-        endSec: 12.6,
+        startSec: 5.67,
+        endSec: 8.5,
         text: 'Derrube a ponte, rompa contato, volte para casa.',
       },
-      { startSec: 12.8, endSec: 15.76, text: 'Senta a Pua!' },
+      { startSec: 8.92, endSec: 10.38, text: 'Senta a Pua!' },
     ],
     ttsText:
       'Três quedas custam um piloto. Vocês têm seis. Munição é pouca: não desperdice. Derrube a ponte, rompa contato, volte para casa. Senta a Pua!',

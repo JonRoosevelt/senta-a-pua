@@ -1,14 +1,17 @@
 import type { WorldRenderState } from '../core/state.ts';
-import type {
-  HudAimLock,
-  HudBombSight,
-  HudOverlayData,
-  HudSecondaryMarker,
-  HudSecondaryStatus,
-  HudSpotterOverlay,
-  HudTargetMarker,
-  HudWaypoint,
-  HudWorldBracket,
+import {
+  bombSightLabelText,
+  formatDistance,
+  targetLabelText,
+  type HudAimLock,
+  type HudBombSight,
+  type HudOverlayData,
+  type HudSecondaryMarker,
+  type HudSecondaryStatus,
+  type HudSpotterOverlay,
+  type HudTargetMarker,
+  type HudWaypoint,
+  type HudWorldBracket,
 } from './hudData.ts';
 import './hud.css';
 
@@ -30,11 +33,6 @@ function el<K extends keyof HTMLElementTagNameMap>(
   node.className = className;
   if (text !== undefined) node.textContent = text;
   return node;
-}
-
-function formatDistance(meters: number): string {
-  if (meters >= 1000) return `${(meters / 1000).toFixed(2)} km`;
-  return `${Math.max(0, Math.round(meters / 10) * 10)} m`;
 }
 
 export interface HudShellOptions {
@@ -716,11 +714,7 @@ export class HudShell {
         this.bombSightEl.classList.toggle('is-offscreen', !sight.onScreen);
         this.bombSightEl.classList.toggle('is-on-target', sight.onTarget);
         this.bombSightEl.classList.toggle('is-released', sight.released);
-        this.bombSightLabelEl.textContent = sight.onTarget
-          ? sight.released
-            ? 'NO ALVO'
-            : 'SOLTAR BOMBA!'
-          : `IMPACTO ${sight.timeSec.toFixed(1)}s`;
+        this.bombSightLabelEl.textContent = bombSightLabelText(sight);
       }
     }
     if (!sight) return;
@@ -745,7 +739,7 @@ export class HudShell {
         this.targetEl.classList.toggle('is-offscreen', !target.onScreen);
         this.targetEl.classList.toggle('is-locked', target.locked);
         this.targetEl.classList.toggle('is-label-suppressed', target.labelHidden);
-        this.targetLabelEl.textContent = `PONTE PIAVE · ${formatDistance(target.distanceM)}`;
+        this.targetLabelEl.textContent = targetLabelText(target.distanceM);
       }
     }
     if (!target) return;

@@ -96,6 +96,84 @@ export interface HudBombSight {
   timeSec: number;
 }
 
+export interface HudLabelRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+export const LABEL_OVERLAP_MARGIN_PX = 8;
+const TARGET_LABEL_PROXIMITY_X_PX = 160;
+const TARGET_LABEL_PROXIMITY_Y_PX = 90;
+
+export function formatDistance(meters: number): string {
+  if (meters >= 1000) return `${(meters / 1000).toFixed(2)} km`;
+  return `${Math.max(0, Math.round(meters / 10) * 10)} m`;
+}
+
+export function targetLabelText(distanceM: number): string {
+  return `PONTE PIAVE · ${formatDistance(distanceM)}`;
+}
+
+export function bombSightLabelText(
+  sight: Pick<HudBombSight, 'onTarget' | 'released' | 'timeSec'>,
+): string {
+  if (sight.onTarget) return sight.released ? 'NO ALVO' : 'SOLTAR BOMBA!';
+  return `IMPACTO ${sight.timeSec.toFixed(1)}s`;
+}
+
+export function targetLabelRect(
+  target: Pick<HudTargetMarker, 'x' | 'y' | 'onScreen' | 'distanceM'>,
+): HudLabelRect {
+  const fontPx = target.onScreen ? 11 : 10;
+  const height = target.onScreen ? 13 : 12;
+  const topOffset = target.onScreen ? 14 : 12;
+  const width = targetLabelText(target.distanceM).length * fontPx * 0.66;
+  return {
+    left: target.x - width / 2,
+    right: target.x + width / 2,
+    top: target.y + topOffset,
+    bottom: target.y + topOffset + height,
+  };
+}
+
+export function bombSightLabelRect(
+  sight: Pick<HudBombSight, 'x' | 'y' | 'onTarget' | 'released' | 'timeSec'>,
+): HudLabelRect {
+  const width = bombSightLabelText(sight).length * 7.4;
+  return {
+    left: sight.x - width / 2,
+    right: sight.x + width / 2,
+    top: sight.y + 16,
+    bottom: sight.y + 28,
+  };
+}
+
+export function labelRectsOverlap(
+  a: HudLabelRect,
+  b: HudLabelRect,
+  margin = LABEL_OVERLAP_MARGIN_PX,
+): boolean {
+  return (
+    a.left - margin <= b.right &&
+    a.right + margin >= b.left &&
+    a.top - margin <= b.bottom &&
+    a.bottom + margin >= b.top
+  );
+}
+
+export function shouldSuppressTargetLabel(
+  target: Pick<HudTargetMarker, 'x' | 'y' | 'onScreen' | 'distanceM'>,
+  bombSight: Pick<HudBombSight, 'x' | 'y' | 'onTarget' | 'released' | 'timeSec'>,
+): boolean {
+  if (labelRectsOverlap(targetLabelRect(target), bombSightLabelRect(bombSight))) return true;
+  return (
+    Math.abs(target.x - bombSight.x) <= TARGET_LABEL_PROXIMITY_X_PX &&
+    Math.abs(target.y - bombSight.y) <= TARGET_LABEL_PROXIMITY_Y_PX
+  );
+}
+
 export interface HudWaypoint {
   x: number;
   y: number;
@@ -662,16 +740,7 @@ export function buildHudOverlay(
     };
   }
 
-  if (
-    target &&
-    target.onScreen &&
-    bombSight &&
-    bombSight.onScreen &&
-    bombSight.onTarget &&
-    !bombSight.released &&
-    Math.abs(target.x - bombSight.x) <= 160 &&
-    Math.abs(target.y - bombSight.y) <= 48
-  ) {
+  if (target && bombSight && shouldSuppressTargetLabel(target, bombSight)) {
     target.labelHidden = true;
   }
 

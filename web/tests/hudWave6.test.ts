@@ -5,7 +5,20 @@ import { createInitialGameState, type GameState } from '../src/core/state.ts';
 import { MISSION_FLOW_CONFIG, createMissionFlowState, type MissionFlowState } from '../src/mission/missionFlow.ts';
 import { bearingDegTo } from '../src/mission/bounds.ts';
 import { createMissionSession } from '../src/mission/session.ts';
-import { buildHudOverlay, separateSecondaryLabels, type HudSecondaryMarker, type HudWorldBracket } from '../src/ui/hudData.ts';
+import {
+  bombSightLabelRect,
+  bombSightLabelText,
+  buildHudOverlay,
+  labelRectsOverlap,
+  separateSecondaryLabels,
+  shouldSuppressTargetLabel,
+  targetLabelRect,
+  targetLabelText,
+  type HudBombSight,
+  type HudSecondaryMarker,
+  type HudTargetMarker,
+  type HudWorldBracket,
+} from '../src/ui/hudData.ts';
 
 function cameraFor(px: number, py: number, pz: number, lx: number, ly: number, lz: number): THREE.PerspectiveCamera {
   const camera = new THREE.PerspectiveCamera(60, 16 / 9, 0.1, 12000);
@@ -169,5 +182,153 @@ describe('Wave 6 HUD polish and egress waypoint', () => {
     expect(overlay.target!.onScreen).toBe(true);
     expect(overlay.target!.labelHidden).toBe(true);
     expect(overlay.bombSight!.onScreen).toBe(true);
+  });
+
+  it('suppresses PONTE PIAVE with NO ALVO at live Δy = -72 px and leaves far distances visible', () => {
+    const target: HudTargetMarker = {
+      x: 640,
+      y: 428,
+      onScreen: true,
+      angleRad: Math.PI / 2,
+      distanceM: 190,
+      locked: false,
+      labelHidden: false,
+    };
+    const bombSight: HudBombSight = {
+      x: 640,
+      y: 500,
+      onScreen: true,
+      angleRad: Math.PI / 2,
+      onTarget: true,
+      released: true,
+      timeSec: 4.3,
+    };
+    expect(target.y - bombSight.y).toBe(-72);
+    expect(targetLabelText(target.distanceM)).toBe('PONTE PIAVE · 190 m');
+    expect(bombSightLabelText(bombSight)).toBe('NO ALVO');
+    expect(labelRectsOverlap(targetLabelRect(target), bombSightLabelRect(bombSight))).toBe(false);
+    expect(shouldSuppressTargetLabel(target, bombSight)).toBe(true);
+    target.labelHidden = shouldSuppressTargetLabel(target, bombSight);
+    expect(target.labelHidden).toBe(true);
+    expect(target.x).toBe(640);
+    expect(target.y).toBe(428);
+
+    const farTarget: HudTargetMarker = { ...target, y: 402, distanceM: 750, labelHidden: false };
+    const farSight: HudBombSight = {
+      ...bombSight,
+      y: 578,
+      onTarget: false,
+      released: false,
+      timeSec: 4.3,
+    };
+    expect(bombSightLabelText(farSight)).toBe('IMPACTO 4.3s');
+    expect(shouldSuppressTargetLabel(farTarget, farSight)).toBe(false);
+  });
+
+  it('suppresses PONTE PIAVE when a released bomb is on target (NO ALVO) in the attack overlay', () => {
+    const state = createInitialGameState();
+    state.mission.screen = 'mission';
+    const p = state.player;
+    p.isOnGround = false;
+    p.takeoffMode = false;
+    p.altitudeAgl = 140;
+    p.pos.x = 80;
+    p.pos.y = 150;
+    p.pos.z = 2780;
+    p.rotationDeg.x = 0;
+    p.rotationDeg.y = 0;
+    p.rotationDeg.z = 0;
+    p.speed = 60;
+    p.velocity.x = 0;
+    p.velocity.y = 0;
+    p.velocity.z = -60;
+    state.mission.touchAssist = false;
+    const flow = createMissionFlowState('ATTACK_TARGET');
+    const session = createMissionSession(state);
+    damagePillar(session.combat, session.combat.pillars[1]!, 40, 'bomb');
+    const pillar = session.combat.pillars[1]!;
+    session.combat.bombsRemaining = 0;
+    const bomb = session.combat.bombs.items[0]!;
+    bomb.active = true;
+    bomb.pos.x = pillar.pos.x;
+    bomb.pos.y = 150;
+    bomb.pos.z = pillar.pos.z;
+    bomb.prevPos.x = bomb.pos.x;
+    bomb.prevPos.y = bomb.pos.y;
+    bomb.prevPos.z = bomb.pos.z;
+    bomb.vel.x = 0;
+    bomb.vel.y = 0;
+    bomb.vel.z = 0;
+    bomb.ttl = 20;
+    const camera = cameraFor(80, 190, 2920, 80, 40, 2450);
+    const overlay = buildHudOverlay(state, session.combat, flow, camera, 1280, 720, 0);
+    expect(overlay.target).not.toBeNull();
+    expect(overlay.bombSight).not.toBeNull();
+    expect(overlay.bombSight!.released).toBe(true);
+    expect(overlay.bombSight!.onTarget).toBe(true);
+    expect(bombSightLabelText(overlay.bombSight!)).toBe('NO ALVO');
+    expect(
+      labelRectsOverlap(
+        targetLabelRect(overlay.target!),
+        bombSightLabelRect(overlay.bombSight!),
+      ),
+    ).toBe(true);
+    expect(overlay.target!.labelHidden).toBe(true);
+    expect(overlay.target!.onScreen).toBe(true);
+  });
+
+  it('suppresses PONTE PIAVE when released IMPACTO and target clamp to the same offscreen corner', () => {
+    const state = createInitialGameState();
+    state.mission.screen = 'mission';
+    const p = state.player;
+    p.isOnGround = false;
+    p.takeoffMode = false;
+    p.altitudeAgl = 150;
+    p.pos.x = 80;
+    p.pos.y = 150;
+    p.pos.z = 3175;
+    p.rotationDeg.x = 0;
+    p.rotationDeg.y = 0;
+    p.rotationDeg.z = 0;
+    p.speed = 60;
+    p.velocity.x = 0;
+    p.velocity.y = 0;
+    p.velocity.z = 60;
+    state.mission.touchAssist = false;
+    const flow = createMissionFlowState('SUPPRESS_DEFENSES');
+    const session = createMissionSession(state);
+    session.combat.bombsRemaining = 0;
+    const bomb = session.combat.bombs.items[0]!;
+    bomb.active = true;
+    bomb.pos.x = 80;
+    bomb.pos.y = 150;
+    bomb.pos.z = 3000;
+    bomb.prevPos.x = bomb.pos.x;
+    bomb.prevPos.y = bomb.pos.y;
+    bomb.prevPos.z = bomb.pos.z;
+    bomb.vel.x = 0;
+    bomb.vel.y = 0;
+    bomb.vel.z = -60;
+    bomb.ttl = 20;
+    const camera = cameraFor(80, 190, 3175, 80, 190, 3500);
+    const overlay = buildHudOverlay(state, session.combat, flow, camera, 1280, 720, 0);
+    expect(overlay.target).not.toBeNull();
+    expect(overlay.bombSight).not.toBeNull();
+    expect(overlay.target!.onScreen).toBe(false);
+    expect(overlay.bombSight!.onScreen).toBe(false);
+    expect(overlay.target!.x).toBeCloseTo(overlay.bombSight!.x, 5);
+    expect(overlay.target!.y).toBeCloseTo(overlay.bombSight!.y, 5);
+    expect(overlay.bombSight!.released).toBe(true);
+    expect(overlay.bombSight!.onTarget).toBe(false);
+    expect(bombSightLabelText(overlay.bombSight!)).toBe('IMPACTO 5.4s');
+    expect(
+      labelRectsOverlap(
+        targetLabelRect(overlay.target!),
+        bombSightLabelRect(overlay.bombSight!),
+      ),
+    ).toBe(true);
+    expect(overlay.target!.labelHidden).toBe(true);
+    expect(Number.isFinite(overlay.target!.x)).toBe(true);
+    expect(Number.isFinite(overlay.target!.y)).toBe(true);
   });
 });

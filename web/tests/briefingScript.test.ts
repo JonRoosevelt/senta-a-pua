@@ -11,12 +11,52 @@ interface NodeFsSubset {
   statSync(path: URL): { size: number };
 }
 
-describe('Briefing cutscene script (Wave 5)', () => {
-  it('has the four ordered slides matching ffprobe-measured durations (59.86 s total)', () => {
+describe('Briefing cutscene script (Wave 5 / final pm_santa audio)', () => {
+  it('has the four ordered slides matching final ffprobe-measured durations (42.42 s total)', () => {
     expect(BRIEFING_SLIDES).toHaveLength(4);
     expect(BRIEFING_SLIDES.map((s) => s.id)).toEqual([...BRIEFING_SLIDE_IDS]);
-    expect(BRIEFING_SLIDES.map((s) => s.durationSec)).toEqual([15.38, 13.72, 15.0, 15.76]);
-    expect(totalDurationSec).toBeCloseTo(59.86, 6);
+    expect(BRIEFING_SLIDES.map((s) => s.durationSec)).toEqual([11.11, 9.76, 11.17, 10.38]);
+    expect(totalDurationSec).toBeCloseTo(42.42, 6);
+    expect(totalDurationSec).toBeGreaterThanOrEqual(35);
+    expect(totalDurationSec).toBeLessThanOrEqual(45);
+    expect(BRIEFING_SLIDES.map((s) => s.captions.map((c) => [c.startSec, c.endSec]))).toEqual([
+      [
+        [0, 2.74],
+        [3, 8.38],
+        [8.64, 11.11],
+      ],
+      [
+        [0, 3.53],
+        [3.79, 7.91],
+        [8.15, 9.76],
+      ],
+      [
+        [0, 2.47],
+        [2.71, 6.09],
+        [6.33, 11.17],
+      ],
+      [
+        [0, 3.1],
+        [3.34, 5.43],
+        [5.67, 8.5],
+        [8.92, 10.38],
+      ],
+    ]);
+  });
+
+  it('ships all four final briefing MP3s under web/public/audio/briefing/', async () => {
+    const fsSpec = 'node:fs';
+    const fs = (await import(/* @vite-ignore */ fsSpec)) as NodeFsSubset;
+    let totalAudioBytes = 0;
+    for (let i = 1; i <= 4; i += 1) {
+      const name = `slide_${String(i).padStart(2, '0')}.mp3`;
+      const audioUrl = new URL(`../public/audio/briefing/${name}`, import.meta.url);
+      expect(fs.existsSync(audioUrl)).toBe(true);
+      const bytes = fs.statSync(audioUrl).size;
+      expect(bytes).toBeGreaterThan(100_000);
+      totalAudioBytes += bytes;
+    }
+    expect(totalAudioBytes).toBe(512_386);
   });
 
   it('points every slide at existing static WebP and MP3 assets under web/public/ within 2.5 MB budget', async () => {
