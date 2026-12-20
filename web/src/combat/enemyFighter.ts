@@ -172,6 +172,7 @@ export function stepEnemyFighter(
   playerPos: Vec3 | null,
   dt: number,
   groundY: number,
+  groundHeightAt?: (x: number, z: number) => number,
 ): void {
   const f = combat.fighter;
   if (!f.active || !f.alive) return;
@@ -193,8 +194,9 @@ export function stepEnemyFighter(
     }, fwd);
   }
 
-  if (f.pos.y - ENEMY_CONFIG.groundCrashMargin <= groundY) {
+  const surfaceY = groundHeightAt ? Math.max(groundY, groundHeightAt(f.pos.x, f.pos.z)) : groundY;
+  if (f.pos.y - ENEMY_CONFIG.groundCrashMargin <= surfaceY) {
     f.alive = false;
-    pushExplosion(combat, 'fighter', { x: f.pos.x, y: groundY + 2, z: f.pos.z });
+    pushExplosion(combat, 'fighter', { x: f.pos.x, y: surfaceY + 2, z: f.pos.z });
   }
 }

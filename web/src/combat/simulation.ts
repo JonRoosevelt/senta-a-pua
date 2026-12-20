@@ -37,6 +37,7 @@ export function stepCombat(
   groundY: number,
   callbacks: CombatCallbacks,
   touchAssist = false,
+  groundHeightAt?: (x: number, z: number) => number,
 ): void {
   const player = state.player;
   const wcfg = WEAPONS_CONFIG;
@@ -48,8 +49,8 @@ export function stepCombat(
   }
 
   stepTrain(combat, dt);
-  if (combat.strikeStarted && !combat.trucksStarted) startTrucks(combat);
-  stepTrucks(combat, dt);
+  if (combat.strikeStarted && !combat.trucksStarted) startTrucks(combat, groundHeightAt);
+  stepTrucks(combat, dt, groundHeightAt);
 
   if (combat.attackStarted) {
     combat.attackElapsedSec += dt;
@@ -87,20 +88,36 @@ export function stepCombat(
 
   if (input.bomb && !combat.prevBomb && canFire && combat.bombsRemaining > 0) {
     const bomb = spawnBomb(combat.bombs, player);
-    if (touchAssist) applyBombAssist(combat, bomb);
+    if (touchAssist) applyBombAssist(combat, bomb, groundHeightAt);
     combat.bombsRemaining -= 1;
     combat.stats.bombsDropped += 1;
   }
   combat.prevBomb = input.bomb;
 
-  stepPlayerBullets(combat, dt, groundY);
-  stepEnemyBullets(combat, dt, groundY, player.pos, !player.isDead, (amount) => {
-    callbacks.onPlayerDamage(amount);
-  });
-  stepBombsAndBlasts(combat, dt, groundY, player.pos);
-  stepFlak(combat, player, dt, rng, groundY, (amount) => {
-    callbacks.onPlayerDamage(amount);
-  });
-  stepEnemyFighter(combat, player.isDead ? null : player.pos, dt, groundY);
+  stepPlayerBullets(combat, dt, groundY, groundHeightAt);
+  stepEnemyBullets(
+    combat,
+    dt,
+    groundY,
+    player.pos,
+    !player.isDead,
+    (amount) => {
+      callbacks.onPlayerDamage(amount);
+    },
+    groundHeightAt,
+  );
+  stepBombsAndBlasts(combat, dt, groundY, player.pos, groundHeightAt);
+  stepFlak(
+    combat,
+    player,
+    dt,
+    rng,
+    groundY,
+    (amount) => {
+      callbacks.onPlayerDamage(amount);
+    },
+    groundHeightAt,
+  );
+  stepEnemyFighter(combat, player.isDead ? null : player.pos, dt, groundY, groundHeightAt);
   stepExplosions(combat, dt);
 }

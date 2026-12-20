@@ -8,6 +8,7 @@ import {
   trainCars,
   type CombatState,
 } from '../combat/targets.ts';
+import { samplePoValleyHeight } from '../world/poValleyHeight.ts';
 import type { SaveProgressV1 } from '../save/saveSchema.ts';
 import type { MissionState } from './states.ts';
 
@@ -105,7 +106,7 @@ export function applyMissionProgress(
 
   if (progress.trucks_started || destroyed.trucks.length > 0) {
     combat.strikeStarted = true;
-    startTrucks(combat);
+    startTrucks(combat, samplePoValleyHeight);
     for (const truck of combat.trucks) {
       if (!destroyed.trucks.includes(truck.id)) continue;
       truck.health = 0;

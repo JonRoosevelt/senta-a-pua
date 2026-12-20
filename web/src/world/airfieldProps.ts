@@ -1,9 +1,16 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { TARGETS_CONFIG } from '../combat/config.ts';
 import { railXAtZ } from '../combat/railPath.ts';
 import type { AssetLoader } from '../render/assetLoader.ts';
 import { PALETTE } from '../render/palette.ts';
-import { getPiaveCenterZ, samplePoValleyHeight } from './poValley.ts';
+import { getPiaveCenterZ, samplePoValleyHeight, samplePoValleyVisualY } from './poValley.ts';
+import {
+  getCanaleEstWaypoints,
+  getRoggiaOvestWaypoints,
+  isNearSecondaryWater,
+  sampleTributarySpline,
+} from './waterways.ts';
 
 function normalizeForMerge(geo: THREE.BufferGeometry): THREE.BufferGeometry {
   const nonIndexed = geo.index ? geo.toNonIndexed() : geo.clone();
@@ -471,69 +478,153 @@ export function createAutumnFoliage(): THREE.Group {
   const group = new THREE.Group();
   const rand = seededRand(19441106);
 
+  type TreeKind = 'poplar' | 'oak' | 'cypress';
   interface TreeSpot {
     x: number;
     z: number;
     scale: number;
-    type: 'poplar' | 'cypress';
+    kind: TreeKind;
   }
 
   const spots: TreeSpot[] = [];
 
-  // Trimmed left-runway hero trees so they frame the apron without crowding the chase camera.
-  const heroAirfield: Array<[number, number, number, 'poplar' | 'cypress']> = [
+  const isTreeClear = (tx: number, tz: number, allowAirfieldHero = false): boolean => {
+    if (!allowAirfieldHero && Math.abs(tx) < 62 && tz > -765 && tz < 185) return false;
+    if (Math.abs(tx - railXAtZ(tz)) < 28) return false;
+    if (Math.abs(tx - 80) < 42 && tz > 2000 && tz < 2900) return false;
+    if (Math.abs(tz - getPiaveCenterZ(tx)) < 142) return false;
+    if (Math.abs(tx - 585) < 55 && Math.abs(tz - 3015) < 185) return false;
+    for (const flak of TARGETS_CONFIG.flakPositions) {
+      if (Math.hypot(tx - flak.pos.x, tz - flak.pos.z) < 40) return false;
+    }
+    if (isNearSecondaryWater(tx, tz, getPiaveCenterZ, 5)) return false;
+    return true;
+  };
+
+  // Trimmed hero airfield framing (oaks, poplars, selective cypresses by church & hangars).
+  const heroAirfield: Array<[number, number, number, TreeKind]> = [
     [34, -656, 0.88, 'poplar'],
-    [40, -662, 0.96, 'poplar'],
+    [40, -662, 0.94, 'oak'],
     [30, -640, 0.92, 'cypress'],
     [44, -616, 0.9, 'poplar'],
-    [62, -610, 1.05, 'poplar'],
-    [33, -552, 0.95, 'cypress'],
-    [66, -565, 1.05, 'poplar'],
+    [62, -610, 0.98, 'oak'],
+    [94, -612, 1.05, 'cypress'],
+    [92, -601, 0.96, 'cypress'],
+    [66, -565, 1.02, 'poplar'],
     [40, -482, 0.92, 'cypress'],
-    [54, -470, 1.08, 'poplar'],
+    [54, -470, 1.0, 'oak'],
     [-72, -570, 1.0, 'cypress'],
-    [-82, -558, 1.1, 'poplar'],
-    [-95, -545, 1.05, 'poplar'],
-    [-112, -520, 1.15, 'poplar'],
+    [-82, -558, 1.06, 'oak'],
+    [-95, -545, 1.04, 'poplar'],
+    [-112, -520, 1.08, 'oak'],
   ];
-
-  for (const [x, z, scale, type] of heroAirfield) {
-    spots.push({ x, z, scale, type });
+  for (const [x, z, scale, kind] of heroAirfield) {
+    spots.push({ x, z, scale, kind });
   }
 
-  // Dense Po Valley groves (120 clusters, ~550 trees total) packed into the same 3 InstancedMeshes.
-  for (let cluster = 0; cluster < 120; cluster += 1) {
-    const isRiverbank = cluster < 46;
-    const cx = isRiverbank ? (rand() - 0.5) * 2100 : (rand() - 0.5) * 2600;
-    const cz = isRiverbank
-      ? getPiaveCenterZ(cx) + (rand() < 0.5 ? -1 : 1) * (158 + rand() * 95)
-      : -720 + rand() * 3650;
-
-    if (Math.abs(cx) < 78 && cz > -760 && cz < 180) continue;
-    if (Math.abs(cx - 80) < 38 && cz > 2010 && cz < 2890) continue;
-    if (Math.abs(cz - getPiaveCenterZ(cx)) < 145) continue;
-
-    const count = 4 + Math.floor(rand() * 4);
+  // Selective cypress sentinels at village churches, farmhouse courts & ridge crests (~16% of trees).
+  const landmarkCypressClusters: Array<[number, number, number]> = [
+    // 4 village churches
+    [-156, 2148, 3],
+    [278, 2752, 3],
+    [-202, 948, 3],
+    [-352, 2668, 3],
+    // Farmhouse court sentinels (2-3 per estate, avoiding uniform roadside avenues)
+    [-104, 355, 2],
+    [234, 464, 2],
+    [-328, 718, 2],
+    [200, 886, 2],
+    [-378, 1246, 2],
+    [298, 1366, 2],
+    [-344, 1696, 2],
+    [254, 1736, 2],
+    [-448, 2032, 2],
+    [448, 2726, 2],
+    // Selective Montello, East Spur & Conegliano ridge crest accents
+    [-980, 1180, 3],
+    [-1180, 1460, 3],
+    [-860, 1680, 2],
+    [1040, 860, 3],
+    [1140, 1680, 3],
+    [-760, 3360, 3],
+    [760, 3340, 3],
+  ];
+  for (const [cx, cz, count] of landmarkCypressClusters) {
     for (let i = 0; i < count; i += 1) {
-      const tx = cx + (rand() - 0.5) * 68;
-      const tz = cz + (rand() - 0.5) * 68;
-      if (Math.abs(tx) < 55 && tz > -750 && tz < 170) continue;
-      if (Math.abs(tx - railXAtZ(tz)) < 26) continue;
-      if (Math.abs(tz - getPiaveCenterZ(tx)) < 140) continue;
+      const a = (i / Math.max(1, count)) * Math.PI * 2 + rand() * 0.7;
+      const dist = 5 + rand() * 10;
+      const tx = cx + Math.cos(a) * dist;
+      const tz = cz + Math.sin(a) * dist;
+      if (!isTreeClear(tx, tz)) continue;
+      spots.push({ x: tx, z: tz, scale: 0.86 + rand() * 0.3, kind: 'cypress' });
+    }
+  }
+
+  // Riverbank poplars/willows lining Roggia Ovest & Canale Est banks.
+  const creekLines = [
+    sampleTributarySpline(getRoggiaOvestWaypoints(getPiaveCenterZ), 4),
+    sampleTributarySpline(getCanaleEstWaypoints(getPiaveCenterZ), 4),
+  ];
+  for (const line of creekLines) {
+    for (let i = 1; i < line.length - 1; i += 2) {
+      const s = line[i]!;
+      for (const side of [-1, 1]) {
+        if (rand() > 0.62) continue;
+        const offset = s.halfWidth + s.skirt + 4 + rand() * 9;
+        const tx = s.x + s.nx * offset * side + (rand() - 0.5) * 8;
+        const tz = s.z + s.nz * offset * side + (rand() - 0.5) * 8;
+        if (!isTreeClear(tx, tz)) continue;
+        spots.push({ x: tx, z: tz, scale: 0.82 + rand() * 0.34, kind: 'poplar' });
+      }
+    }
+  }
+
+  // Piave gravel-berm poplar/willow groves + valley/foothill broadleaf oak groves (3 InstancedMeshes).
+  for (let cluster = 0; cluster < 118; cluster += 1) {
+    const isRiverbank = cluster < 46;
+    const isSouthFold = !isRiverbank && cluster < 62;
+    const cx = isRiverbank
+      ? (rand() - 0.5) * 2400
+      : isSouthFold
+        ? (rand() < 0.5 ? -1 : 1) * (460 + rand() * 1100)
+        : (rand() - 0.5) * 2900;
+    const cz = isRiverbank
+      ? getPiaveCenterZ(cx) + (rand() < 0.5 ? -1 : 1) * (150 + rand() * 64)
+      : isSouthFold
+        ? -1220 + rand() * 780
+        : -250 + rand() * 3850;
+
+    if (!isTreeClear(cx, cz)) continue;
+    const gyCenter = samplePoValleyHeight(cx, cz);
+
+    const count = 3 + Math.floor(rand() * 4);
+    for (let i = 0; i < count; i += 1) {
+      const tx = cx + (rand() - 0.5) * 64;
+      const tz = cz + (rand() - 0.5) * 64;
+      if (!isTreeClear(tx, tz)) continue;
+      let kind: TreeKind;
+      if (isRiverbank) {
+        kind = rand() < 0.84 ? 'poplar' : 'oak';
+      } else if (gyCenter > 26 && rand() < 0.12) {
+        kind = 'cypress';
+      } else {
+        kind = rand() < 0.62 ? 'oak' : 'poplar';
+      }
       spots.push({
         x: tx,
         z: tz,
-        scale: 0.85 + rand() * 0.72,
-        type: rand() < 0.3 ? 'cypress' : 'poplar',
+        scale: 0.84 + rand() * 0.42,
+        kind,
       });
     }
   }
 
-  const poplars = spots.filter((s) => s.type === 'poplar');
-  const cypresses = spots.filter((s) => s.type === 'cypress');
+  const poplars = spots.filter((s) => s.kind === 'poplar');
+  const oaks = spots.filter((s) => s.kind === 'oak');
+  const cypresses = spots.filter((s) => s.kind === 'cypress');
 
-  const trunkGeo = new THREE.CylinderGeometry(0.32, 0.52, 4.2, 5);
-  trunkGeo.translate(0, 2.1, 0);
+  const trunkGeo = new THREE.CylinderGeometry(0.32, 0.52, 4.4, 5);
+  trunkGeo.translate(0, 1.85, 0);
   const trunkMat = new THREE.MeshStandardMaterial({
     color: PALETTE.trunkBrown,
     roughness: 0.94,
@@ -546,84 +637,143 @@ export function createAutumnFoliage(): THREE.Group {
   const crownGeo = new THREE.IcosahedronGeometry(3.2, 1);
   const crownMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
-    roughness: 0.9,
+    roughness: 0.91,
     metalness: 0.0,
     flatShading: true,
   });
-  const poplarCrowns = new THREE.InstancedMesh(crownGeo, crownMat, poplars.length * 2);
-  poplarCrowns.castShadow = true;
-  poplarCrowns.receiveShadow = true;
+  const totalCrownInstances = poplars.length * 2 + oaks.length * 3;
+  const broadleafCrowns = new THREE.InstancedMesh(crownGeo, crownMat, totalCrownInstances);
+  broadleafCrowns.name = 'veneto_broadleaf_crowns';
+  broadleafCrowns.castShadow = true;
+  broadleafCrowns.receiveShadow = true;
 
-  const cypressGeo = new THREE.ConeGeometry(2.1, 13.5, 6);
+  const cypressGeo = new THREE.ConeGeometry(1.85, 13.5, 6);
   cypressGeo.translate(0, 7.6, 0);
   const cypressMat = new THREE.MeshStandardMaterial({
-    color: PALETTE.cypressGreen,
-    roughness: 0.9,
+    color: 0x2f472b,
+    roughness: 0.91,
     metalness: 0.0,
     flatShading: true,
   });
   const cypressMesh = new THREE.InstancedMesh(cypressGeo, cypressMat, cypresses.length);
+  cypressMesh.name = 'veneto_cypress_landmarks';
   cypressMesh.castShadow = true;
   cypressMesh.receiveShadow = true;
 
   const dummy = new THREE.Object3D();
-  const autumnPalette = [
-    new THREE.Color(PALETTE.poplarWarm),
-    new THREE.Color(PALETTE.poplarDark),
-    new THREE.Color(PALETTE.poplarGold),
+  const poplarPalette = [
+    new THREE.Color(0x5e7342),
+    new THREE.Color(0x9e8b4b),
+    new THREE.Color(0x738148),
+  ];
+  const oakPalette = [
+    new THREE.Color(0x7e6938),
+    new THREE.Color(0x55643a),
+    new THREE.Color(0x8e723d),
   ];
 
   for (let i = 0; i < spots.length; i += 1) {
     const s = spots[i]!;
-    const groundY = samplePoValleyHeight(s.x, s.z);
+    const groundY = samplePoValleyVisualY(s.x, s.z);
     dummy.position.set(s.x, groundY, s.z);
     dummy.rotation.set(0, rand() * Math.PI * 2, 0);
-    dummy.scale.setScalar(s.scale);
+    if (s.kind === 'oak') {
+      dummy.scale.set(s.scale * 1.25, s.scale * 0.78, s.scale * 1.25);
+    } else if (s.kind === 'cypress') {
+      dummy.scale.set(s.scale * 0.78, s.scale * 0.86, s.scale * 0.78);
+    } else {
+      dummy.scale.set(s.scale * 0.9, s.scale * 1.05, s.scale * 0.9);
+    }
     dummy.updateMatrix();
     trunksMesh.setMatrixAt(i, dummy.matrix);
   }
   trunksMesh.instanceMatrix.needsUpdate = true;
 
   let crownIdx = 0;
+  // Riverbank poplars/willows: tall upright 2-lobe silhouette (scale 0.85 x 1.55 x 0.85).
   for (const p of poplars) {
-    const groundY = samplePoValleyHeight(p.x, p.z);
-    const colA = autumnPalette[Math.floor(rand() * autumnPalette.length)]!;
-    const colB = autumnPalette[Math.floor(rand() * autumnPalette.length)]!;
+    const groundY = samplePoValleyVisualY(p.x, p.z);
+    const colA = poplarPalette[Math.floor(rand() * poplarPalette.length)]!;
+    const colB = poplarPalette[Math.floor(rand() * poplarPalette.length)]!;
 
-    dummy.position.set(p.x, groundY + 5.6 * p.scale, p.z);
-    dummy.rotation.set(rand() * 0.4, rand() * Math.PI * 2, rand() * 0.4);
-    dummy.scale.set(p.scale * 1.05, p.scale * 1.15, p.scale * 1.05);
+    dummy.position.set(p.x, groundY + 6.4 * p.scale, p.z);
+    dummy.rotation.set(rand() * 0.25, rand() * Math.PI * 2, rand() * 0.25);
+    dummy.scale.set(p.scale * 0.85, p.scale * 1.55, p.scale * 0.85);
     dummy.updateMatrix();
-    poplarCrowns.setMatrixAt(crownIdx, dummy.matrix);
-    poplarCrowns.setColorAt(crownIdx, colA);
+    broadleafCrowns.setMatrixAt(crownIdx, dummy.matrix);
+    broadleafCrowns.setColorAt(crownIdx, colA);
     crownIdx += 1;
 
     dummy.position.set(
-      p.x + (rand() - 0.5) * 2.2 * p.scale,
-      groundY + 7.8 * p.scale,
-      p.z + (rand() - 0.5) * 2.2 * p.scale,
+      p.x + (rand() - 0.5) * 1.4 * p.scale,
+      groundY + 9.2 * p.scale,
+      p.z + (rand() - 0.5) * 1.4 * p.scale,
     );
-    dummy.rotation.set(rand() * 0.5, rand() * Math.PI * 2, rand() * 0.5);
-    dummy.scale.set(p.scale * 0.78, p.scale * 0.85, p.scale * 0.78);
+    dummy.rotation.set(rand() * 0.3, rand() * Math.PI * 2, rand() * 0.3);
+    dummy.scale.set(p.scale * 0.62, p.scale * 1.15, p.scale * 0.62);
     dummy.updateMatrix();
-    poplarCrowns.setMatrixAt(crownIdx, dummy.matrix);
-    poplarCrowns.setColorAt(crownIdx, colB);
+    broadleafCrowns.setMatrixAt(crownIdx, dummy.matrix);
+    broadleafCrowns.setColorAt(crownIdx, colB);
     crownIdx += 1;
   }
-  poplarCrowns.instanceMatrix.needsUpdate = true;
-  if (poplarCrowns.instanceColor) poplarCrowns.instanceColor.needsUpdate = true;
+
+  // Broadleaf oaks: wide asymmetric 3-lobe spreading canopy (scale 1.45 x 0.92 x 1.35).
+  for (const o of oaks) {
+    const groundY = samplePoValleyVisualY(o.x, o.z);
+    const colMain = oakPalette[Math.floor(rand() * oakPalette.length)]!;
+    const colSideA = oakPalette[Math.floor(rand() * oakPalette.length)]!;
+    const colSideB = oakPalette[Math.floor(rand() * oakPalette.length)]!;
+    const yaw = rand() * Math.PI * 2;
+    const cos = Math.cos(yaw);
+    const sin = Math.sin(yaw);
+
+    dummy.position.set(o.x, groundY + 5.1 * o.scale, o.z);
+    dummy.rotation.set(rand() * 0.2, yaw, rand() * 0.2);
+    dummy.scale.set(o.scale * 1.45, o.scale * 0.92, o.scale * 1.35);
+    dummy.updateMatrix();
+    broadleafCrowns.setMatrixAt(crownIdx, dummy.matrix);
+    broadleafCrowns.setColorAt(crownIdx, colMain);
+    crownIdx += 1;
+
+    dummy.position.set(
+      o.x + cos * 2.5 * o.scale,
+      groundY + 4.4 * o.scale,
+      o.z + sin * 2.5 * o.scale,
+    );
+    dummy.rotation.set(rand() * 0.3, yaw + 1.2, rand() * 0.3);
+    dummy.scale.set(o.scale * 1.05, o.scale * 0.76, o.scale * 0.98);
+    dummy.updateMatrix();
+    broadleafCrowns.setMatrixAt(crownIdx, dummy.matrix);
+    broadleafCrowns.setColorAt(crownIdx, colSideA);
+    crownIdx += 1;
+
+    dummy.position.set(
+      o.x - cos * 2.1 * o.scale - sin * 1.3 * o.scale,
+      groundY + 5.8 * o.scale,
+      o.z - sin * 2.1 * o.scale + cos * 1.3 * o.scale,
+    );
+    dummy.rotation.set(rand() * 0.3, yaw + 2.4, rand() * 0.3);
+    dummy.scale.set(o.scale * 0.96, o.scale * 0.72, o.scale * 0.92);
+    dummy.updateMatrix();
+    broadleafCrowns.setMatrixAt(crownIdx, dummy.matrix);
+    broadleafCrowns.setColorAt(crownIdx, colSideB);
+    crownIdx += 1;
+  }
+
+  broadleafCrowns.instanceMatrix.needsUpdate = true;
+  if (broadleafCrowns.instanceColor) broadleafCrowns.instanceColor.needsUpdate = true;
 
   for (let i = 0; i < cypresses.length; i += 1) {
     const c = cypresses[i]!;
-    const groundY = samplePoValleyHeight(c.x, c.z);
-    dummy.position.set(c.x, groundY, c.z);
+    const groundY = samplePoValleyVisualY(c.x, c.z);
+    dummy.position.set(c.x, groundY - 0.3, c.z);
     dummy.rotation.set(0, rand() * Math.PI * 2, 0);
-    dummy.scale.set(c.scale * 0.85, c.scale * (0.95 + rand() * 0.3), c.scale * 0.85);
+    dummy.scale.set(c.scale * 0.92, c.scale * (0.9 + rand() * 0.25), c.scale * 0.92);
     dummy.updateMatrix();
     cypressMesh.setMatrixAt(i, dummy.matrix);
   }
   cypressMesh.instanceMatrix.needsUpdate = true;
 
-  group.add(trunksMesh, poplarCrowns, cypressMesh);
+  group.add(trunksMesh, broadleafCrowns, cypressMesh);
   return group;
 }

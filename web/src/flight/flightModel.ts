@@ -24,6 +24,7 @@ const UP_LOCAL: Vec3 = { x: 0, y: 1, z: 0 };
 
 export interface FlightStepOptions {
   groundY: number;
+  groundHeightAt?: (x: number, z: number) => number;
   invincible?: boolean;
   assist?: boolean;
 }
@@ -58,6 +59,7 @@ function stepGroundRoll(
   groundY: number,
   effThrottle: number,
   assist: boolean,
+  groundHeightAt?: (x: number, z: number) => number,
 ): FlightStepResult {
   const cfg = FLIGHT_CONFIG;
 
@@ -86,7 +88,10 @@ function stepGroundRoll(
 
   player.pos.x += fwdX * player.speed * dt;
   player.pos.z += fwdZ * player.speed * dt;
-  player.pos.y = groundY + cfg.wheelHeight;
+  const surfaceY = groundHeightAt
+    ? Math.max(groundY, groundHeightAt(player.pos.x, player.pos.z))
+    : groundY;
+  player.pos.y = surfaceY + cfg.wheelHeight;
 
   player.velocity.x = fwdX * player.speed;
   player.velocity.y = 0;
@@ -119,6 +124,7 @@ function stepAirborne(
   groundY: number,
   invincible: boolean,
   assist: boolean,
+  groundHeightAt?: (x: number, z: number) => number,
 ): FlightStepResult {
   const cfg = FLIGHT_CONFIG;
   const speed0 = player.speed;
@@ -204,7 +210,10 @@ function stepAirborne(
   player.pos.z += player.velocity.z * dt;
 
   let crashed = false;
-  const floorY = groundY + cfg.wheelHeight;
+  const surfaceY = groundHeightAt
+    ? Math.max(groundY, groundHeightAt(player.pos.x, player.pos.z))
+    : groundY;
+  const floorY = surfaceY + cfg.wheelHeight;
   if (player.pos.y <= floorY) {
     player.pos.y = floorY;
     if (invincible || player.crashGraceTimer > 0) {
@@ -256,7 +265,16 @@ export function stepPlayerFlight(
       options.groundY,
       groundThrustFraction(player.throttle),
       assist,
+      options.groundHeightAt,
     );
   }
-  return stepAirborne(player, input, dt, options.groundY, Boolean(options.invincible), assist);
+  return stepAirborne(
+    player,
+    input,
+    dt,
+    options.groundY,
+    Boolean(options.invincible),
+    assist,
+    options.groundHeightAt,
+  );
 }

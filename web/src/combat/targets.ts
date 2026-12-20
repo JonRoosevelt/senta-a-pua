@@ -719,7 +719,10 @@ export function flakBarrageInterval(
   return phase < cfg.barrageWindowSec ? cfg.barrageFastIntervalSec : cfg.barrageSlowIntervalSec;
 }
 
-export function startTrucks(combat: CombatState): boolean {
+export function startTrucks(
+  combat: CombatState,
+  groundHeightAt?: (x: number, z: number) => number,
+): boolean {
   if (combat.trucksStarted) return false;
   combat.trucksStarted = true;
   const cfg = TRUCKS_CONFIG;
@@ -730,8 +733,10 @@ export function startTrucks(combat: CombatState): boolean {
     const back = -truck.index * cfg.spacing;
     const lateral = ((truck.index % 3) - 1) * cfg.lateralJitter;
     truck.pos.x = cfg.spawn.x + dir.x * back + perp.x * lateral;
-    truck.pos.y = cfg.spawn.y;
     truck.pos.z = cfg.spawn.z + dir.z * back + perp.z * lateral;
+    truck.pos.y = groundHeightAt
+      ? Math.max(cfg.spawn.y, groundHeightAt(truck.pos.x, truck.pos.z))
+      : cfg.spawn.y;
     truck.prevPos.x = truck.pos.x;
     truck.prevPos.y = truck.pos.y;
     truck.prevPos.z = truck.pos.z;
@@ -745,7 +750,11 @@ export function startTrucks(combat: CombatState): boolean {
   return true;
 }
 
-export function stepTrucks(combat: CombatState, dt: number): void {
+export function stepTrucks(
+  combat: CombatState,
+  dt: number,
+  groundHeightAt?: (x: number, z: number) => number,
+): void {
   if (!combat.trucksStarted) return;
   const cfg = TRUCKS_CONFIG;
   const dir = normalizeVec3(cfg.fleeDir);
@@ -757,6 +766,9 @@ export function stepTrucks(combat: CombatState, dt: number): void {
     const step = cfg.speed * dt;
     truck.pos.x += dir.x * step;
     truck.pos.z += dir.z * step;
+    if (groundHeightAt) {
+      truck.pos.y = Math.max(cfg.spawn.y, groundHeightAt(truck.pos.x, truck.pos.z));
+    }
     truck.travelled += step;
     truck.headingRad = Math.atan2(-dir.x, -dir.z);
     if (truck.travelled >= cfg.escapeDistance) {
@@ -891,7 +903,12 @@ export function getAimCandidates(
   return out;
 }
 
-export function stepPlayerBullets(combat: CombatState, dt: number, groundY: number): number {
+export function stepPlayerBullets(
+  combat: CombatState,
+  dt: number,
+  groundY: number,
+  groundHeightAt?: (x: number, z: number) => number,
+): number {
   const cfg = WEAPONS_CONFIG;
   const bulletPad = cfg.bulletRadius;
   let hits = 0;
@@ -989,7 +1006,7 @@ export function stepPlayerBullets(combat: CombatState, dt: number, groundY: numb
         break;
     }
     return true;
-  });
+  }, groundHeightAt);
 
   if (hits > 0) {
     combat.stats.roundsHit += hits;
@@ -1005,6 +1022,7 @@ export function stepEnemyBullets(
   playerPos: Vec3,
   playerAlive: boolean,
   onPlayerDamage: (amount: number, source: 'fighter') => void,
+  groundHeightAt?: (x: number, z: number) => number,
 ): void {
   const cfg = WEAPONS_CONFIG;
   advanceBullets(combat.enemyBullets, dt, groundY, (b, p0, p1) => {
@@ -1013,7 +1031,7 @@ export function stepEnemyBullets(
     if (!h.hit) return false;
     onPlayerDamage(b.damage, 'fighter');
     return true;
-  });
+  }, groundHeightAt);
 }
 
 function detonateBomb(combat: CombatState, pos: Vec3, playerPos?: Vec3): void {
@@ -1087,9 +1105,19 @@ export function nearestBombAssistTarget(combat: CombatState, pos: Vec3): BombAss
 }
 
 // Touch bomb assist: nudges a freshly released bomb's velocity toward the nearest target it would narrowly miss.
-export function applyBombAssist(combat: CombatState, bomb: BombState): boolean {
+export function applyBombAssist(
+  combat: CombatState,
+  bomb: BombState,
+  groundHeightAt?: (x: number, z: number) => number,
+): boolean {
   const cfg = BOMB_CONFIG;
-  const impact = predictBallisticImpact(bomb.pos, bomb.vel, TARGETS_CONFIG.pillarCenterY, cfg.ttlSec);
+  const impact = predictBallisticImpact(
+    bomb.pos,
+    bomb.vel,
+    TARGETS_CONFIG.pillarCenterY,
+    cfg.ttlSec,
+    groundHeightAt,
+  );
   const target = nearestBombAssistTarget(combat, impact.pos);
   if (!target || target.dist > cfg.touchAssistRadius) return false;
   const t = Math.max(0.5, impact.timeSec);
@@ -1111,12 +1139,16 @@ export function stepBombsAndBlasts(
   dt: number,
   groundY: number,
   playerPos?: Vec3,
+  groundHeightAt?: (x: number, z: number) => number,
 ): void {
   const cfg = BOMB_CONFIG;
   const deck = TARGETS_CONFIG;
   stepBombs(combat.bombs, dt, groundY, (b, p0, p1) => {
+    const groundHere = groundHeightAt
+      ? Math.max(groundY, groundHeightAt(p1.x, p1.z))
+      : groundY;
     if (b.ttl <= 0) {
-      detonateBomb(combat, { x: p1.x, y: Math.max(p1.y, groundY + 0.2), z: p1.z }, playerPos);
+      detonateBomb(combat, { x: p1.x, y: Math.max(p1.y, groundHere + 0.2), z: p1.z }, playerPos);
       return true;
     }
 
@@ -1171,12 +1203,12 @@ export function stepBombsAndBlasts(
       return true;
     }
 
-    if (p1.y <= groundY + 0.2) {
-      detonateBomb(combat, { x: p1.x, y: groundY + 0.2, z: p1.z }, playerPos);
+    if (p1.y <= groundHere + 0.2) {
+      detonateBomb(combat, { x: p1.x, y: groundHere + 0.2, z: p1.z }, playerPos);
       return true;
     }
     return false;
-  });
+  }, groundHeightAt);
 }
 
 function fireFlakShell(
@@ -1185,6 +1217,7 @@ function fireFlakShell(
   player: PlayerState,
   rng: Rng,
   groundY: number,
+  groundHeightAt?: (x: number, z: number) => number,
 ): void {
   const cfg = FLAK_CONFIG;
   const flak = combat.flaks[sourceIndex]!;
@@ -1192,13 +1225,18 @@ function fireFlakShell(
   const tof = distVec3(muzzle, player.pos) / cfg.shellSpeed;
   const leadTime = tof * cfg.leadFactor;
   const offset = randomInSphere(rng, cfg.spreadMeters);
+  const burstX = player.pos.x + player.velocity.x * leadTime + offset.x;
+  const burstZ = player.pos.z + player.velocity.z * leadTime + offset.z;
+  const surfaceY = groundHeightAt
+    ? Math.max(groundY, groundHeightAt(burstX, burstZ))
+    : groundY;
   const burstPos: Vec3 = {
-    x: player.pos.x + player.velocity.x * leadTime + offset.x,
+    x: burstX,
     y: Math.max(
-      groundY + cfg.minBurstHeight,
+      surfaceY + cfg.minBurstHeight,
       player.pos.y + player.velocity.y * leadTime + offset.y,
     ),
-    z: player.pos.z + player.velocity.z * leadTime + offset.z,
+    z: burstZ,
   };
   const toBurst = subVec3(burstPos, muzzle);
   const fuse = Math.max(0.5, lenVec3(toBurst) / cfg.shellSpeed);
@@ -1238,6 +1276,7 @@ export function stepFlak(
   rng: Rng,
   groundY: number,
   onPlayerDamage: (amount: number, source: 'flak') => void,
+  groundHeightAt?: (x: number, z: number) => number,
 ): void {
   const cfg = FLAK_CONFIG;
   const canEngage = !player.isDead && !player.isOnGround;
@@ -1261,7 +1300,7 @@ export function stepFlak(
     if (flak.fireTimer > 0) continue;
     flak.fireTimer = flakBarrageInterval(combat.timeSec, flak.index, cfg);
     flak.shotsFired += 1;
-    fireFlakShell(combat, flak.index, player, rng, groundY);
+    fireFlakShell(combat, flak.index, player, rng, groundY, groundHeightAt);
   }
 
   for (const shell of combat.flakShells) {

@@ -129,6 +129,7 @@ function stepAirborne(
   player: PlayerState,
   missionState: MissionState,
   dt: number,
+  groundHeightAt?: (x: number, z: number) => number,
 ): void {
   const cfg = WINGMEN_CONFIG;
   const def = cfg.defs[w.index];
@@ -181,7 +182,8 @@ function stepAirborne(
   w.pos.y += my;
   w.pos.z += mz;
 
-  const floorY = GROUND_Y + cfg.groundClearance;
+  const surfaceY = groundHeightAt ? Math.max(GROUND_Y, groundHeightAt(w.pos.x, w.pos.z)) : GROUND_Y;
+  const floorY = surfaceY + cfg.groundClearance;
   if (w.pos.y < floorY) w.pos.y = floorY;
 
   const vx = mx / dt;
@@ -208,6 +210,7 @@ export function stepWingmen(
   state: GameState,
   missionState: MissionState,
   dt: number,
+  groundHeightAt?: (x: number, z: number) => number,
 ): void {
   const cfg = WINGMEN_CONFIG;
   const player = state.player;
@@ -237,7 +240,7 @@ export function stepWingmen(
       case 'JOIN':
       case 'FORMATION':
       case 'COMBAT':
-        stepAirborne(w, player, missionState, dt);
+        stepAirborne(w, player, missionState, dt, groundHeightAt);
         break;
       default:
         break;

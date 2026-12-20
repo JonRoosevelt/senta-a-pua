@@ -3,6 +3,19 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { railXAtZ } from '../combat/railPath.ts';
 import { WORLD_CONFIG } from '../core/config.ts';
 import { PALETTE } from '../render/palette.ts';
+import {
+  distanceToCreeks,
+  sampleSecondaryWaterCarve,
+} from './waterways.ts';
+import { getPiaveCenterZ, samplePoValleyHeight } from './poValleyHeight.ts';
+
+export { getPiaveCenterZ, samplePoValleyHeight } from './poValleyHeight.ts';
+
+const TERRAIN_SIZE = 9600;
+const TERRAIN_SEGMENTS = 128;
+const TERRAIN_STEP = TERRAIN_SIZE / TERRAIN_SEGMENTS;
+const TERRAIN_Z_OFFSET = 1200;
+const TERRAIN_HALF = TERRAIN_SIZE * 0.5;
 
 function seededRand(seed: number): () => number {
   let s = seed >>> 0;
@@ -12,53 +25,46 @@ function seededRand(seed: number): () => number {
   };
 }
 
-export function samplePoValleyHeight(x: number, z: number): number {
-  const dxRunway = Math.max(0, Math.abs(x) - 180);
-  const dzRunway = z < -860 ? -860 - z : z > 240 ? z - 240 : 0;
-  const distRunway = Math.hypot(dxRunway, dzRunway);
-  const runwayMask = THREE.MathUtils.smoothstep(distRunway, 0, 320);
-
-  const riverCenterZ = getPiaveCenterZ(x);
-  const distRiver = Math.abs(z - riverCenterZ);
-  const riverMask = THREE.MathUtils.smoothstep(distRiver, 155, 390);
-
-  const valleyFlatMask = THREE.MathUtils.smoothstep(Math.abs(x), 380, 1600);
-  // Mask subtle mid-valley undulations along the railway so tracks stay aligned with pure railPath.ts.
-  const railMask = THREE.MathUtils.smoothstep(Math.abs(x - railXAtZ(z)), 22, 85);
-  const riversideRoll =
-    (2.6 +
-      Math.sin(x * 0.0042 + 0.7) * Math.cos(z * 0.0037 - 0.4) * 1.9 +
-      Math.sin((x - z) * 0.0059 + 1.2) * 0.9) *
-    (1 - valleyFlatMask * 0.7) *
-    railMask;
-  const lowRoll =
-    Math.sin(x * 0.0017 + 0.4) * Math.cos(z * 0.0014) * 14 +
-    Math.sin((x + z) * 0.0031) * 6;
-  const foothills =
-    Math.max(0, Math.abs(x) - 1150) * 0.032 * (0.65 + 0.35 * Math.sin(z * 0.0023));
-  const northernRise =
-    Math.max(0, z - 3050) * 0.045 * (0.6 + 0.4 * Math.cos(x * 0.0019));
-
-  return (
-    (riversideRoll + lowRoll * valleyFlatMask + foothills + northernRise) *
-    runwayMask *
-    riverMask
-  );
+function terrainGridVertexY(ix: number, iz: number, includeCarve: boolean): number {
+  const vx = -TERRAIN_HALF + ix * TERRAIN_STEP;
+  const vz = -TERRAIN_HALF + TERRAIN_Z_OFFSET + iz * TERRAIN_STEP;
+  const h = samplePoValleyHeight(vx, vz);
+  if (!includeCarve) return h;
+  const distRiver = Math.abs(vz - getPiaveCenterZ(vx));
+  const riverCarve = (1 - THREE.MathUtils.smoothstep(distRiver, 118, 210)) * 1.45;
+  const secondaryCarve = sampleSecondaryWaterCarve(vx, vz, getPiaveCenterZ);
+  return h - Math.max(riverCarve, secondaryCarve);
 }
 
-export function getPiaveCenterZ(x: number): number {
-  return (
-    WORLD_CONFIG.landmarks.piaveBridgePos.z +
-    Math.sin((x - 80) * 0.00085) * 185 +
-    Math.cos((x - 80) * 0.00032) * 75 -
-    75
-  );
+export function samplePoValleyVisualY(x: number, z: number, includeCarve = false): number {
+  const fx = (x + TERRAIN_HALF) / TERRAIN_STEP;
+  const fz = (z + TERRAIN_HALF - TERRAIN_Z_OFFSET) / TERRAIN_STEP;
+  if (fx < 0 || fx >= TERRAIN_SEGMENTS || fz < 0 || fz >= TERRAIN_SEGMENTS) {
+    return samplePoValleyHeight(x, z);
+  }
+  const ix = Math.floor(fx);
+  const iz = Math.floor(fz);
+  const u = fx - ix;
+  const v = fz - iz;
+
+  const hA = terrainGridVertexY(ix, iz, includeCarve);
+  const hB = terrainGridVertexY(ix, iz + 1, includeCarve);
+  const hC = terrainGridVertexY(ix + 1, iz + 1, includeCarve);
+  const hD = terrainGridVertexY(ix + 1, iz, includeCarve);
+
+  if (u + v <= 1) {
+    return hA + u * (hD - hA) + v * (hB - hA);
+  }
+  return hC + (1 - u) * (hB - hC) + (1 - v) * (hD - hC);
 }
 
 export function createPoValleyTerrain(): THREE.Mesh {
-  const size = 9600;
-  const segments = 128;
-  const geometry = new THREE.PlaneGeometry(size, size, segments, segments);
+  const geometry = new THREE.PlaneGeometry(
+    TERRAIN_SIZE,
+    TERRAIN_SIZE,
+    TERRAIN_SEGMENTS,
+    TERRAIN_SEGMENTS,
+  );
   geometry.rotateX(-Math.PI / 2);
 
   const posAttr = geometry.attributes.position;
@@ -68,11 +74,12 @@ export function createPoValleyTerrain(): THREE.Mesh {
 
   for (let i = 0; i < posAttr.count; i += 1) {
     const x = posAttr.getX(i);
-    const z = posAttr.getZ(i) + 1200;
+    const z = posAttr.getZ(i) + TERRAIN_Z_OFFSET;
     posAttr.setZ(i, z);
     const distRiver = Math.abs(z - getPiaveCenterZ(x));
     const bedCarve = (1 - THREE.MathUtils.smoothstep(distRiver, 118, 210)) * 1.45;
-    posAttr.setY(i, samplePoValleyHeight(x, z) - bedCarve);
+    const secondaryCarve = sampleSecondaryWaterCarve(x, z, getPiaveCenterZ);
+    posAttr.setY(i, samplePoValleyHeight(x, z) - Math.max(bedCarve, secondaryCarve));
   }
 
   geometry.computeVertexNormals();
@@ -90,9 +97,13 @@ export function createPoValleyTerrain(): THREE.Mesh {
   const cOlive = new THREE.Color(PALETTE.fieldOlive);
   const cMeadow = new THREE.Color(PALETTE.fieldMeadow);
   const cHedgerow = new THREE.Color(PALETTE.fieldHedgerow);
+  const cValleyFloor = new THREE.Color(0x7a6a4e);
+  const cSunlitRidge = new THREE.Color(0x8c7a58);
+  const cWoodedHill = new THREE.Color(0x5b6b46);
+  const cLimestone = new THREE.Color(0x9a9282);
   const cMistSrgb = new THREE.Color(PALETTE.valleyMist).convertLinearToSRGB();
 
-  material.customProgramCacheKey = () => 'po-valley-organic-parcels-v7';
+  material.customProgramCacheKey = () => 'po-valley-veneto-relief-v10';
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uWheat = { value: cWheat };
     shader.uniforms.uOchre = { value: cOchre };
@@ -100,14 +111,18 @@ export function createPoValleyTerrain(): THREE.Mesh {
     shader.uniforms.uOlive = { value: cOlive };
     shader.uniforms.uMeadow = { value: cMeadow };
     shader.uniforms.uHedgerow = { value: cHedgerow };
+    shader.uniforms.uValleyFloor = { value: cValleyFloor };
+    shader.uniforms.uSunlitRidge = { value: cSunlitRidge };
+    shader.uniforms.uWoodedHill = { value: cWoodedHill };
+    shader.uniforms.uLimestone = { value: cLimestone };
     shader.uniforms.uValleyMistColor = { value: cMistSrgb };
     shader.uniforms.uMistStrength = mistStrength;
 
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vWorldPos;')
+      .replace('#include <common>', '#include <common>\nvarying vec3 vWorldPos;\nvarying vec3 vWorldNormal;')
       .replace(
         '#include <project_vertex>',
-        '#include <project_vertex>\nvWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;',
+        '#include <project_vertex>\nvWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvWorldNormal = normalize(mat3(modelMatrix) * normal);',
       );
 
     shader.fragmentShader = shader.fragmentShader
@@ -120,9 +135,14 @@ uniform vec3 uEarth;
 uniform vec3 uOlive;
 uniform vec3 uMeadow;
 uniform vec3 uHedgerow;
+uniform vec3 uValleyFloor;
+uniform vec3 uSunlitRidge;
+uniform vec3 uWoodedHill;
+uniform vec3 uLimestone;
 uniform vec3 uValleyMistColor;
 uniform float uMistStrength;
 varying vec3 vWorldPos;
+varying vec3 vWorldNormal;
 
 float pvHash(vec2 p) {
   p = fract(p * vec2(127.1, 311.7));
@@ -225,10 +245,31 @@ float airfieldMask = 1.0 - smoothstep(0.0, 95.0, length(vec2(afDx, afDz)));
 vec3 airfieldGrass = mix(uOlive, uMeadow, 0.28 + soilPatch * 2.0) * (1.0 + microSoil);
 fieldCol = mix(fieldCol, airfieldGrass, airfieldMask);
 
-if (vWorldPos.y > 26.0) {
-  float slopeBlend = clamp((vWorldPos.y - 26.0) / 135.0, 0.0, 0.45);
-  fieldCol = mix(fieldCol, mix(uOlive, uEarth, 0.52), slopeBlend);
-}
+// Veneto late-autumn elevation & slope bands preserving organic field grain underneath.
+// Use horizontal normal component (sin(theta)) so smooth 8-26 deg Veneto hills read clearly.
+vec3 wn = normalize(vWorldNormal);
+float slope = clamp(length(wn.xz) * 1.35, 0.0, 1.0);
+float valleyFloorMask =
+  (1.0 - smoothstep(8.0, 15.0, vWorldPos.y)) *
+  (1.0 - smoothstep(0.08, 0.16, slope)) *
+  (1.0 - airfieldMask);
+float earthTier = step(0.25, pHash) * (1.0 - step(0.62, pHash));
+fieldCol = mix(fieldCol, uValleyFloor * (1.0 + soilPatch + furrow), valleyFloorMask * earthTier * 0.35);
+
+float ridgeMask =
+  smoothstep(18.0, 48.0, vWorldPos.y) *
+  (1.0 - smoothstep(65.0, 96.0, vWorldPos.y)) *
+  (1.0 - smoothstep(0.14, 0.24, slope));
+fieldCol = mix(fieldCol, uSunlitRidge * (1.0 + soilPatch * 1.2 + microSoil), ridgeMask * 0.55);
+
+float woodElev =
+  smoothstep(24.0, 42.0, vWorldPos.y) * (1.0 - smoothstep(92.0, 130.0, vWorldPos.y));
+float woodSlope = smoothstep(0.12, 0.28, slope);
+fieldCol = mix(fieldCol, uWoodedHill * (1.0 + soilPatch * 1.4), woodElev * woodSlope * 0.62);
+
+float rockElev = smoothstep(42.0, 62.0, vWorldPos.y);
+float rockSlope = smoothstep(0.22, 0.38, slope);
+fieldCol = mix(fieldCol, uLimestone * (1.0 + microSoil * 1.5), rockElev * rockSlope * 0.72);
 
 diffuseColor.rgb = fieldCol;`,
       )
@@ -794,11 +835,11 @@ export function createItalianVillages(): THREE.Group {
   const dummy = new THREE.Object3D();
   for (let i = 0; i < houses.length; i += 1) {
     const h = houses[i]!;
-    const gy = samplePoValleyHeight(h.x, h.z);
+    const gy = samplePoValleyVisualY(h.x, h.z);
 
-    dummy.position.set(h.x, gy, h.z);
+    dummy.position.set(h.x, gy - 0.35, h.z);
     dummy.rotation.set(0, h.ry, 0);
-    dummy.scale.set(h.w, h.h, h.d);
+    dummy.scale.set(h.w, h.h + 0.35, h.d);
     dummy.updateMatrix();
     wallsMesh.setMatrixAt(i, dummy.matrix);
     wallsMesh.setColorAt(i, plasterColors[i % plasterColors.length]!);
@@ -811,7 +852,6 @@ export function createItalianVillages(): THREE.Group {
     roofsMesh.setMatrixAt(i, dummy.matrix);
     roofsMesh.setColorAt(i, roofColors[i % roofColors.length]!);
 
-    // Olive-green Mediterranean shutters band
     dummy.position.set(h.x, gy + h.h * 0.62, h.z);
     dummy.rotation.set(0, h.ry, 0);
     dummy.scale.set(h.w * 1.03, Math.min(1.25, h.h * 0.19), h.d * 0.52);
@@ -819,9 +859,8 @@ export function createItalianVillages(): THREE.Group {
     trimsMesh.setMatrixAt(i * 2, dummy.matrix);
     trimsMesh.setColorAt(i * 2, shutterColor);
 
-    // Pale stone foundation plinth
-    const baseH = Math.min(1.3, h.h * 0.22);
-    dummy.position.set(h.x, gy + baseH * 0.5, h.z);
+    const baseH = Math.min(1.3, h.h * 0.22) + 0.45;
+    dummy.position.set(h.x, gy + baseH * 0.5 - 0.45, h.z);
     dummy.rotation.set(0, h.ry, 0);
     dummy.scale.set(h.w * 1.04, baseH, h.d * 1.04);
     dummy.updateMatrix();
@@ -840,96 +879,224 @@ export function createItalianVillages(): THREE.Group {
   return group;
 }
 
-export function createWindingRoads(): THREE.Mesh {
-  // Single merged dirt/stone road ribbon connecting airfield -> valley hamlet -> Piave banks (+1 DC).
-  const paths: Array<Array<[number, number]>> = [
-    [
+interface RoadPathSpec {
+  readonly halfWidth: number;
+  readonly hex: number;
+  readonly points: ReadonlyArray<readonly [number, number]>;
+}
+
+const VENETO_ROAD_PATHS: ReadonlyArray<RoadPathSpec> = [
+  // Tier 1: Provincial roads (Strade Provinciali, 10.5 m, #9E937D)
+  {
+    halfWidth: 5.25,
+    hex: 0x9e937d,
+    points: [
       [75, -590],
       [115, -420],
       [90, -140],
+      [72, 165],
       [-45, 220],
       [-160, 560],
       [-210, 940],
       [-235, 1340],
       [-215, 1740],
-      [-165, 2140],
+      [-165, 2155],
       [15, 2120],
-      [80, 2060],
+      [62, 2070],
     ],
-    [
-      [-165, 2140],
+  },
+  {
+    halfWidth: 5.25,
+    hex: 0x9e937d,
+    points: [
+      [-165, 2155],
       [-440, 2110],
-      [-760, 2060],
+      [-780, 2065],
+      [-1160, 1980],
     ],
-    [
-      [80, 2820],
+  },
+  {
+    halfWidth: 5.25,
+    hex: 0x9e937d,
+    points: [
+      [98, 2816],
       [165, 2785],
       [270, 2745],
       [480, 2790],
       [760, 2860],
+      [1120, 2940],
     ],
-  ];
+  },
+  {
+    halfWidth: 5.25,
+    hex: 0x9e937d,
+    points: [
+      [62, 2816],
+      [-110, 2730],
+      [-360, 2660],
+      [-680, 2710],
+    ],
+  },
+  // Tier 2: Farm lanes & military spurs (Strade Bianche, 5.8 m, #B8AC92)
+  {
+    halfWidth: 2.9,
+    hex: 0xb8ac92,
+    points: [
+      [-165, 2155],
+      [-45, 2195],
+      [-34, 2198],
+    ],
+  },
+  {
+    halfWidth: 2.9,
+    hex: 0xb8ac92,
+    points: [
+      [270, 2745],
+      [238, 2712],
+    ],
+  },
+  {
+    halfWidth: 2.9,
+    hex: 0xb8ac92,
+    points: [
+      [102, 2068],
+      [210, 2165],
+      [292, 2182],
+    ],
+  },
+  {
+    halfWidth: 2.9,
+    hex: 0xb8ac92,
+    points: [
+      [90, -140],
+      [175, 190],
+      [245, 460],
+      [310, 1360],
+      [330, 1950],
+      [210, 2165],
+    ],
+  },
+  {
+    halfWidth: 2.9,
+    hex: 0xb8ac92,
+    points: [
+      [480, 2790],
+      [560, 2960],
+    ],
+  },
+];
 
+function sampleRoadY(x: number, z: number): number {
+  const base = Math.max(samplePoValleyVisualY(x, z), samplePoValleyHeight(x, z));
+  let lift = 0.18;
+  // Level-crossing grade over plain railway (z < 1900) so track and road never clip.
+  if (z < 1900) {
+    const railDist = Math.abs(x - railXAtZ(z));
+    if (railDist < 10) {
+      lift += (1 - THREE.MathUtils.smoothstep(railDist, 3, 10)) * 0.28;
+    }
+  }
+  const creekDist = distanceToCreeks(x, z, getPiaveCenterZ);
+  if (creekDist < 16) {
+    lift += (1 - THREE.MathUtils.smoothstep(creekDist, 5, 16)) * 0.32;
+  }
+  return base + lift;
+}
+
+export function createWindingRoads(): THREE.Mesh {
   const positions: number[] = [];
-  const halfWidth = 5.5;
+  const colors: number[] = [];
+  const tmpCol = new THREE.Color();
 
-  for (const pts of paths) {
+  for (const road of VENETO_ROAD_PATHS) {
+    tmpCol.setHex(road.hex);
+    const pts = road.points;
+    const dense: Array<{ x: number; z: number }> = [];
     for (let i = 0; i < pts.length - 1; i += 1) {
       const [x0, z0] = pts[i]!;
       const [x1, z1] = pts[i + 1]!;
-      const subSteps = 4;
-      const dx = x1 - x0;
-      const dz = z1 - z0;
+      const segLen = Math.hypot(x1 - x0, z1 - z0);
+      const steps = Math.max(2, Math.ceil(segLen / 11));
+      const start = i === 0 ? 0 : 1;
+      for (let s = start; s <= steps; s += 1) {
+        const t = s / steps;
+        dense.push({
+          x: THREE.MathUtils.lerp(x0, x1, t),
+          z: THREE.MathUtils.lerp(z0, z1, t),
+        });
+      }
+    }
+
+    const leftX: number[] = [];
+    const leftZ: number[] = [];
+    const rightX: number[] = [];
+    const rightZ: number[] = [];
+    for (let i = 0; i < dense.length; i += 1) {
+      const prev = dense[Math.max(0, i - 1)]!;
+      const next = dense[Math.min(dense.length - 1, i + 1)]!;
+      const dx = next.x - prev.x;
+      const dz = next.z - prev.z;
       const len = Math.hypot(dx, dz) || 1;
-      const nx = (-dz / len) * halfWidth;
-      const nz = (dx / len) * halfWidth;
+      const nx = (-dz / len) * road.halfWidth;
+      const nz = (dx / len) * road.halfWidth;
+      const p = dense[i]!;
+      leftX.push(p.x - nx);
+      leftZ.push(p.z - nz);
+      rightX.push(p.x + nx);
+      rightZ.push(p.z + nz);
+    }
 
-      for (let s = 0; s < subSteps; s += 1) {
-        const t0 = s / subSteps;
-        const t1 = (s + 1) / subSteps;
-        const ax = THREE.MathUtils.lerp(x0, x1, t0);
-        const az = THREE.MathUtils.lerp(z0, z1, t0);
-        const bx = THREE.MathUtils.lerp(x0, x1, t1);
-        const bz = THREE.MathUtils.lerp(z0, z1, t1);
+    for (let i = 0; i < dense.length - 1; i += 1) {
+      const alx = leftX[i]!;
+      const alz = leftZ[i]!;
+      const arx = rightX[i]!;
+      const arz = rightZ[i]!;
+      const blx = leftX[i + 1]!;
+      const blz = leftZ[i + 1]!;
+      const brx = rightX[i + 1]!;
+      const brz = rightZ[i + 1]!;
 
-        const yAL = samplePoValleyHeight(ax - nx, az - nz) + 0.14;
-        const yAR = samplePoValleyHeight(ax + nx, az + nz) + 0.14;
-        const yBL = samplePoValleyHeight(bx - nx, bz - nz) + 0.14;
-        const yBR = samplePoValleyHeight(bx + nx, bz + nz) + 0.14;
+      const yAL = sampleRoadY(alx, alz);
+      const yAR = sampleRoadY(arx, arz);
+      const yBL = sampleRoadY(blx, blz);
+      const yBR = sampleRoadY(brx, brz);
 
-        positions.push(
-          ax - nx, yAL, az - nz,
-          bx - nx, yBL, bz - nz,
-          bx + nx, yBR, bz + nz,
-          ax - nx, yAL, az - nz,
-          bx + nx, yBR, bz + nz,
-          ax + nx, yAR, az + nz,
-        );
+      positions.push(
+        alx, yAL, alz,
+        blx, yBL, blz,
+        brx, yBR, brz,
+        alx, yAL, alz,
+        brx, yBR, brz,
+        arx, yAR, arz,
+      );
+      for (let k = 0; k < 6; k += 1) {
+        colors.push(tmpCol.r, tmpCol.g, tmpCol.b);
       }
     }
   }
 
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   geometry.computeVertexNormals();
 
   const material = new THREE.MeshStandardMaterial({
-    color: PALETTE.roadDirt,
+    vertexColors: true,
     roughness: 0.95,
     metalness: 0.0,
     flatShading: true,
     polygonOffset: true,
-    polygonOffsetFactor: -1,
-    polygonOffsetUnits: -1,
+    polygonOffsetFactor: -1.5,
+    polygonOffsetUnits: -1.5,
   });
 
   const mesh = new THREE.Mesh(geometry, material);
+  mesh.name = 'veneto_road_network';
   mesh.receiveShadow = true;
   return mesh;
 }
 
 export function createGermanScrambleStrip(): THREE.Mesh {
-  // Forward enemy dirt airstrip + dark timber huts + depot crates north-east of Piave (Panel 6, +1 DC).
   const parts: THREE.BufferGeometry[] = [];
   const pushColored = (geo: THREE.BufferGeometry, hex: number) => {
     const out = geo.index ? geo.toNonIndexed() : geo.clone();
@@ -950,21 +1117,19 @@ export function createGermanScrambleStrip(): THREE.Mesh {
 
   const cx = 585;
   const cz = 3015;
-  const gy = samplePoValleyHeight(cx, cz);
+  const gy = samplePoValleyVisualY(cx, cz);
 
-  // Compacted dirt scramble strip + dusty shoulders
   const strip = new THREE.BoxGeometry(26, 0.28, 320);
   strip.rotateY(-0.22);
   strip.translate(cx, gy + 0.14, cz);
   pushColored(strip, 0x8d7652);
 
-  // Two dark German timber dispersal huts + burning supply depot stack beside the strip
   const huts: Array<[number, number, number, number, number]> = [
     [cx - 32, cz - 40, 14, 5.2, 20],
     [cx - 28, cz + 25, 12, 4.6, 17],
   ];
   for (const [hx, hz, w, h, d] of huts) {
-    const hy = samplePoValleyHeight(hx, hz);
+    const hy = samplePoValleyVisualY(hx, hz);
     const wall = new THREE.BoxGeometry(w, h, d);
     wall.translate(hx, hy + h * 0.5, hz);
     pushColored(wall, 0x4a4138);
@@ -974,10 +1139,9 @@ export function createGermanScrambleStrip(): THREE.Mesh {
     pushColored(roof, 0x353b40);
   }
 
-  // Supply depot crates + parked trucks near the burning depot (560, 2980)
   const depotX = 560;
   const depotZ = 2980;
-  const dy = samplePoValleyHeight(depotX, depotZ);
+  const dy = samplePoValleyVisualY(depotX, depotZ);
   for (const [ox, oz] of [
     [-4, -3],
     [0, 0],

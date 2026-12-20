@@ -16,7 +16,7 @@ import type { WorldRenderState } from '../core/state.ts';
 import type { AssetLoader } from '../render/assetLoader.ts';
 import { PALETTE } from '../render/palette.ts';
 import { createP47Proxy } from './p47Proxy.ts';
-import { samplePoValleyHeight } from './poValley.ts';
+import { samplePoValleyVisualY } from './poValley.ts';
 import { railPitchAtS, railSurfaceYAtZ } from './railway.ts';
 import {
   EMBER_COLORS,
@@ -1047,7 +1047,7 @@ export class CombatVisuals {
       }
       const tx = lerp(truck.prevPos.x, truck.pos.x, alpha);
       const tz = lerp(truck.prevPos.z, truck.pos.z, alpha);
-      tmpObj.position.set(tx, Math.max(truck.pos.y, samplePoValleyHeight(tx, tz)), tz);
+      tmpObj.position.set(tx, samplePoValleyVisualY(tx, tz), tz);
       tmpObj.rotation.set(0, truck.headingRad, 0);
       tmpObj.scale.set(1, 1, 1);
       tmpObj.updateMatrix();
@@ -1625,9 +1625,10 @@ export class CombatVisuals {
     if (combat.trucksStarted) {
       for (const truck of combat.trucks) {
         if (!truck.destroyed) continue;
+        const truckBaseY = samplePoValleyVisualY(truck.pos.x, truck.pos.z);
         writeColumn(
           truck.pos.x,
-          truck.pos.y + 1.5,
+          truckBaseY + 1.5,
           truck.pos.z,
           truck.destroyedAtSec,
           5,
@@ -1638,17 +1639,17 @@ export class CombatVisuals {
         );
       }
     }
-    // Distant burning depots & recon smoke columns (visible from 2+ km).
     for (let i = 0; i < combat.smokeColumns.length; i += 1) {
       const col = combat.smokeColumns[i]!;
       if (!col.active) continue;
       const isDepot = col.kind === 'depot';
+      const colBaseY = Math.max(col.pos.y, samplePoValleyVisualY(col.pos.x, col.pos.z));
       if (isDepot) {
-        writeFireCore(col.pos.x, col.pos.y + 2.2, col.pos.z, 4.6, i * 1.9);
+        writeFireCore(col.pos.x, colBaseY + 2.2, col.pos.z, 4.6, i * 1.9);
       }
       writeColumn(
         col.pos.x,
-        col.pos.y + (isDepot ? 4 : 3),
+        colBaseY + (isDepot ? 4 : 3),
         col.pos.z,
         col.startedAtSec,
         isDepot ? 10 : 6,
@@ -1659,11 +1660,11 @@ export class CombatVisuals {
       );
     }
 
-    // Forward German scramble airstrip burning supply depot glow & plume.
-    writeFireCore(GERMAN_DEPOT_POS.x, GERMAN_DEPOT_POS.y + 1.8, GERMAN_DEPOT_POS.z, 4.0, 7.1);
+    const germanDepotY = samplePoValleyVisualY(GERMAN_DEPOT_POS.x, GERMAN_DEPOT_POS.z) + 1.5;
+    writeFireCore(GERMAN_DEPOT_POS.x, germanDepotY + 1.8, GERMAN_DEPOT_POS.z, 4.0, 7.1);
     writeColumn(
       GERMAN_DEPOT_POS.x,
-      GERMAN_DEPOT_POS.y + 3,
+      germanDepotY + 3,
       GERMAN_DEPOT_POS.z,
       0,
       8,

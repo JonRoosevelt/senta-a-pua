@@ -107,6 +107,8 @@ export interface HudLabelRect {
 }
 
 export const LABEL_OVERLAP_MARGIN_PX = 8;
+import { samplePoValleyHeight } from '../world/poValleyHeight.ts';
+
 const TARGET_LABEL_PROXIMITY_X_PX = 160;
 const TARGET_LABEL_PROXIMITY_Y_PX = 90;
 
@@ -749,6 +751,7 @@ export function buildHudOverlay(
       src.vel,
       TARGETS_CONFIG.pillarCenterY,
       BOMB_CONFIG.ttlSec,
+      samplePoValleyHeight,
     );
     const proj = projectPoint(impact.pos, camera, width, height);
     const assist = state.mission.touchAssist;

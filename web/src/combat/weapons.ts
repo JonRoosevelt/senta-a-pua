@@ -197,6 +197,7 @@ export function advanceBullets(
   dt: number,
   groundY: number,
   onSegment: (b: BulletState, p0: Vec3, p1: Vec3) => boolean,
+  groundHeightAt?: (x: number, z: number) => number,
 ): void {
   for (const b of pool.items) {
     if (!b.active) continue;
@@ -211,7 +212,8 @@ export function advanceBullets(
       b.active = false;
       continue;
     }
-    if (b.ttl <= 0 || b.pos.y <= groundY) {
+    const surfaceY = groundHeightAt ? Math.max(groundY, groundHeightAt(b.pos.x, b.pos.z)) : groundY;
+    if (b.ttl <= 0 || b.pos.y <= surfaceY) {
       b.active = false;
     }
   }
@@ -290,6 +292,7 @@ export function predictBallisticImpact(
   startVel: Vec3,
   impactY: number,
   maxTimeSec = 20,
+  groundHeightAt?: (x: number, z: number) => number,
 ): BallisticImpact {
   const cfg = BOMB_CONFIG;
   const dt = 1 / 30;
@@ -314,11 +317,12 @@ export function predictBallisticImpact(
     y += vy * dt;
     z += vz * dt;
     t += dt;
-    if (y <= impactY) {
+    const floorY = groundHeightAt ? Math.max(impactY, groundHeightAt(x, z)) : impactY;
+    if (y <= floorY) {
       const span = py - y;
-      const frac = span > 1e-6 ? (py - impactY) / span : 1;
+      const frac = span > 1e-6 ? (py - floorY) / span : 1;
       return {
-        pos: { x: px + (x - px) * frac, y: impactY, z: pz + (z - pz) * frac },
+        pos: { x: px + (x - px) * frac, y: floorY, z: pz + (z - pz) * frac },
         timeSec: t - dt * (1 - frac),
       };
     }
@@ -333,6 +337,7 @@ export function stepBombs(
   dt: number,
   groundY: number,
   onImpact: (b: BombState, p0: Vec3, p1: Vec3) => boolean,
+  groundHeightAt?: (x: number, z: number) => number,
 ): void {
   const cfg = BOMB_CONFIG;
   for (const b of pool.items) {
@@ -357,7 +362,10 @@ export function stepBombs(
       b.active = false;
       continue;
     }
-    if (b.pos.y <= groundY || b.ttl <= 0) {
+    const surfaceY = groundHeightAt
+      ? Math.max(groundY, groundHeightAt(b.pos.x, b.pos.z))
+      : groundY;
+    if (b.pos.y <= surfaceY || b.ttl <= 0) {
       b.active = false;
     }
   }

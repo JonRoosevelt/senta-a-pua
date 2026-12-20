@@ -20,6 +20,7 @@ import {
 import { getCombatTelemetry, type CombatTelemetry } from '../combat/telemetry.ts';
 import { resetBombPool, resetBulletPool } from '../combat/weapons.ts';
 import { stepWingmen, syncWingmenToCheckpoint } from '../combat/wingmen.ts';
+import { samplePoValleyHeight } from '../world/poValleyHeight.ts';
 import { WORLD_CONFIG } from '../core/config.ts';
 import type { FlightInput } from '../core/input.ts';
 import { createRng, type Rng } from '../core/rng.ts';
@@ -148,6 +149,10 @@ interface ApplyCheckpointOptions {
 }
 
 const GROUND_Y = WORLD_CONFIG.runway.y;
+
+function terrainGroundAt(x: number, z: number): number {
+  return Math.max(GROUND_Y, samplePoValleyHeight(x, z));
+}
 const AIRBORNE_SPAWN_THROTTLE = 0.78;
 const TAKEOFF_SPAWN_THROTTLE = 0.32;
 const MAX_QUEUED_EVENTS = 128;
@@ -566,7 +571,7 @@ export class MissionSession {
     player.throttle = airborne ? AIRBORNE_SPAWN_THROTTLE : TAKEOFF_SPAWN_THROTTLE;
     player.altitudeY = pos.y;
     player.altitudeAgl = airborne
-      ? Math.max(0, pos.y - FLIGHT_CONFIG.wheelHeight - GROUND_Y)
+      ? Math.max(0, pos.y - FLIGHT_CONFIG.wheelHeight - terrainGroundAt(pos.x, pos.z))
       : 0;
     player.health = Math.max(1, Math.min(player.maxHealth, health));
     player.ammo = player.maxAmmo;
@@ -795,7 +800,7 @@ export class MissionSession {
     if (player.isDead) {
       stepExplosions(this.combat, dt);
       stepMissionFlow(this.flow, state, this.combat, dt);
-      stepWingmen(this.combat.wingmen, state, this.flow.state, dt);
+      stepWingmen(this.combat.wingmen, state, this.flow.state, dt, samplePoValleyHeight);
       if (this.respawnTimerSec > 0) {
         this.respawnTimerSec = Math.max(0, this.respawnTimerSec - dt);
         if (this.respawnTimerSec <= 0) this.finishDeathRespawn();
@@ -816,6 +821,7 @@ export class MissionSession {
       : gatedInput;
     const result = stepPlayerFlight(player, effectiveInput, dt, {
       groundY: GROUND_Y,
+      groundHeightAt: samplePoValleyHeight,
       invincible: m.invincible,
       assist: m.touchAssist,
     });
@@ -840,8 +846,11 @@ export class MissionSession {
         onPlayerDamage: (amount) => this.applyPlayerDamage(amount),
       },
       m.touchAssist,
+      samplePoValleyHeight,
     );
-    if (this.combat.strikeStarted && !this.combat.trucksStarted) startTrucks(this.combat);
+    if (this.combat.strikeStarted && !this.combat.trucksStarted) {
+      startTrucks(this.combat, samplePoValleyHeight);
+    }
 
     if (!player.isDead) {
       const north = this.combat.pillars.find((p) => p.id === 'pillar_north');
@@ -852,7 +861,7 @@ export class MissionSession {
     if (flowResult.transition && flowResult.previous) {
       this.onFlowTransition(flowResult.transition);
     }
-    stepWingmen(this.combat.wingmen, state, this.flow.state, dt);
+    stepWingmen(this.combat.wingmen, state, this.flow.state, dt, samplePoValleyHeight);
 
     this.maybeAutosaveProgress();
     this.checkOrdnanceDepleted();

@@ -2,7 +2,14 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { TARGETS_CONFIG } from '../combat/config.ts';
 import { railXAtZ } from '../combat/railPath.ts';
-import { getPiaveCenterZ, samplePoValleyHeight } from './poValley.ts';
+import { getPiaveCenterZ, samplePoValleyHeight, samplePoValleyVisualY } from './poValley.ts';
+import {
+  FARM_PONDS,
+  getCanaleEstWaypoints,
+  getRoggiaOvestWaypoints,
+  isNearSecondaryWater,
+  sampleTributarySpline,
+} from './waterways.ts';
 
 function seededRand(seed: number): () => number {
   let s = seed >>> 0;
@@ -13,12 +20,14 @@ function seededRand(seed: number): () => number {
 }
 
 function isClearPlacement(x: number, z: number, pad = 28): boolean {
-  if (x > -155 - pad && x < 165 + pad && z > -820 - pad && z < 245 + pad) return false;
+  if (x > -170 - pad && x < 180 + pad && z > -830 - pad && z < 250 + pad) return false;
   if (Math.abs(x - railXAtZ(z)) < 28 + pad * 0.4) return false;
   if (Math.abs(z - getPiaveCenterZ(x)) < 152 + pad * 0.4) return false;
+  if (Math.abs(x - 585) < 48 + pad * 0.4 && Math.abs(z - 3015) < 175 + pad * 0.4) return false;
   for (const flak of TARGETS_CONFIG.flakPositions) {
     if (Math.hypot(x - flak.pos.x, z - flak.pos.z) < 34 + pad * 0.4) return false;
   }
+  if (isNearSecondaryWater(x, z, getPiaveCenterZ, Math.max(8, pad * 0.45))) return false;
   return true;
 }
 
@@ -133,7 +142,7 @@ function buildFarmhousesMesh(): THREE.Mesh {
   for (let i = 0; i < CASALI_SPOTS.length; i += 1) {
     const c = CASALI_SPOTS[i]!;
     if (!isClearPlacement(c.x, c.z, 24)) continue;
-    const gy = samplePoValleyHeight(c.x, c.z);
+    const gy = samplePoValleyVisualY(c.x, c.z);
     const cos = Math.cos(c.ry);
     const sin = Math.sin(c.ry);
     const localToWorld = (lx: number, lz: number): [number, number] => [
@@ -141,37 +150,32 @@ function buildFarmhousesMesh(): THREE.Mesh {
       c.z - lx * sin + lz * cos,
     ];
 
-    // Main 2-story stone & plaster estate house
     const mw = 13.5;
     const mh = 7.4;
     const md = 9.5;
-    pushBox(parts, mw + 0.5, 2.2, md + 0.5, c.x, gy + 1.1, c.z, c.ry, stone);
+    pushBox(parts, mw + 0.5, 2.8, md + 0.5, c.x, gy + 0.8, c.z, c.ry, stone);
     pushBox(parts, mw, mh - 2.0, md, c.x, gy + 2.2 + (mh - 2.0) * 0.5, c.z, c.ry, i % 2 === 0 ? plaster : plasterWarm);
     pushBox(parts, mw + 0.35, 1.35, md * 0.52, c.x, gy + mh * 0.68, c.z, c.ry, shutter);
     pushRoof(parts, mw, 3.3, md, c.x, gy + mh, c.z, c.ry, roofA);
 
-    // Tall stone chimney
     const [chx, chz] = localToWorld(mw * 0.28, -md * 0.16);
     pushBox(parts, 1.35, 4.4, 1.35, chx, gy + mh + 1.6, chz, c.ry, stone);
 
-    // Lower stone annex
     const [ax, az] = localToWorld(mw * 0.72, 0.8);
-    const ay = samplePoValleyHeight(ax, az);
-    pushBox(parts, 7.6, 4.6, 7.4, ax, ay + 2.3, az, c.ry, stone);
+    const ay = samplePoValleyVisualY(ax, az);
+    pushBox(parts, 7.6, 5.1, 7.4, ax, ay + 2.05, az, c.ry, stone);
     pushRoof(parts, 7.6, 2.2, 7.4, ax, ay + 4.6, az, c.ry, roofB);
 
-    // Adjacent timber & stone hay barn with golden hayloft fill
     const [bx, bz] = localToWorld(-11.5, 6.2);
-    const by = samplePoValleyHeight(bx, bz);
-    pushBox(parts, 9.2, 4.0, 6.8, bx, by + 2.0, bz, c.ry + 0.08, stone);
+    const by = samplePoValleyVisualY(bx, bz);
+    pushBox(parts, 9.2, 4.5, 6.8, bx, by + 1.75, bz, c.ry + 0.08, stone);
     pushBox(parts, 7.8, 1.4, 5.4, bx, by + 4.3, bz, c.ry + 0.08, hay);
     pushRoof(parts, 9.4, 2.5, 7.0, bx, by + 4.9, bz, c.ry + 0.08, roofB);
 
-    // Dry-stone yard walls framing the farmhouse court
     const [wx1, wz1] = localToWorld(0, -10.5);
-    pushBox(parts, 22, 1.25, 0.85, wx1, samplePoValleyHeight(wx1, wz1) + 0.62, wz1, c.ry, wallStone);
+    pushBox(parts, 22, 1.55, 0.85, wx1, samplePoValleyVisualY(wx1, wz1) + 0.45, wz1, c.ry, wallStone);
     const [wx2, wz2] = localToWorld(-14.5, -2.0);
-    pushBox(parts, 0.85, 1.25, 16, wx2, samplePoValleyHeight(wx2, wz2) + 0.62, wz2, c.ry, wallStone);
+    pushBox(parts, 0.85, 1.55, 16, wx2, samplePoValleyVisualY(wx2, wz2) + 0.45, wz2, c.ry, wallStone);
   }
 
   return mergeStaticMesh(parts, 'countryside_farmhouses', true);
@@ -181,12 +185,14 @@ function buildFloraVineyardsAndBanksMesh(): THREE.Mesh {
   const parts: THREE.BufferGeometry[] = [];
   const rand = seededRand(19441122);
 
-  const cypressFoliage = 0x3a4d32;
   const trunkWood = 0x5c4028;
-  const hedgerowCol = 0x46502d;
+  const pineTrunk = 0x4b3624;
+  const pinePalette = [0x2a3e2f, 0x243629, 0x324735] as const;
+  const hedgerowCol = 0x4d5932;
+  const scrubPalette = [0x6a6f3b, 0x856b3e, 0x566134] as const;
   const soilDark = 0x5d4a34;
-  const vinePalette = [0x6e7b4a, 0x8a8d4c, 0xa6863e] as const;
-  const poplarPalette = [0xcc5500, 0xc27a24, 0x9b5218] as const;
+  const vinePalette = [0x6a6f3b, 0x856b3e, 0x767a3f] as const;
+  const poplarPalette = [0x5e7342, 0x9e8b4b, 0x768247] as const;
   const rockPalette = [0x7c786e, 0x8d887d, 0x6b685f] as const;
   const reedCol = 0x596b3a;
 
@@ -203,57 +209,55 @@ function buildFloraVineyardsAndBanksMesh(): THREE.Mesh {
     }
   };
 
-  const addCypress = (x: number, z: number, scale: number) => {
-    const gy = samplePoValleyHeight(x, z);
-    const trunk = new THREE.CylinderGeometry(0.24 * scale, 0.38 * scale, 3.2 * scale, 5);
-    trunk.translate(x, gy + 1.6 * scale, z);
-    parts.push(colorize(trunk, trunkWood));
-    const cone = new THREE.ConeGeometry(1.75 * scale, 12.2 * scale, 6);
-    cone.translate(x, gy + 7.4 * scale, z);
-    parts.push(colorize(cone, cypressFoliage));
+  // 2-tier stacked conifer pine (r1=3.2 m, r2=2.2 m, 35% overlap) for Montello & Conegliano hillsides.
+  const pushHillsidePine = (x: number, z: number, scale: number) => {
+    const gy = samplePoValleyVisualY(x, z);
+    const trunkH = 3.4 * scale;
+    const trunk = new THREE.CylinderGeometry(0.28 * scale, 0.44 * scale, trunkH, 5);
+    trunk.translate(x, gy + trunkH * 0.5 - 0.35, z);
+    parts.push(colorize(trunk, pineTrunk));
+
+    const colLower = pinePalette[Math.floor(rand() * pinePalette.length)]!;
+    const colUpper = pinePalette[Math.floor(rand() * pinePalette.length)]!;
+    const yaw = rand() * Math.PI * 2;
+
+    const lowerH = 6.8 * scale;
+    const lowerCone = new THREE.ConeGeometry(3.2 * scale, lowerH, 6);
+    lowerCone.rotateY(yaw);
+    lowerCone.translate(x, gy + 2.6 * scale + lowerH * 0.5, z);
+    parts.push(colorize(lowerCone, colLower));
+
+    const upperH = 5.6 * scale;
+    const upperCone = new THREE.ConeGeometry(2.2 * scale, upperH, 6);
+    upperCone.rotateY(yaw + 0.52);
+    upperCone.translate(x, gy + 6.9 * scale + upperH * 0.5, z);
+    parts.push(colorize(upperCone, colUpper));
   };
 
-  // 1) Cypress windbreak avenues along farmhouse driveways & road turns
-  for (const c of CASALI_SPOTS) {
-    const dirLen = Math.hypot(c.driveDirX, c.driveDirZ) || 1;
-    const dx = c.driveDirX / dirLen;
-    const dz = c.driveDirZ / dirLen;
-    const px = -dz;
-    const pz = dx;
-    for (let k = 0; k < 6; k += 1) {
-      const dist = 16 + k * 11.5;
-      for (const side of [-5.5, 5.5]) {
-        const tx = c.x + dx * dist + px * side;
-        const tz = c.z + dz * dist + pz * side;
-        if (!isClearPlacement(tx, tz, 14)) continue;
-        addCypress(tx, tz, 0.85 + rand() * 0.3);
+  // 1) Hillside conifer pine groves on Montello, East Colline Spurs & Conegliano Foothills (y > 22 m).
+  const pineZones: Array<{ xMin: number; xMax: number; zMin: number; zMax: number; clusters: number }> = [
+    { xMin: -1680, xMax: -560, zMin: 680, zMax: 2020, clusters: 22 },
+    { xMin: 640, xMax: 1620, zMin: 560, zMax: 2000, clusters: 14 },
+    { xMin: -1580, xMax: 1580, zMin: 2880, zMax: 3860, clusters: 24 },
+  ];
+  for (const zone of pineZones) {
+    for (let c = 0; c < zone.clusters; c += 1) {
+      const cx = zone.xMin + rand() * (zone.xMax - zone.xMin);
+      const cz = zone.zMin + rand() * (zone.zMax - zone.zMin);
+      if (samplePoValleyHeight(cx, cz) < 22) continue;
+      if (!isClearPlacement(cx, cz, 18)) continue;
+      const count = 2 + Math.floor(rand() * 3);
+      for (let i = 0; i < count; i += 1) {
+        const px = cx + (rand() - 0.5) * 48;
+        const pz = cz + (rand() - 0.5) * 48;
+        if (samplePoValleyHeight(px, pz) < 20) continue;
+        if (!isClearPlacement(px, pz, 14)) continue;
+        pushHillsidePine(px, pz, 0.88 + rand() * 0.42);
       }
     }
   }
 
-  // Roadside cypress rows lining key valley approach road segments & Piave villages
-  const roadAvenues: Array<[number, number, number, number, number]> = [
-    [-65, 290, -145, 530, 8],
-    [-195, 620, -225, 860, 8],
-    [-250, 1080, -255, 1340, 8],
-    [-245, 1440, -230, 1710, 8],
-    [-205, 1820, -175, 2060, 7],
-    [-420, 2115, -240, 2140, 7],
-    [135, 2810, 240, 2775, 7],
-    [325, 2765, 510, 2815, 7],
-    [-455, 2675, -265, 2650, 7],
-  ];
-  for (const [x0, z0, x1, z1, count] of roadAvenues) {
-    for (let i = 0; i < count; i += 1) {
-      const t = i / Math.max(1, count - 1);
-      const tx = THREE.MathUtils.lerp(x0, x1, t);
-      const tz = THREE.MathUtils.lerp(z0, z1, t);
-      if (!isClearPlacement(tx, tz, 14)) continue;
-      addCypress(tx, tz, 0.9 + rand() * 0.25);
-    }
-  }
-
-  // 2) Low hedgerow bands dividing Po Valley agricultural parcels
+  // 2) Ground-stepped brush hedgerows & 2-node low scrub along valley & foothill parcel seams.
   const hedgerows: Array<[number, number, number, number]> = [
     [-270, 440, 75, 0.12],
     [195, 640, 88, -0.18],
@@ -265,10 +269,12 @@ function buildFloraVineyardsAndBanksMesh(): THREE.Mesh {
     [195, 1890, 74, -0.12],
     [390, 2660, 72, 0.2],
     [-290, 2680, 80, -0.15],
+    [-640, 1140, 74, 0.28],
+    [680, 1340, 76, -0.2],
   ];
   for (const [hx, hz, len, ry] of hedgerows) {
-    if (!isClearPlacement(hx, hz, 22)) continue;
-    const segs = 3;
+    if (!isClearPlacement(hx, hz, 18)) continue;
+    const segs = 4;
     const segLen = len / segs;
     const cos = Math.cos(ry);
     const sin = Math.sin(ry);
@@ -276,45 +282,97 @@ function buildFloraVineyardsAndBanksMesh(): THREE.Mesh {
       const offset = (s - (segs - 1) * 0.5) * segLen;
       const sx = hx + offset * cos;
       const sz = hz - offset * sin;
-      if (!isClearPlacement(sx, sz, 12)) continue;
-      const gy = samplePoValleyHeight(sx, sz);
-      pushBox(parts, segLen * 0.94, 1.85, 2.3, sx, gy + 0.9, sz, ry, hedgerowCol);
+      if (!isClearPlacement(sx, sz, 10)) continue;
+      const gy = samplePoValleyVisualY(sx, sz);
+      pushBox(parts, segLen * 0.92, 1.85, 2.3, sx, gy + 0.72, sz, ry, hedgerowCol);
+
+      // 2-node low scrub polyhedra accenting each hedgerow seam.
+      const scrubCol = scrubPalette[Math.floor(rand() * scrubPalette.length)]!;
+      const scrubA = new THREE.DodecahedronGeometry(1.15 + rand() * 0.45, 0);
+      scrubA.scale(1.2, 0.95, 1.1);
+      scrubA.translate(sx + (rand() - 0.5) * 3.5, gy + 1.05, sz + (rand() - 0.5) * 3.5);
+      parts.push(colorize(scrubA, scrubCol));
+      const scrubB = new THREE.ConeGeometry(1.1, 1.85 + rand() * 0.45, 5);
+      scrubB.translate(sx - sin * 2.2, gy + 0.9, sz - cos * 2.2);
+      parts.push(colorize(scrubB, scrubPalette[(s + 1) % scrubPalette.length]!));
     }
   }
 
-  // 3) 4 Vineyard plots (dark soil bed + parallel olive/gold vine row strips)
+  // 3) Valley & terraced hillside vineyard plots (ground-stepped strips hugging Montello & Conegliano slopes).
   const vineyards: Array<{ x: number; z: number; ry: number; rows: number; len: number }> = [
-    { x: -345, z: 880, ry: 0.18, rows: 10, len: 64 },
-    { x: 255, z: 1120, ry: -0.24, rows: 11, len: 72 },
-    { x: -315, z: 1935, ry: 0.1, rows: 10, len: 68 },
-    { x: 405, z: 2870, ry: -0.16, rows: 10, len: 66 },
+    { x: -345, z: 880, ry: 0.18, rows: 9, len: 62 },
+    { x: 255, z: 1120, ry: -0.24, rows: 10, len: 68 },
+    { x: -315, z: 1935, ry: 0.1, rows: 9, len: 64 },
+    { x: 405, z: 2870, ry: -0.16, rows: 9, len: 62 },
+    // Terraced hillside plots per Wave 10 spec
+    { x: -760, z: 1480, ry: 0.34, rows: 9, len: 64 },
+    { x: 740, z: 1680, ry: -0.28, rows: 9, len: 66 },
+    { x: -520, z: 3260, ry: 0.14, rows: 9, len: 62 },
+    { x: 440, z: 3380, ry: -0.2, rows: 9, len: 62 },
   ];
   for (let v = 0; v < vineyards.length; v += 1) {
     const plot = vineyards[v]!;
-    if (!isClearPlacement(plot.x, plot.z, 26)) continue;
+    if (!isClearPlacement(plot.x, plot.z, 22)) continue;
     const spacing = 4.6;
-    const totalW = plot.rows * spacing;
-    const gy = samplePoValleyHeight(plot.x, plot.z);
-    pushBox(parts, totalW + 4, 0.25, plot.len + 4, plot.x, gy + 0.12, plot.z, plot.ry, soilDark);
     const cos = Math.cos(plot.ry);
     const sin = Math.sin(plot.ry);
+    const subSegs = 3;
+    const subLen = plot.len / subSegs;
     for (let r = 0; r < plot.rows; r += 1) {
       const lx = (r - (plot.rows - 1) * 0.5) * spacing;
-      const rx = plot.x + lx * cos;
-      const rz = plot.z - lx * sin;
-      const ryHeight = samplePoValleyHeight(rx, rz);
       const col = vinePalette[(v + r) % vinePalette.length]!;
-      pushBox(parts, 1.25, 1.45, plot.len, rx, ryHeight + 0.72, rz, plot.ry, col);
+      for (let s = 0; s < subSegs; s += 1) {
+        const lz = (s - (subSegs - 1) * 0.5) * subLen;
+        const rx = plot.x + lx * cos + lz * sin;
+        const rz = plot.z - lx * sin + lz * cos;
+        if (!isClearPlacement(rx, rz, 8)) continue;
+        const ryHeight = samplePoValleyVisualY(rx, rz);
+        pushBox(parts, 2.6, 0.55, subLen * 1.02, rx, ryHeight - 0.08, rz, plot.ry, soilDark);
+        pushBox(parts, 1.25, 1.45, subLen * 0.94, rx, ryHeight + 0.68, rz, plot.ry, col);
+      }
     }
   }
 
-  // 4) Piave riverbank golden poplars, cypresses, cobble boulders, and shoreline reed tufts
+  // 4) Pond perimeter & tributary bend reed tufts (#596B3A, 0.9-1.4 m).
+  for (const pond of FARM_PONDS) {
+    const cos = Math.cos(pond.ry);
+    const sin = Math.sin(pond.ry);
+    const count = 11;
+    for (let i = 0; i < count; i += 1) {
+      const a = (i / count) * Math.PI * 2 + (rand() - 0.5) * 0.35;
+      const rMul = 0.98 + rand() * 0.14;
+      const lx = Math.cos(a) * pond.rx * rMul;
+      const lz = Math.sin(a) * pond.rz * rMul;
+      const rx = pond.cx + lx * cos - lz * sin;
+      const rz = pond.cz + lx * sin + lz * cos;
+      const ry = Math.max(samplePoValleyVisualY(rx, rz, true), samplePoValleyHeight(pond.cx, pond.cz));
+      pushReedTuft(rx, ry + 0.05, rz, 0.95 + rand() * 0.45, rand() * Math.PI * 2);
+    }
+  }
+
+  const creekLines = [
+    sampleTributarySpline(getRoggiaOvestWaypoints(getPiaveCenterZ), 4),
+    sampleTributarySpline(getCanaleEstWaypoints(getPiaveCenterZ), 4),
+  ];
+  for (const samples of creekLines) {
+    for (let i = 1; i < samples.length - 1; i += 1) {
+      if (rand() > 0.65) continue;
+      const s = samples[i]!;
+      const side = rand() < 0.5 ? -1 : 1;
+      const offset = s.halfWidth + 0.6 + rand() * 1.6;
+      const rx = s.x + s.nx * offset * side;
+      const rz = s.z + s.nz * offset * side;
+      const ry = Math.max(samplePoValleyVisualY(rx, rz, true), samplePoValleyHeight(rx, rz));
+      pushReedTuft(rx, ry + 0.04, rz, 0.95 + rand() * 0.45, rand() * Math.PI * 2);
+    }
+  }
+
+  // 5) Piave riverbank upright poplars/willows, cobble boulders, and shoreline reed tufts.
   for (let x = -1180; x <= 1280; x += 52) {
     if (Math.abs(x - 80) < 68) continue;
     const centerZ = getPiaveCenterZ(x);
     for (const bankSign of [-1, 1]) {
       const jitterX = x + (rand() - 0.5) * 24;
-      // Cobble boulders along water edge
       const rockZ = centerZ + bankSign * (108 + rand() * 22);
       const rockR = 1.2 + rand() * 1.6;
       const rock = new THREE.DodecahedronGeometry(rockR, 0);
@@ -323,33 +381,28 @@ function buildFloraVineyardsAndBanksMesh(): THREE.Mesh {
       rock.translate(jitterX, 0.28 + rockR * 0.22, rockZ);
       parts.push(colorize(rock, rockPalette[Math.floor(rand() * rockPalette.length)]!));
 
-      // Small crossed low-poly reed tufts tucked strictly along the wet shingle shoreline
       const tuftCount = 2 + (rand() < 0.45 ? 1 : 0);
       for (let t = 0; t < tuftCount; t += 1) {
         const rx = jitterX + (rand() - 0.5) * 14;
         const rz = centerZ + bankSign * (104 + rand() * 12);
-        pushReedTuft(rx, 0.26, rz, 1.1 + rand() * 0.5, rand() * Math.PI * 2);
+        pushReedTuft(rx, 0.26, rz, 1.0 + rand() * 0.45, rand() * Math.PI * 2);
       }
 
-      // Denser autumn poplars and riverside cypress accents along upper riverbank berm
-      if (rand() < 0.84) {
+      if (rand() < 0.72) {
         const px = jitterX + (rand() - 0.5) * 18;
         const pz = centerZ + bankSign * (146 + rand() * 28);
         if (Math.abs(px - railXAtZ(pz)) < 32) continue;
-        if (rand() < 0.26) {
-          addCypress(px, pz, 0.88 + rand() * 0.34);
-        } else {
-          const py = samplePoValleyHeight(px, pz);
-          const s = 0.95 + rand() * 0.58;
-          const trunk = new THREE.CylinderGeometry(0.28 * s, 0.45 * s, 4.0 * s, 5);
-          trunk.translate(px, py + 2.0 * s, pz);
-          parts.push(colorize(trunk, trunkWood));
-          const crown = new THREE.IcosahedronGeometry(3.0 * s, 0);
-          crown.scale(1.0, 1.35, 1.0);
-          crown.rotateY(rand() * Math.PI);
-          crown.translate(px, py + 6.2 * s, pz);
-          parts.push(colorize(crown, poplarPalette[Math.floor(rand() * poplarPalette.length)]!));
-        }
+        if (isNearSecondaryWater(px, pz, getPiaveCenterZ, 6)) continue;
+        const py = samplePoValleyVisualY(px, pz);
+        const s = 0.88 + rand() * 0.42;
+        const trunk = new THREE.CylinderGeometry(0.26 * s, 0.42 * s, 4.0 * s, 5);
+        trunk.translate(px, py + 1.8 * s, pz);
+        parts.push(colorize(trunk, trunkWood));
+        const crown = new THREE.IcosahedronGeometry(2.8 * s, 0);
+        crown.scale(0.85, 1.55, 0.85);
+        crown.rotateY(rand() * Math.PI);
+        crown.translate(px, py + 6.4 * s, pz);
+        parts.push(colorize(crown, poplarPalette[Math.floor(rand() * poplarPalette.length)]!));
       }
     }
   }
@@ -363,7 +416,7 @@ function appendParkedTruck(
   z: number,
   ry: number,
 ): void {
-  const gy = samplePoValleyHeight(x, z);
+  const gy = samplePoValleyVisualY(x, z);
   const cos = Math.cos(ry);
   const sin = Math.sin(ry);
   const at = (lx: number, ly: number, lz: number): [number, number, number] => [
@@ -400,7 +453,7 @@ function appendStaffCar(
   z: number,
   ry: number,
 ): void {
-  const gy = samplePoValleyHeight(x, z);
+  const gy = samplePoValleyVisualY(x, z);
   const cos = Math.cos(ry);
   const sin = Math.sin(ry);
   const at = (lx: number, ly: number, lz: number): [number, number, number] => [
@@ -443,7 +496,7 @@ function buildRoadPropsMesh(): THREE.Mesh {
     if (!isClearPlacement(tx, tz, 12)) continue;
     appendParkedTruck(parts, tx, tz, ry);
     // Wooden crates & fuel barrels beside staged trucks
-    const gy = samplePoValleyHeight(tx + 4.2, tz + 1.5);
+    const gy = samplePoValleyVisualY(tx + 4.2, tz + 1.5);
     pushBox(parts, 1.7, 1.4, 1.7, tx + 4.2, gy + 0.7, tz + 1.5, ry + 0.2, crateWood);
     pushBox(parts, 1.3, 1.1, 1.3, tx + 5.9, gy + 0.55, tz + 2.2, ry - 0.15, crateDark);
     const barrel = new THREE.CylinderGeometry(0.42, 0.42, 1.15, 7);
