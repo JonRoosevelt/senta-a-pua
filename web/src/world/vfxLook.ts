@@ -239,6 +239,58 @@ export function createEmberSparkMaterial(): THREE.MeshBasicMaterial {
   });
 }
 
+let cachedPropBlurTexture: THREE.DataTexture | null = null;
+
+function getPropBlurTexture(): THREE.DataTexture {
+  if (cachedPropBlurTexture) return cachedPropBlurTexture;
+  const size = 128;
+  const data = new Uint8Array(size * size * 4);
+  const half = size * 0.5;
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      const dx = (x + 0.5 - half) / half;
+      const dy = (y + 0.5 - half) / half;
+      const r = Math.hypot(dx, dy);
+      const idx = (y * size + x) * 4;
+      if (r < 0.14 || r > 0.98) {
+        data[idx + 3] = 0;
+        continue;
+      }
+      const theta = Math.atan2(dy, dx);
+      const innerFade = THREE.MathUtils.smoothstep(r, 0.14, 0.28);
+      const outerFade = 1 - THREE.MathUtils.smoothstep(r, 0.92, 0.98);
+      const streak = 0.52 + 0.48 * Math.pow(0.5 + 0.5 * Math.cos(theta * 4), 2);
+      const tipRing =
+        THREE.MathUtils.smoothstep(r, 0.85, 0.9) * (1 - THREE.MathUtils.smoothstep(r, 0.93, 0.97));
+      const baseR = THREE.MathUtils.lerp(28, 224, tipRing * 0.78);
+      const baseG = THREE.MathUtils.lerp(31, 176, tipRing * 0.78);
+      const baseB = THREE.MathUtils.lerp(34, 32, tipRing * 0.78);
+      const alpha = innerFade * outerFade * (0.48 * streak + 0.34 * tipRing);
+      data[idx] = Math.round(baseR);
+      data[idx + 1] = Math.round(baseG);
+      data[idx + 2] = Math.round(baseB);
+      data[idx + 3] = Math.round(THREE.MathUtils.clamp(alpha, 0, 1) * 255);
+    }
+  }
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  cachedPropBlurTexture = tex;
+  return tex;
+}
+
+export function createPropBlurMaterial(initialOpacity = 0.42): THREE.MeshBasicMaterial {
+  return new THREE.MeshBasicMaterial({
+    map: getPropBlurTexture(),
+    transparent: true,
+    opacity: initialOpacity,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+}
+
 const SMOKE_BILLBOARD_VERT = /* glsl */ `
 #include <fog_pars_vertex>
 uniform vec3 uSunDir;

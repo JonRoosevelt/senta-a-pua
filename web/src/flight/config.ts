@@ -63,8 +63,9 @@ export const FLIGHT_CONFIG = {
   lookSpeedDegPerSec: 340, // ~ Godot LOOK_SPEED 6 rad/s
 
   // Propeller animation
-  propIdleRadPerSec: 10,
-  propDriveRadPerSec: 46,
+  propIdleRadPerSec: 5.5,
+  propDriveRadPerSec: 40,
+  propAirspeedRadPerSec: 22,
 } as const;
 
 export function hudSpeedMph(speedMetersPerSecond: number): number {

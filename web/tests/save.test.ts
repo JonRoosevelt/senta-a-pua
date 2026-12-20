@@ -408,23 +408,23 @@ describe('Checkpoint registry parity (Appendix A)', () => {
       spawnAirborne: true,
     });
     expect(CheckpointRegistry.getById('navigate')).toMatchObject({
-      spawnPosition: { x: 0, y: 100, z: 2500 },
+      spawnPosition: { x: 0, y: 100, z: 1150 },
       spawnRotationDeg: { x: 0, y: 180, z: 0 },
       spawnSpeed: 60,
     });
     const targetRunDef = CheckpointRegistry.getById('target_run')!;
     expect(targetRunDef).toMatchObject({
-      spawnPosition: { x: 80, y: 100, z: 3300 },
-      spawnRotationDeg: { x: 0, y: 0, z: 0 },
+      spawnPosition: { x: 80, y: 100, z: 1600 },
+      spawnRotationDeg: { x: 0, y: 180, z: 0 },
       spawnSpeed: 60,
       spawnAirborne: true,
     });
-    // Spawn faces the bridge (80, 2450), ~850 m out, outside the 750 m suppress gate.
+    // Spawn faces +Z (yaw 180) toward the bridge (80, 2450), 850 m south, outside the 750 m suppress gate.
     expect(targetRunDef.spawnPosition.x).toBe(80);
-    expect(targetRunDef.spawnPosition.z - 2450).toBe(850);
-    expect(Math.abs(targetRunDef.spawnRotationDeg.y)).toBe(0);
+    expect(2450 - targetRunDef.spawnPosition.z).toBe(850);
+    expect(Math.abs(targetRunDef.spawnRotationDeg.y)).toBe(180);
     expect(CheckpointRegistry.getById('egress')).toMatchObject({
-      spawnPosition: { x: 0, y: 100, z: 4200 },
+      spawnPosition: { x: 80, y: 145, z: 2050 },
       spawnRotationDeg: { x: 0, y: 0, z: 0 },
     });
     expect(CheckpointRegistry.getById('return_to_base')).toMatchObject({

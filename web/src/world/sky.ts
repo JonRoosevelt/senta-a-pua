@@ -64,3 +64,11 @@ export function createSkyDome(sunDirection: THREE.Vector3): THREE.Mesh {
   mesh.renderOrder = -10;
   return mesh;
 }
+
+export function updateSkySunDirection(skyDome: THREE.Mesh, sunDir: THREE.Vector3): void {
+  const mat = skyDome.material as THREE.ShaderMaterial;
+  const uniform = mat.uniforms?.uSunDir as { value: THREE.Vector3 } | undefined;
+  if (uniform) {
+    uniform.value.copy(sunDir).normalize();
+  }
+}

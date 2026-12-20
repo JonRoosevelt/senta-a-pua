@@ -193,6 +193,7 @@ export interface CombatStats {
   roundsHit: number;
   bombsDropped: number;
   bombsHit: number;
+  enemyShotsFired: number;
   minIntegrityPct: number;
 }
 
@@ -203,6 +204,7 @@ function createCombatStats(): CombatStats {
     roundsHit: 0,
     bombsDropped: 0,
     bombsHit: 0,
+    enemyShotsFired: 0,
     minIntegrityPct: 100,
   };
 }
@@ -234,6 +236,7 @@ export interface CombatState {
   trucksStarted: boolean;
   timeSec: number;
   nextEventId: number;
+  lastEnemyShotPos: Vec3;
   stats: CombatStats;
 }
 
@@ -443,6 +446,7 @@ export function createCombatState(): CombatState {
     trucksStarted: false,
     timeSec: 0,
     nextEventId: 1,
+    lastEnemyShotPos: { x: 0, y: 0, z: 0 },
     stats: createCombatStats(),
   };
 }
@@ -474,6 +478,9 @@ export function resetCombatState(combat: CombatState): void {
   combat.trucksStarted = false;
   combat.timeSec = 0;
   combat.nextEventId = 1;
+  combat.lastEnemyShotPos.x = 0;
+  combat.lastEnemyShotPos.y = 0;
+  combat.lastEnemyShotPos.z = 0;
   combat.stats = createCombatStats();
 }
 

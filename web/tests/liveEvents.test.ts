@@ -330,6 +330,8 @@ describe('Scripted mid-flight events (recon callouts, smoke beacons, flak barrag
     // Queued callouts drain in order: train sighting, then the Flak observed-fire warning.
     const heard = new Set<string>();
     for (let i = 0; i < 60 * 12 && session.flow.radio !== null; i += 1) {
+      state.player.pos.z = 1000;
+      state.player.prevPos.z = 1000;
       session.step(FIXED_DT, makeInput());
       if (session.flow.radio) heard.add(session.flow.radio.text);
     }
@@ -338,8 +340,8 @@ describe('Scripted mid-flight events (recon callouts, smoke beacons, flak barrag
     expect(session.flow.radio).toBeNull();
     expect(session.flow.state).toBe('NAVIGATE');
 
-    // Reach the IP: TARGET_RUN; after the recon delay the north-bank beacon lights up.
-    teleportAir(session, 0, 100, 3500, 180);
+    // Reach the IP south of the bridge: TARGET_RUN; after the recon delay the north-bank beacon lights up.
+    teleportAir(session, 0, 100, 1600, 180);
     state.player.speed = 25;
     state.player.throttle = 0.35;
     state.player.velocity = { x: 0, y: 0, z: 25 };
@@ -358,6 +360,8 @@ describe('Scripted mid-flight events (recon callouts, smoke beacons, flak barrag
     // The wingmen's target chatter follows.
     let heardWingTarget = false;
     for (let i = 0; i < 60 * 10 && !heardWingTarget; i += 1) {
+      state.player.pos.z = 1600;
+      state.player.prevPos.z = 1600;
       session.step(FIXED_DT, makeInput());
       if (session.flow.radio?.text === RADIO_LINES.wingTarget.text) heardWingTarget = true;
     }

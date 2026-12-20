@@ -27,6 +27,9 @@ export const SFX_AUDIO_MANIFEST = {
   explosionHeavy: '/audio/sfx/explosion_heavy.mp3',
   explosionMedium: '/audio/sfx/explosion_medium.mp3',
   flakBurst: '/audio/sfx/flak_burst.mp3',
+  enemyCannon: '/audio/sfx/enemy_cannon.mp3',
+  bf109Engine: '/audio/sfx/bf109_engine.mp3',
+  bombWhistle: '/audio/sfx/bomb_whistle.mp3',
 } as const;
 
 export type SfxKey = keyof typeof SFX_AUDIO_MANIFEST;

@@ -94,8 +94,9 @@ import { getStateLabel, isMissionState } from './states.ts';
 
 export type SimEvent =
   | { type: 'volley' }
+  | { type: 'enemy_fire'; pos: Vec3; distance?: number }
   | { type: 'bomb_drop' }
-  | { type: 'explosion'; kind: ExplosionKind; distance?: number }
+  | { type: 'explosion'; kind: ExplosionKind; distance?: number; pos?: Vec3 }
   | { type: 'radio'; id: string; serial?: number }
   | { type: 'player_crash' }
   | { type: 'mission_complete' }
@@ -194,6 +195,7 @@ export class MissionSession {
   private checkpointHudRevision = 0;
   private debrief: DebriefSummary | null = null;
   private lastVolleys = 0;
+  private lastEnemyShots = 0;
   private lastBombs = 0;
   private lastExplosionId = 0;
   private lastRadioSerial = 0;
@@ -601,6 +603,7 @@ export class MissionSession {
     this.rngSeed = m.rngSeed;
     this.rng = createRng(this.rngSeed);
     this.lastVolleys = 0;
+    this.lastEnemyShots = 0;
     this.lastBombs = 0;
     this.lastExplosionId = this.combat.nextEventId;
 
@@ -919,11 +922,25 @@ export class MissionSession {
       this.lastBombs = stats.bombsDropped;
     }
     const playerPos = this.state.player.pos;
+    if (stats.enemyShotsFired > this.lastEnemyShots) {
+      const fired = Math.min(3, stats.enemyShotsFired - this.lastEnemyShots);
+      const shot = this.combat.lastEnemyShotPos;
+      const distance = Math.hypot(shot.x - playerPos.x, shot.y - playerPos.y, shot.z - playerPos.z);
+      for (let i = 0; i < fired; i += 1) {
+        this.emit({ type: 'enemy_fire', pos: { x: shot.x, y: shot.y, z: shot.z }, distance });
+      }
+      this.lastEnemyShots = stats.enemyShotsFired;
+    }
     for (const e of this.combat.explosions) {
       if (e.id >= eventIdBefore && e.id > this.lastExplosionId) {
         this.lastExplosionId = e.id;
         const distance = Math.hypot(e.pos.x - playerPos.x, e.pos.y - playerPos.y, e.pos.z - playerPos.z);
-        this.emit({ type: 'explosion', kind: e.kind, distance });
+        this.emit({
+          type: 'explosion',
+          kind: e.kind,
+          distance,
+          pos: { x: e.pos.x, y: e.pos.y, z: e.pos.z },
+        });
       }
     }
     if (this.flow.radioSerial > this.lastRadioSerial) {
@@ -1074,6 +1091,7 @@ export class MissionSession {
     this.rngSeed = m.rngSeed;
     this.rng = createRng(this.rngSeed);
     this.lastVolleys = 0;
+    this.lastEnemyShots = 0;
     this.lastBombs = 0;
     this.lastExplosionId = this.combat.nextEventId;
 

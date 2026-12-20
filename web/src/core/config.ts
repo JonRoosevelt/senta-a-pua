@@ -17,7 +17,7 @@ export const WORLD_CONFIG = {
   landmarks: {
     formationPoint: { x: 0, y: 80, z: 975.778 } as Vec3,
     formationRadius: 200,
-    ipPoint: { x: 0, y: 80, z: 3500 } as Vec3,
+    ipPoint: { x: 0, y: 80, z: 1600 } as Vec3,
     piaveBridgePos: { x: 80, y: 0, z: 2450 } as Vec3,
   },
   mission: {
