@@ -11,10 +11,12 @@ import { createP47Proxy } from './p47Proxy.ts';
 import { createPiaveRiverAndBridge, updatePiaveWater } from './piave.ts';
 import {
   createDolomitesRing,
+  createEmptyWorldPropPlacements,
   createGermanScrambleStrip,
   createItalianVillages,
   createPoValleyTerrain,
   createWindingRoads,
+  type WorldPropPlacements,
 } from './poValley.ts';
 import { createRunwayGroup } from './runway.ts';
 import { createSkyDome } from './sky.ts';
@@ -23,6 +25,36 @@ export interface WorldSceneOptions {
   shadowMapSize?: number;
   mobile?: boolean;
 }
+
+function retireFallbackObject(target: THREE.Object3D | null): void {
+  if (!target) return;
+  target.visible = false;
+  target.parent?.remove(target);
+  const geometries = new Set<THREE.BufferGeometry>();
+  const materials = new Set<THREE.Material>();
+  target.traverse((child) => {
+    if (child instanceof THREE.Mesh) {
+      geometries.add(child.geometry);
+      const mats = Array.isArray(child.material) ? child.material : [child.material];
+      for (const m of mats) materials.add(m);
+    }
+  });
+  for (const g of geometries) g.dispose();
+  for (const m of materials) m.dispose();
+}
+
+const INSTANCED_SCENERY_KEYS: ReadonlyArray<keyof WorldPropPlacements> = [
+  'church01',
+  'house01',
+  'village_building',
+  'church',
+  'farmhouse',
+  'ammo_depot',
+  'bunker',
+  'boxes01',
+  'barrel01',
+  'barricade01',
+];
 
 function createPropBlurDisc(): THREE.Mesh {
   const geo = new THREE.CircleGeometry(1.82, 20);
@@ -136,21 +168,69 @@ export class PoValleyWorldScene {
       }
     });
 
+    const propPlacements = createEmptyWorldPropPlacements();
     const terrain = createPoValleyTerrain();
     this.scene.add(terrain);
     this.dolomitesRing = createDolomitesRing();
     this.scene.add(this.dolomitesRing);
     this.scene.add(createWindingRoads());
-    this.scene.add(createItalianVillages());
-    this.scene.add(createGermanScrambleStrip());
+    const villagesGroup = createItalianVillages(propPlacements);
+    this.scene.add(villagesGroup);
+    const scrambleFallback = createGermanScrambleStrip(propPlacements);
+    this.scene.add(scrambleFallback);
     this.scene.add(createRunwayGroup());
-    const airfieldGroup = createAirfieldStructures(assetLoader);
+    const airfieldGroup = createAirfieldStructures(assetLoader, propPlacements);
     this.windsock = airfieldGroup.getObjectByName('airfield_windsock') ?? null;
     this.scene.add(airfieldGroup);
     this.scene.add(createAutumnFoliage());
-    this.scene.add(createCountryside());
+    const countrysideGroup = createCountryside(propPlacements);
+    this.scene.add(countrysideGroup);
     this.piaveGroup = createPiaveRiverAndBridge(assetLoader, sunDir);
     this.scene.add(this.piaveGroup);
+
+    const instancedScenery = new THREE.Group();
+    instancedScenery.name = 'world_instanced_scenery';
+    this.scene.add(instancedScenery);
+
+    const sceneryLoads = new Map<keyof WorldPropPlacements, Promise<THREE.InstancedMesh | null>>();
+    for (const key of INSTANCED_SCENERY_KEYS) {
+      sceneryLoads.set(
+        key,
+        assetLoader.loadInstancedAsset(key, propPlacements[key], instancedScenery, undefined, {
+          name: `scenery_${key}`,
+          castShadow: true,
+          receiveShadow: true,
+          frustumCulled: false,
+          matteClamp: true,
+        }),
+      );
+    }
+
+    const retireWhenLoaded = (
+      keys: ReadonlyArray<keyof WorldPropPlacements>,
+      fallback: THREE.Object3D | null,
+    ) => {
+      if (!fallback) return;
+      void Promise.all(keys.map((k) => sceneryLoads.get(k)!)).then((results) => {
+        if (results.every((mesh) => mesh !== null)) {
+          retireFallbackObject(fallback);
+        }
+      });
+    };
+
+    retireWhenLoaded(
+      ['house01', 'village_building', 'church'],
+      villagesGroup.getObjectByName('villages_procedural_fallback') ?? null,
+    );
+    retireWhenLoaded(
+      ['farmhouse'],
+      countrysideGroup.getObjectByName('countryside_farmhouses') ?? null,
+    );
+    retireWhenLoaded(['ammo_depot', 'boxes01'], scrambleFallback);
+    retireWhenLoaded(
+      ['church01', 'house01', 'boxes01', 'barrel01', 'barricade01'],
+      airfieldGroup.getObjectByName('airfield_arch_props_fallback') ?? null,
+    );
 
     this.mobile = options?.mobile ?? false;
     this.atmosphere = createAtmosphere(sunDir);

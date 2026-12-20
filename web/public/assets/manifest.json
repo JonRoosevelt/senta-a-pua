@@ -104,6 +104,149 @@
         0,
         0
       ]
+    },
+    "house01": {
+      "url": "./assets/house01.glb",
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "rotationDeg": [
+        0,
+        0,
+        0
+      ]
+    },
+    "village_building": {
+      "url": "./assets/village_building.glb",
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "rotationDeg": [
+        0,
+        0,
+        0
+      ]
+    },
+    "farmhouse": {
+      "url": "./assets/farmhouse.glb",
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "rotationDeg": [
+        0,
+        0,
+        0
+      ]
+    },
+    "church": {
+      "url": "./assets/church.glb",
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "rotationDeg": [
+        0,
+        0,
+        0
+      ]
+    },
+    "church01": {
+      "url": "./assets/church01.glb",
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "rotationDeg": [
+        0,
+        0,
+        0
+      ]
+    },
+    "hangar02": {
+      "url": "./assets/hangar02.glb",
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "rotationDeg": [
+        0,
+        0,
+        0
+      ]
+    },
+    "ammo_depot": {
+      "url": "./assets/ammo_depot.glb",
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "rotationDeg": [
+        0,
+        0,
+        0
+      ]
+    },
+    "bunker": {
+      "url": "./assets/bunker.glb",
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "rotationDeg": [
+        0,
+        0,
+        0
+      ]
+    },
+    "barrel01": {
+      "url": "./assets/barrel01.glb",
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "rotationDeg": [
+        0,
+        0,
+        0
+      ]
+    },
+    "boxes01": {
+      "url": "./assets/boxes01.glb",
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "rotationDeg": [
+        0,
+        0,
+        0
+      ]
+    },
+    "barricade01": {
+      "url": "./assets/barricade01.glb",
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "rotationDeg": [
+        0,
+        0,
+        0
+      ]
     }
   }
 }

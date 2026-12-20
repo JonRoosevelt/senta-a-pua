@@ -20,6 +20,21 @@ export interface LoadedAssetResult {
   source: 'glb' | 'proxy';
 }
 
+export interface InstancedAssetTransform {
+  pos: { x: number; y: number; z: number };
+  rotY: number;
+  scale?: number | { x: number; y: number; z: number };
+}
+
+export interface InstancedAssetOptions {
+  name?: string;
+  castShadow?: boolean;
+  receiveShadow?: boolean;
+  frustumCulled?: boolean;
+  matteClamp?: boolean;
+  onLoaded?: (mesh: THREE.InstancedMesh) => void;
+}
+
 interface QueuedLoadTask {
   id: string;
   priority: number;
@@ -31,15 +46,39 @@ interface QueuedLoadTask {
 const ASSET_LOAD_PRIORITY: Readonly<Record<string, number>> = {
   p47: 0,
   hangar01: 1,
-  tower: 2,
-  railway_bridge: 3,
-  bf109: 4,
-  flak88: 5,
-  steam_train: 6,
-  boxcar: 7,
+  hangar02: 2,
+  tower: 3,
+  railway_bridge: 4,
+  bf109: 5,
+  flak88: 6,
+  steam_train: 7,
+  boxcar: 8,
+  church01: 9,
+  house01: 10,
+  village_building: 11,
+  church: 12,
+  farmhouse: 13,
+  ammo_depot: 14,
+  bunker: 15,
+  boxes01: 16,
+  barrel01: 17,
+  barricade01: 18,
 };
 
 const HERO_AIRCRAFT_IDS = new Set(['p47', 'bf109']);
+const MATTE_SCENERY_IDS = new Set([
+  'house01',
+  'village_building',
+  'farmhouse',
+  'church',
+  'church01',
+  'hangar02',
+  'ammo_depot',
+  'bunker',
+  'barrel01',
+  'boxes01',
+  'barricade01',
+]);
 const GLASS_NAME_RE = /glass|canopy|windshield|cockpit_glass/i;
 
 function applyHeroMatteClamp(meshName: string, material: THREE.Material): void {
@@ -75,6 +114,42 @@ function applyHeroMatteClamp(meshName: string, material: THREE.Material): void {
     };
   }
   material.needsUpdate = true;
+}
+
+function applySceneryMatteClamp(material: THREE.Material): void {
+  if (!(material instanceof THREE.MeshStandardMaterial)) return;
+  if (material.userData.sceneryMatteClamped) return;
+  material.userData.sceneryMatteClamped = true;
+  material.roughness = Math.max(material.roughness, 0.8);
+  material.metalness = Math.min(material.metalness, 0.1);
+  if (material instanceof THREE.MeshPhysicalMaterial) {
+    material.clearcoat = 0;
+  }
+  if (material.roughnessMap || material.metalnessMap) {
+    material.customProgramCacheKey = () => 'scenery-matte-clamp-v11';
+    material.onBeforeCompile = (shader) => {
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <roughnessmap_fragment>',
+          '#include <roughnessmap_fragment>\nroughnessFactor = max(roughnessFactor, 0.80);',
+        )
+        .replace(
+          '#include <metalnessmap_fragment>',
+          '#include <metalnessmap_fragment>\nmetalnessFactor = min(metalnessFactor, 0.10);',
+        );
+    };
+  }
+  material.needsUpdate = true;
+}
+
+function findPrimaryMesh(root: THREE.Object3D): THREE.Mesh | null {
+  let found: THREE.Mesh | null = null;
+  root.traverse((child) => {
+    if (!found && child instanceof THREE.Mesh) {
+      found = child;
+    }
+  });
+  return found;
 }
 
 function optimizeMaterialForMobile(material: THREE.Material): void {
@@ -149,11 +224,86 @@ export class AssetLoader {
     id: string,
     createProxy: () => THREE.Object3D,
   ): Promise<LoadedAssetResult> {
-    const manifest = await this.loadManifest();
-    const entry = manifest?.assets[id];
-    if (!entry?.url) {
+    const template = await this.loadTemplate(id);
+    if (!template) {
       return { object: createProxy(), source: 'proxy' };
     }
+    // Object3D.clone(true) shares underlying GPU geometry, materials, and textures.
+    return { object: template.clone(true), source: 'glb' };
+  }
+
+  async loadInstancedAsset(
+    id: string,
+    transforms: ReadonlyArray<InstancedAssetTransform>,
+    parent: THREE.Object3D,
+    fallback?: THREE.Object3D | ReadonlyArray<THREE.Object3D>,
+    options?: InstancedAssetOptions,
+  ): Promise<THREE.InstancedMesh | null> {
+    if (transforms.length === 0) return null;
+    const template = await this.loadTemplate(id);
+    if (!template) return null;
+
+    template.updateMatrixWorld(true);
+    const sourceMesh = findPrimaryMesh(template);
+    if (!sourceMesh) return null;
+
+    const rawMat = Array.isArray(sourceMesh.material)
+      ? sourceMesh.material[0]
+      : sourceMesh.material;
+    if (!rawMat) return null;
+
+    if (options?.matteClamp ?? true) {
+      applySceneryMatteClamp(rawMat);
+    }
+
+    const instanced = new THREE.InstancedMesh(sourceMesh.geometry, rawMat, transforms.length);
+    instanced.name = options?.name ?? `instanced_${id}`;
+    instanced.castShadow = options?.castShadow ?? true;
+    instanced.receiveShadow = options?.receiveShadow ?? true;
+    instanced.frustumCulled = options?.frustumCulled ?? false;
+
+    const meshLocalMatrix = sourceMesh.matrixWorld;
+    const hasMeshMatrix = !meshLocalMatrix.equals(new THREE.Matrix4());
+    const dummy = new THREE.Object3D();
+    const composed = new THREE.Matrix4();
+
+    for (let i = 0; i < transforms.length; i += 1) {
+      const t = transforms[i]!;
+      dummy.position.set(t.pos.x, t.pos.y, t.pos.z);
+      dummy.rotation.set(0, t.rotY, 0);
+      if (typeof t.scale === 'number') {
+        dummy.scale.setScalar(t.scale);
+      } else if (t.scale) {
+        dummy.scale.set(t.scale.x, t.scale.y, t.scale.z);
+      } else {
+        dummy.scale.set(1, 1, 1);
+      }
+      dummy.updateMatrix();
+      if (hasMeshMatrix) {
+        composed.multiplyMatrices(dummy.matrix, meshLocalMatrix);
+        instanced.setMatrixAt(i, composed);
+      } else {
+        instanced.setMatrixAt(i, dummy.matrix);
+      }
+    }
+    instanced.instanceMatrix.needsUpdate = true;
+
+    parent.add(instanced);
+
+    if (fallback) {
+      const list = Array.isArray(fallback) ? fallback : [fallback];
+      for (const fb of list) {
+        fb.visible = false;
+      }
+    }
+    options?.onLoaded?.(instanced);
+    return instanced;
+  }
+
+  private async loadTemplate(id: string): Promise<THREE.Object3D | null> {
+    const manifest = await this.loadManifest();
+    const entry = manifest?.assets[id];
+    if (!entry?.url) return null;
 
     try {
       let templateReq = this.templateCache.get(id);
@@ -161,12 +311,10 @@ export class AssetLoader {
         templateReq = this.enqueueTemplateLoad(id, entry);
         this.templateCache.set(id, templateReq);
       }
-      const template = await templateReq;
-      // Object3D.clone(true) shares underlying GPU geometry, materials, and textures.
-      return { object: template.clone(true), source: 'glb' };
+      return await templateReq;
     } catch {
       this.templateCache.delete(id);
-      return { object: createProxy(), source: 'proxy' };
+      return null;
     }
   }
 
@@ -224,6 +372,7 @@ export class AssetLoader {
     }
 
     const isHeroAircraft = HERO_AIRCRAFT_IDS.has(id);
+    const isMatteScenery = MATTE_SCENERY_IDS.has(id);
     const visitedMaterials = new Set<THREE.Material>();
     scene.traverse((child) => {
       if (child instanceof THREE.Mesh) {
@@ -235,6 +384,8 @@ export class AssetLoader {
           visitedMaterials.add(mat);
           if (isHeroAircraft) {
             applyHeroMatteClamp(child.name, mat);
+          } else if (isMatteScenery) {
+            applySceneryMatteClamp(mat);
           }
           if (this.mobile) {
             optimizeMaterialForMobile(mat);

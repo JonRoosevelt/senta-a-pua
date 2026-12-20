@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { RAIL_PATH, RAIL_POINTS, railLength, railPoseAt, sAtZ } from '../combat/railPath.ts';
+import { WORLD_CONFIG } from '../core/config.ts';
+import { PALETTE } from '../render/palette.ts';
 import { samplePoValleyHeight } from './poValley.ts';
 
 const BRIDGE_DECK_RAIL_Y = 15.16;
@@ -222,6 +224,13 @@ function buildEmbankmentAndPolesMesh(): THREE.Mesh {
     appendColoredBox(positions, colors, 0.16, 0.22, 0.16, px + ux, py + 6.1, pz + uz, pose.headingRad, insulatorCol);
     appendColoredBox(positions, colors, 0.16, 0.22, 0.16, px - ux, py + 6.1, pz - uz, pose.headingRad, insulatorCol);
   }
+
+  // Merge both stone Piave river abutments into railway_embankment (-1 DC).
+  const abutmentCol = new THREE.Color(PALETTE.bridgePier);
+  const bridgeX = WORLD_CONFIG.landmarks.piaveBridgePos.x;
+  const abutmentH = 16.0 + 1.4;
+  appendColoredBox(positions, colors, 24, abutmentH, 24, bridgeX, abutmentH * 0.5, ABUTMENT_SOUTH_Z, 0, abutmentCol);
+  appendColoredBox(positions, colors, 24, abutmentH, 24, bridgeX, abutmentH * 0.5, ABUTMENT_NORTH_Z, 0, abutmentCol);
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));

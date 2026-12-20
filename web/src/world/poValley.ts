@@ -1,15 +1,46 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { LIVE_EVENTS_CONFIG, TARGETS_CONFIG } from '../combat/config.ts';
 import { railXAtZ } from '../combat/railPath.ts';
 import { WORLD_CONFIG } from '../core/config.ts';
+import type { InstancedAssetTransform } from '../render/assetLoader.ts';
 import { PALETTE } from '../render/palette.ts';
 import {
   distanceToCreeks,
+  isNearSecondaryWater,
   sampleSecondaryWaterCarve,
 } from './waterways.ts';
 import { getPiaveCenterZ, samplePoValleyHeight } from './poValleyHeight.ts';
 
 export { getPiaveCenterZ, samplePoValleyHeight } from './poValleyHeight.ts';
+
+export interface WorldPropPlacements {
+  house01: InstancedAssetTransform[];
+  village_building: InstancedAssetTransform[];
+  farmhouse: InstancedAssetTransform[];
+  church: InstancedAssetTransform[];
+  church01: InstancedAssetTransform[];
+  ammo_depot: InstancedAssetTransform[];
+  bunker: InstancedAssetTransform[];
+  barrel01: InstancedAssetTransform[];
+  boxes01: InstancedAssetTransform[];
+  barricade01: InstancedAssetTransform[];
+}
+
+export function createEmptyWorldPropPlacements(): WorldPropPlacements {
+  return {
+    house01: [],
+    village_building: [],
+    farmhouse: [],
+    church: [],
+    church01: [],
+    ammo_depot: [],
+    bunker: [],
+    barrel01: [],
+    boxes01: [],
+    barricade01: [],
+  };
+}
 
 const TERRAIN_SIZE = 9600;
 const TERRAIN_SEGMENTS = 128;
@@ -56,6 +87,23 @@ export function samplePoValleyVisualY(x: number, z: number, includeCarve = false
     return hA + u * (hD - hA) + v * (hB - hA);
   }
   return hC + (1 - u) * (hB - hC) + (1 - v) * (hD - hC);
+}
+
+export function sampleGroundedY(
+  x: number,
+  z: number,
+  footprintRadius = 4.5,
+  sink = 0.18,
+): number {
+  const c = samplePoValleyVisualY(x, z);
+  const minCorner = Math.min(
+    c,
+    samplePoValleyVisualY(x - footprintRadius, z - footprintRadius),
+    samplePoValleyVisualY(x + footprintRadius, z - footprintRadius),
+    samplePoValleyVisualY(x - footprintRadius, z + footprintRadius),
+    samplePoValleyVisualY(x + footprintRadius, z + footprintRadius),
+  );
+  return minCorner - sink;
 }
 
 export function createPoValleyTerrain(): THREE.Mesh {
@@ -721,10 +769,14 @@ export function createDolomitesRing(): THREE.Group {
   return group;
 }
 
-export function createItalianVillages(): THREE.Group {
+export function createItalianVillages(placements?: WorldPropPlacements): THREE.Group {
   const group = new THREE.Group();
+  group.name = 'italian_villages';
+  const fallbackGroup = new THREE.Group();
+  fallbackGroup.name = 'villages_procedural_fallback';
   const rand = seededRand(19441108);
 
+  type VillageRole = 'church' | 'village_building' | 'house01';
   interface HouseSpec {
     x: number;
     z: number;
@@ -732,55 +784,83 @@ export function createItalianVillages(): THREE.Group {
     h: number;
     d: number;
     ry: number;
-    isTower: boolean;
+    scale: number;
+    role: VillageRole;
   }
 
   const houses: HouseSpec[] = [];
   const villages = [
-    { cx: -165, cz: 2155, count: 20, spreadX: 115, spreadZ: 85 },
-    { cx: 270, cz: 2745, count: 22, spreadX: 135, spreadZ: 95 },
-    { cx: -210, cz: 940, count: 16, spreadX: 95, spreadZ: 85 },
-    { cx: -360, cz: 2660, count: 18, spreadX: 100, spreadZ: 82 },
+    { cx: -165, cz: 2155, houses: 5, townBuildings: 2, spreadX: 112, spreadZ: 82 },
+    { cx: 270, cz: 2745, houses: 5, townBuildings: 2, spreadX: 128, spreadZ: 92 },
+    { cx: -210, cz: 940, houses: 4, townBuildings: 2, spreadX: 94, spreadZ: 82 },
+    { cx: -360, cz: 2660, houses: 4, townBuildings: 2, spreadX: 98, spreadZ: 80 },
   ];
 
+  const isSpotClear = (hx: number, hz: number, minGap: number): boolean => {
+    if (Math.abs(hx - WORLD_CONFIG.landmarks.piaveBridgePos.x) < 48 && hz > 2020 && hz < 2880) {
+      return false;
+    }
+    if (Math.abs(hz - getPiaveCenterZ(hx)) < 172) return false;
+    if (Math.abs(hx - railXAtZ(hz)) < 32) return false;
+    if (isNearSecondaryWater(hx, hz, getPiaveCenterZ, 10)) return false;
+    for (const flak of TARGETS_CONFIG.flakPositions) {
+      if (Math.hypot(hx - flak.pos.x, hz - flak.pos.z) < 34) return false;
+    }
+    for (const existing of houses) {
+      if (Math.hypot(hx - existing.x, hz - existing.z) < minGap) return false;
+    }
+    return true;
+  };
+
   for (const v of villages) {
+    const churchRy = rand() * 0.6 - 0.3;
+    const churchScale = 0.96 + rand() * 0.12;
     houses.push({
       x: v.cx,
       z: v.cz,
       w: 5.4,
       h: 17.5,
       d: 5.4,
-      ry: rand() * 0.4,
-      isTower: true,
+      ry: churchRy,
+      scale: churchScale,
+      role: 'church',
     });
 
-    for (let i = 0; i < v.count; i += 1) {
-      for (let attempt = 0; attempt < 6; attempt += 1) {
-        const angle = (i / v.count) * Math.PI * 2 + (rand() - 0.5) * 0.85;
-        const dist = 3 + Math.sqrt(rand()) * 20;
+    const totalRing = v.townBuildings + v.houses;
+    for (let i = 0; i < totalRing; i += 1) {
+      const isTown = i < v.townBuildings;
+      const role: VillageRole = isTown ? 'village_building' : 'house01';
+      for (let attempt = 0; attempt < 12; attempt += 1) {
+        const angle = (i / totalRing) * Math.PI * 2 + (rand() - 0.5) * 0.72;
+        const dist = isTown ? 5.5 + rand() * 6.5 : 8.5 + Math.sqrt(rand()) * 14;
         const hx = v.cx + Math.cos(angle) * dist * (v.spreadX / 24);
         const hz = v.cz + Math.sin(angle) * dist * (v.spreadZ / 24);
-        if (Math.abs(hx - WORLD_CONFIG.landmarks.piaveBridgePos.x) < 42 && hz > 2020 && hz < 2880) continue;
-        if (Math.abs(hz - getPiaveCenterZ(hx)) < 168) continue;
-        let overlaps = false;
-        for (const existing of houses) {
-          if (Math.hypot(hx - existing.x, hz - existing.z) < 11.5) {
-            overlaps = true;
-            break;
-          }
-        }
-        if (overlaps) continue;
+        if (!isSpotClear(hx, hz, isTown ? 17.5 : 15.5)) continue;
+        const scale = isTown ? 0.9 + rand() * 0.2 : 0.88 + rand() * 0.28;
         houses.push({
           x: hx,
           z: hz,
-          w: 7 + rand() * 5.5,
-          h: 5.2 + rand() * 4.2,
-          d: 6.5 + rand() * 4.5,
-          ry: (Math.floor(rand() * 4) * Math.PI) / 2 + (rand() - 0.5) * 0.25,
-          isTower: false,
+          w: (isTown ? 9.8 : 10.0) * scale,
+          h: (isTown ? 10.2 : 6.6) * scale,
+          d: (isTown ? 10.6 : 7.2) * scale,
+          ry: (Math.floor(rand() * 4) * Math.PI) / 2 + (rand() - 0.5) * 0.3,
+          scale,
+          role,
         });
         break;
       }
+    }
+  }
+
+  if (placements) {
+    for (const h of houses) {
+      const radius = h.role === 'house01' ? 4.5 * h.scale : 5.2 * h.scale;
+      const transform: InstancedAssetTransform = {
+        pos: { x: h.x, y: sampleGroundedY(h.x, h.z, radius, 0.18), z: h.z },
+        rotY: h.ry,
+        scale: h.scale,
+      };
+      placements[h.role].push(transform);
     }
   }
 
@@ -796,7 +876,6 @@ export function createItalianVillages(): THREE.Group {
   wallsMesh.castShadow = true;
   wallsMesh.receiveShadow = true;
 
-  // Pitched prism roof (4-sided cone rotated 45 deg forms a clean hipped Italian roof)
   const roofGeo = new THREE.ConeGeometry(0.78, 1, 4);
   roofGeo.rotateY(Math.PI / 4);
   roofGeo.translate(0, 0.5, 0);
@@ -810,7 +889,6 @@ export function createItalianVillages(): THREE.Group {
   roofsMesh.castShadow = true;
   roofsMesh.receiveShadow = true;
 
-  // Olive-green shutters + pale stone foundation plinths (2 instances per house, vertex-colored via setColorAt)
   const trimGeo = new THREE.BoxGeometry(1, 1, 1);
   const trimMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -844,7 +922,7 @@ export function createItalianVillages(): THREE.Group {
     wallsMesh.setMatrixAt(i, dummy.matrix);
     wallsMesh.setColorAt(i, plasterColors[i % plasterColors.length]!);
 
-    const roofH = h.isTower ? 4.8 : 2.6 + (i % 3) * 0.45;
+    const roofH = h.role === 'church' ? 4.8 : 2.6 + (i % 3) * 0.45;
     dummy.position.set(h.x, gy + h.h, h.z);
     dummy.rotation.set(0, h.ry, 0);
     dummy.scale.set(h.w * 1.14, roofH, h.d * 1.14);
@@ -875,7 +953,8 @@ export function createItalianVillages(): THREE.Group {
   trimsMesh.instanceMatrix.needsUpdate = true;
   if (trimsMesh.instanceColor) trimsMesh.instanceColor.needsUpdate = true;
 
-  group.add(wallsMesh, roofsMesh, trimsMesh);
+  fallbackGroup.add(wallsMesh, roofsMesh, trimsMesh);
+  group.add(fallbackGroup);
   return group;
 }
 
@@ -982,6 +1061,15 @@ const VENETO_ROAD_PATHS: ReadonlyArray<RoadPathSpec> = [
     points: [
       [480, 2790],
       [560, 2960],
+    ],
+  },
+  // Compacted dirt forward German scramble strip merged into road network (+0 DC).
+  {
+    halfWidth: 13.0,
+    hex: 0x8d7652,
+    points: [
+      [585 + Math.sin(-0.22) * -160, 3015 + Math.cos(-0.22) * -160],
+      [585 + Math.sin(-0.22) * 160, 3015 + Math.cos(-0.22) * 160],
     ],
   },
 ];
@@ -1096,7 +1184,7 @@ export function createWindingRoads(): THREE.Mesh {
   return mesh;
 }
 
-export function createGermanScrambleStrip(): THREE.Mesh {
+export function createGermanScrambleStrip(placements?: WorldPropPlacements): THREE.Mesh {
   const parts: THREE.BufferGeometry[] = [];
   const pushColored = (geo: THREE.BufferGeometry, hex: number) => {
     const out = geo.index ? geo.toNonIndexed() : geo.clone();
@@ -1117,16 +1205,10 @@ export function createGermanScrambleStrip(): THREE.Mesh {
 
   const cx = 585;
   const cz = 3015;
-  const gy = samplePoValleyVisualY(cx, cz);
-
-  const strip = new THREE.BoxGeometry(26, 0.28, 320);
-  strip.rotateY(-0.22);
-  strip.translate(cx, gy + 0.14, cz);
-  pushColored(strip, 0x8d7652);
 
   const huts: Array<[number, number, number, number, number]> = [
-    [cx - 32, cz - 40, 14, 5.2, 20],
-    [cx - 28, cz + 25, 12, 4.6, 17],
+    [cx - 35, cz - 53, 14, 5.2, 20],
+    [cx - 27, cz + 27, 12, 4.6, 17],
   ];
   for (const [hx, hz, w, h, d] of huts) {
     const hy = samplePoValleyVisualY(hx, hz);
@@ -1153,6 +1235,84 @@ export function createGermanScrambleStrip(): THREE.Mesh {
     pushColored(box, 0x5c4a38);
   }
 
+  if (placements) {
+    for (const col of LIVE_EVENTS_CONFIG.smokeColumns) {
+      if (col.kind !== 'depot') continue;
+      const rotY = col.id === 'depot_south' ? 0.35 : -0.45;
+      placements.ammo_depot.push({
+        pos: { x: col.pos.x, y: sampleGroundedY(col.pos.x, col.pos.z, 5.5, 0.2), z: col.pos.z },
+        rotY,
+        scale: 1.06,
+      });
+      const bx = col.pos.x + (col.id === 'depot_south' ? 8.5 : -8.5);
+      const bz = col.pos.z + 6.0;
+      placements.barrel01.push({
+        pos: { x: bx, y: sampleGroundedY(bx, bz, 1.0, 0.04), z: bz },
+        rotY: rotY + 0.5,
+        scale: 1.05,
+      });
+    }
+
+    const scrambleDepots: Array<[number, number, number, number]> = [
+      [550, 2962, -0.22, 1.12],
+      [558, 3042, -0.22 + Math.PI, 1.04],
+      [562, 2992, 0.45, 0.96],
+    ];
+    for (const [dx, dz, rotY, sc] of scrambleDepots) {
+      placements.ammo_depot.push({
+        pos: { x: dx, y: sampleGroundedY(dx, dz, 5.5, 0.2), z: dz },
+        rotY,
+        scale: sc,
+      });
+    }
+
+    const scrambleBoxes: Array<[number, number, number]> = [
+      [556, 2978, 0.25],
+      [563, 2976, -0.35],
+      [559, 2985, 0.85],
+    ];
+    for (const [bx, bz, rotY] of scrambleBoxes) {
+      placements.boxes01.push({
+        pos: { x: bx, y: sampleGroundedY(bx, bz, 1.2, 0.04), z: bz },
+        rotY,
+        scale: 1.1,
+      });
+    }
+    placements.barrel01.push({
+      pos: { x: 566, y: sampleGroundedY(566, 2983, 1.0, 0.04), z: 2983 },
+      rotY: 0.4,
+      scale: 1.05,
+    });
+
+    // Flank concrete bunkers offset >= 20 m from Flak 88 towers (tower deck y = 8.4 untouched).
+    const flakBunkerSpecs: Array<[number, number, number, number]> = [
+      [-35, 2204, 0.25, 1.05],
+      [240, 2688, -0.45, 1.05],
+      [335, 2192, 0.65, 1.0],
+    ];
+    for (const [kx, kz, rotY, sc] of flakBunkerSpecs) {
+      placements.bunker.push({
+        pos: { x: kx, y: sampleGroundedY(kx, kz, 4.2, 0.18), z: kz },
+        rotY,
+        scale: sc,
+      });
+    }
+
+    const roadBarricades: Array<[number, number, number]> = [
+      [38, 2095, 0.4],
+      [-30, 2194, 0.2],
+      [132, 2800, -0.35],
+      [236, 2714, -0.5],
+    ];
+    for (const [bx, bz, rotY] of roadBarricades) {
+      placements.barricade01.push({
+        pos: { x: bx, y: sampleGroundedY(bx, bz, 1.4, 0.04), z: bz },
+        rotY,
+        scale: 1.1,
+      });
+    }
+  }
+
   const merged = mergeGeometries(parts, false);
   for (const p of parts) p.dispose();
   if (!merged) {
@@ -1166,6 +1326,7 @@ export function createGermanScrambleStrip(): THREE.Mesh {
     flatShading: true,
   });
   const mesh = new THREE.Mesh(merged, mat);
+  mesh.name = 'scramble_procedural_fallback';
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   return mesh;

@@ -704,60 +704,35 @@ function createPiaveRailwayBridge(assetLoader?: AssetLoader): THREE.Group {
   piers.instanceMatrix.needsUpdate = true;
   bridge.add(piers);
 
-  bridge.add(createRiverAbutments(deckY));
-
   const proxySpans = createProxyBridgeSpans(deckY, deckWidth, spanLength);
   bridge.add(proxySpans);
 
   if (assetLoader) {
-    void assetLoader
-      .loadAssetOrProxy('railway_bridge', () => new THREE.Group())
-      .then((loaded) => {
-        if (loaded.source !== 'glb') return;
-        bridge.remove(proxySpans);
-        disposeGroupResources(proxySpans);
-
-        // railway_bridge.glb is 40.01 m along X with deck at y ≈ 8.5 m and base at y = 0.
-        // Scale Y by 1.78 so the deck lands at y = 15.1 m (matching TARGETS_CONFIG.deckHitY
-        // and TRAIN_CONFIG.y = 16.4), width 2.35 -> 18.3 m (matching deckHalfWidth = 9),
-        // and tile 4 rotated 80.8 m spans meeting on the 3 destructible piers.
-        const spanCentersZ = [-120, -40, 40, 120];
-        for (let i = 0; i < spanCentersZ.length; i += 1) {
-          const spanObj = i === 0 ? loaded.object : loaded.object.clone(true);
-          spanObj.position.set(0, 0, spanCentersZ[i]!);
-          spanObj.rotation.set(0, Math.PI / 2, 0);
-          spanObj.scale.set(2.02, 1.78, 2.35);
-          spanObj.traverse((child) => {
-            if (child instanceof THREE.Mesh) {
-              child.frustumCulled = false;
-            }
-          });
-          bridge.add(spanObj);
-        }
-      });
+    // railway_bridge.glb is 40.01 m along X with deck at y ≈ 8.5 m and base at y = 0.
+    // Scale Y by 1.78 so the deck lands at y = 15.1 m (matching TARGETS_CONFIG.deckHitY
+    // and TRAIN_CONFIG.y = 16.4), width 2.35 -> 18.3 m (matching deckHalfWidth = 9),
+    // and instance 4 rotated 80.8 m spans meeting on the 3 destructible piers (1 DC, -3 DC).
+    const spanTransforms = [-120, -40, 40, 120].map((z) => ({
+      pos: { x: 0, y: 0, z },
+      rotY: Math.PI / 2,
+      scale: { x: 2.02, y: 1.78, z: 2.35 },
+    }));
+    void assetLoader.loadInstancedAsset(
+      'railway_bridge',
+      spanTransforms,
+      bridge,
+      proxySpans,
+      {
+        name: 'piave_bridge_spans',
+        matteClamp: false,
+        frustumCulled: false,
+        onLoaded: () => {
+          bridge.remove(proxySpans);
+          disposeGroupResources(proxySpans);
+        },
+      },
+    );
   }
 
   return bridge;
-}
-
-function createRiverAbutments(deckY: number): THREE.InstancedMesh {
-  const abutmentGeo = new THREE.BoxGeometry(24, deckY + 1.4, 24);
-  const abutmentMat = new THREE.MeshStandardMaterial({
-    color: PALETTE.bridgePier,
-    roughness: 0.92,
-    metalness: 0.0,
-    flatShading: true,
-  });
-  const abutments = new THREE.InstancedMesh(abutmentGeo, abutmentMat, 2);
-  abutments.frustumCulled = false;
-  const dummy = new THREE.Object3D();
-  for (let i = 0; i < 2; i += 1) {
-    dummy.position.set(0, (deckY + 1.4) * 0.5, i === 0 ? -168 : 168);
-    dummy.rotation.set(0, 0, 0);
-    dummy.scale.set(1, 1, 1);
-    dummy.updateMatrix();
-    abutments.setMatrixAt(i, dummy.matrix);
-  }
-  abutments.instanceMatrix.needsUpdate = true;
-  return abutments;
 }

@@ -2,7 +2,13 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { TARGETS_CONFIG } from '../combat/config.ts';
 import { railXAtZ } from '../combat/railPath.ts';
-import { getPiaveCenterZ, samplePoValleyHeight, samplePoValleyVisualY } from './poValley.ts';
+import {
+  getPiaveCenterZ,
+  sampleGroundedY,
+  samplePoValleyHeight,
+  samplePoValleyVisualY,
+  type WorldPropPlacements,
+} from './poValley.ts';
 import {
   FARM_PONDS,
   getCanaleEstWaypoints,
@@ -128,7 +134,7 @@ const CASALI_SPOTS: ReadonlyArray<CasaleSpot> = [
   { x: 455, z: 2715, ry: -0.28, driveDirX: -0.45, driveDirZ: 0.89 },
 ];
 
-function buildFarmhousesMesh(): THREE.Mesh {
+function buildFarmhousesMesh(placements?: WorldPropPlacements): THREE.Mesh {
   const parts: THREE.BufferGeometry[] = [];
   const stone = 0xb2a895;
   const plaster = 0xdfd5be;
@@ -143,6 +149,14 @@ function buildFarmhousesMesh(): THREE.Mesh {
     const c = CASALI_SPOTS[i]!;
     if (!isClearPlacement(c.x, c.z, 24)) continue;
     const gy = samplePoValleyVisualY(c.x, c.z);
+    if (placements) {
+      const sc = 0.94 + (i % 4) * 0.045;
+      placements.farmhouse.push({
+        pos: { x: c.x, y: sampleGroundedY(c.x, c.z, 5.8 * sc, 0.22), z: c.z },
+        rotY: c.ry,
+        scale: sc,
+      });
+    }
     const cos = Math.cos(c.ry);
     const sin = Math.sin(c.ry);
     const localToWorld = (lx: number, lz: number): [number, number] => [
@@ -176,6 +190,21 @@ function buildFarmhousesMesh(): THREE.Mesh {
     pushBox(parts, 22, 1.55, 0.85, wx1, samplePoValleyVisualY(wx1, wz1) + 0.45, wz1, c.ry, wallStone);
     const [wx2, wz2] = localToWorld(-14.5, -2.0);
     pushBox(parts, 0.85, 1.55, 16, wx2, samplePoValleyVisualY(wx2, wz2) + 0.45, wz2, c.ry, wallStone);
+  }
+
+  if (placements) {
+    const hillsideChapels: Array<[number, number, number]> = [
+      [-720, 1340, 0.35],
+      [780, 1280, -0.45],
+    ];
+    for (const [cx, cz, ry] of hillsideChapels) {
+      if (!isClearPlacement(cx, cz, 18)) continue;
+      placements.church01.push({
+        pos: { x: cx, y: sampleGroundedY(cx, cz, 5.2, 0.24), z: cz },
+        rotY: ry,
+        scale: 1.0,
+      });
+    }
   }
 
   return mergeStaticMesh(parts, 'countryside_farmhouses', true);
@@ -477,7 +506,7 @@ function appendStaffCar(
   }
 }
 
-function buildRoadPropsMesh(): THREE.Mesh {
+function buildRoadPropsMesh(placements?: WorldPropPlacements): THREE.Mesh {
   const parts: THREE.BufferGeometry[] = [];
   const crateWood = 0x9b7448;
   const crateDark = 0x7a5934;
@@ -492,16 +521,36 @@ function buildRoadPropsMesh(): THREE.Mesh {
     [188, 2772, 1.25],
     [455, 2805, 1.38],
   ];
+  let propIdx = 0;
   for (const [tx, tz, ry] of parkedTrucks) {
     if (!isClearPlacement(tx, tz, 12)) continue;
     appendParkedTruck(parts, tx, tz, ry);
-    // Wooden crates & fuel barrels beside staged trucks
-    const gy = samplePoValleyVisualY(tx + 4.2, tz + 1.5);
-    pushBox(parts, 1.7, 1.4, 1.7, tx + 4.2, gy + 0.7, tz + 1.5, ry + 0.2, crateWood);
-    pushBox(parts, 1.3, 1.1, 1.3, tx + 5.9, gy + 0.55, tz + 2.2, ry - 0.15, crateDark);
-    const barrel = new THREE.CylinderGeometry(0.42, 0.42, 1.15, 7);
-    barrel.translate(tx + 4.6, gy + 0.58, tz + 3.4);
-    parts.push(colorize(barrel, barrelSteel));
+    if (placements) {
+      if (propIdx < 5) {
+        const cx = tx + 4.4;
+        const cz = tz + 1.6;
+        placements.boxes01.push({
+          pos: { x: cx, y: sampleGroundedY(cx, cz, 1.2, 0.04), z: cz },
+          rotY: ry + 0.2,
+          scale: 1.0,
+        });
+        const bx = tx + 4.8;
+        const bz = tz + 3.6;
+        placements.barrel01.push({
+          pos: { x: bx, y: sampleGroundedY(bx, bz, 1.0, 0.04), z: bz },
+          rotY: ry - 0.3,
+          scale: 0.95,
+        });
+      }
+      propIdx += 1;
+    } else {
+      const gy = samplePoValleyVisualY(tx + 4.2, tz + 1.5);
+      pushBox(parts, 1.7, 1.4, 1.7, tx + 4.2, gy + 0.7, tz + 1.5, ry + 0.2, crateWood);
+      pushBox(parts, 1.3, 1.1, 1.3, tx + 5.9, gy + 0.55, tz + 2.2, ry - 0.15, crateDark);
+      const barrel = new THREE.CylinderGeometry(0.42, 0.42, 1.15, 7);
+      barrel.translate(tx + 4.6, gy + 0.58, tz + 3.4);
+      parts.push(colorize(barrel, barrelSteel));
+    }
   }
 
   // 2 staff cars parked along access tracks near the south and north Flak sites
@@ -517,11 +566,11 @@ function buildRoadPropsMesh(): THREE.Mesh {
   return mergeStaticMesh(parts, 'countryside_road_props', true);
 }
 
-export function createCountryside(): THREE.Group {
+export function createCountryside(placements?: WorldPropPlacements): THREE.Group {
   const group = new THREE.Group();
   group.name = 'po_valley_countryside';
-  group.add(buildFarmhousesMesh());
+  group.add(buildFarmhousesMesh(placements));
   group.add(buildFloraVineyardsAndBanksMesh());
-  group.add(buildRoadPropsMesh());
+  group.add(buildRoadPropsMesh(placements));
   return group;
 }

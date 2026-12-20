@@ -4,7 +4,12 @@ import { TARGETS_CONFIG } from '../combat/config.ts';
 import { railXAtZ } from '../combat/railPath.ts';
 import type { AssetLoader } from '../render/assetLoader.ts';
 import { PALETTE } from '../render/palette.ts';
-import { getPiaveCenterZ, samplePoValleyHeight, samplePoValleyVisualY } from './poValley.ts';
+import {
+  getPiaveCenterZ,
+  samplePoValleyHeight,
+  samplePoValleyVisualY,
+  type WorldPropPlacements,
+} from './poValley.ts';
 import {
   getCanaleEstWaypoints,
   getRoggiaOvestWaypoints,
@@ -161,9 +166,7 @@ function createRedWhiteWindsockMesh(): THREE.Mesh {
   return new THREE.Mesh(merged, mat);
 }
 
-function createAirfieldChurchAndProps(): THREE.Mesh {
-  // Italian church w/ terracotta bell spire + 2 cottages behind hangars, plus supply crates,
-  // yellow-black road barriers, and faceted boulders (1 merged vertex-colored mesh = +1 DC).
+function createAirfieldChurchAndPropsFallback(): THREE.Mesh {
   const parts: THREE.BufferGeometry[] = [];
   const stucco = PALETTE.villagePlasterA;
   const stuccoWarm = PALETTE.villagePlasterB;
@@ -174,9 +177,8 @@ function createAirfieldChurchAndProps(): THREE.Mesh {
   const crateWood = 0x9b7448;
   const barrierYellow = 0xd19e2b;
   const barrierBlack = 0x2a2826;
-  const boulderColor = 0x6b6958;
+  const drumDark = PALETTE.hangarDark;
 
-  // 1) Airfield Italian church behind the primary hangar (+X = 82, z = -608)
   const cx = 82;
   const cz = -608;
   addColoredBox(parts, 12.5, 1.4, 15.5, cx, 0.7, cz, stoneBase);
@@ -186,17 +188,14 @@ function createAirfieldChurchAndProps(): THREE.Mesh {
   churchRoof.scale(0.95, 1, 1.18);
   churchRoof.translate(cx, 12.2, cz);
   parts.push(colorGeometry(churchRoof, roofTerracotta));
-  // Dark wooden arched doorway facing runway (-X) + shutter accents
   addColoredBox(parts, 0.5, 3.2, 2.4, cx - 6.0, 2.2, cz, 0x3b342e);
   addColoredBox(parts, 12.3, 1.5, 7.2, cx, 6.2, cz, shutterGreen);
-  // Tiered bell tower spire rising above the nave
   addColoredBox(parts, 3.6, 8.5, 3.6, cx - 2.6, 14.5, cz - 3.6, stuccoWarm);
   addColoredBox(parts, 3.9, 1.2, 3.9, cx - 2.6, 18.8, cz - 3.6, roofDark);
   const spire = new THREE.ConeGeometry(2.1, 7.2, 6);
   spire.translate(cx - 2.6, 22.8, cz - 3.6);
   parts.push(colorGeometry(spire, roofDark));
 
-  // 2) Two Italian stucco cottages flanking the church behind the hangars
   const cottages = [
     { x: 84, z: -584, w: 10.5, h: 6.0, d: 8.5, ry: 0.08 },
     { x: 80, z: -562, w: 9.2, h: 5.4, d: 7.8, ry: -0.06 },
@@ -211,13 +210,11 @@ function createAirfieldChurchAndProps(): THREE.Mesh {
     parts.push(colorGeometry(cRoof, roofTerracotta));
   }
 
-  // 3) Stacked wooden supply crates (#9B7448) along hangar apron & watchtower
   const crateStacks: Array<[number, number, number]> = [
     [35, -618, 0.2],
     [37, -598, -0.15],
     [38, -578, 0.35],
     [40, -548, 0.1],
-    [32, -634, -0.25],
   ];
   for (const [kx, kz, rot] of crateStacks) {
     addColoredBox(parts, 1.8, 1.6, 1.8, kx, 0.8, kz, crateWood, rot);
@@ -225,7 +222,6 @@ function createAirfieldChurchAndProps(): THREE.Mesh {
     addColoredBox(parts, 1.3, 1.2, 1.3, kx + 0.3, 2.2, kz + 0.1, crateWood, rot - 0.2);
   }
 
-  // 4) Yellow-black striped road barriers (#D19E2B / #2A2826) marking apron edges
   const barriers: Array<[number, number, number]> = [
     [25, -622, 0.04],
     [25, -592, -0.05],
@@ -239,23 +235,16 @@ function createAirfieldChurchAndProps(): THREE.Mesh {
     }
   }
 
-  // 5) Faceted low-poly field boulders (#6B6958) along runway shoulders
-  const boulders: Array<[number, number, number]> = [
-    [23, -664, 1.35],
-    [25, -662, 0.95],
-    [24, -606, 1.2],
-    [23, -574, 1.4],
-    [25, -540, 1.1],
-    [-25, -646, 1.3],
-    [-27, -602, 1.45],
-    [-24, -550, 1.15],
+  const drumClusters: Array<[number, number]> = [
+    [34, -580],
+    [35.8, -578],
+    [36, -542],
+    [32, -634],
   ];
-  for (const [rx, rz, rs] of boulders) {
-    const rock = new THREE.DodecahedronGeometry(rs, 0);
-    rock.scale(1.15, 0.72, 1.0);
-    rock.rotateY(rx * 0.7);
-    rock.translate(rx, rs * 0.42, rz);
-    parts.push(colorGeometry(rock, boulderColor));
+  for (const [dx, dz] of drumClusters) {
+    const drum = new THREE.CylinderGeometry(0.45, 0.45, 1.15, 7);
+    drum.translate(dx, 0.58, dz);
+    parts.push(colorGeometry(drum, drumDark));
   }
 
   const merged = mergeGeometries(parts, false);
@@ -270,13 +259,42 @@ function createAirfieldChurchAndProps(): THREE.Mesh {
     flatShading: true,
   });
   const mesh = new THREE.Mesh(merged, mat);
+  mesh.name = 'airfield_arch_props_fallback';
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   return mesh;
 }
 
-export function createAirfieldStructures(assetLoader?: AssetLoader): THREE.Group {
+function buildHangarProxyGroup(
+  h: { x: number; z: number; w: number; h: number; d: number },
+  woodMat: THREE.Material,
+  roofMat: THREE.Material,
+  darkMat: THREE.Material,
+): THREE.Group {
+  const proxy = new THREE.Group();
+  const hWoodGeos: THREE.BufferGeometry[] = [];
+  const hRoofGeos: THREE.BufferGeometry[] = [];
+  const hDarkGeos: THREE.BufferGeometry[] = [];
+  addTransformedBox(hWoodGeos, h.w, h.h, h.d, h.x, h.h * 0.5, h.z);
+  addGableRoof(hRoofGeos, h.w, 4.2, h.d, h.x, h.h, h.z);
+  addTransformedBox(hDarkGeos, 0.8, h.h * 0.72, h.d * 0.56, h.x - h.w * 0.5 - 0.1, h.h * 0.36, h.z);
+  const hWoodMesh = new THREE.Mesh(mergeList(hWoodGeos), woodMat);
+  hWoodMesh.castShadow = true;
+  hWoodMesh.receiveShadow = true;
+  const hRoofMesh = new THREE.Mesh(mergeList(hRoofGeos), roofMat);
+  hRoofMesh.castShadow = true;
+  hRoofMesh.receiveShadow = true;
+  const hDarkMesh = new THREE.Mesh(mergeList(hDarkGeos), darkMat);
+  proxy.add(hWoodMesh, hRoofMesh, hDarkMesh);
+  return proxy;
+}
+
+export function createAirfieldStructures(
+  assetLoader?: AssetLoader,
+  placements?: WorldPropPlacements,
+): THREE.Group {
   const group = new THREE.Group();
+  group.name = 'airfield_structures';
 
   const woodMat = new THREE.MeshStandardMaterial({
     color: 0xa89474,
@@ -296,16 +314,11 @@ export function createAirfieldStructures(assetLoader?: AssetLoader): THREE.Group
     metalness: 0.05,
     flatShading: true,
   });
-  const tentMat = new THREE.MeshStandardMaterial({
-    color: PALETTE.tentCanvas,
-    roughness: 0.92,
-    metalness: 0.0,
-    flatShading: true,
-  });
 
-  // Procedural canvas tents + parked airfield trucks + sandbag revetments + drums + windsock pole (2 DC)
+  // Merge canvas tents, parked trucks, sandbags, windsock pole, and runway boulders into 1 DC.
+  const staticParts: THREE.BufferGeometry[] = [];
   const tentGeos: THREE.BufferGeometry[] = [];
-  const truckDarkGeos: THREE.BufferGeometry[] = [];
+  const darkGeos: THREE.BufferGeometry[] = [];
   const tents = [
     { x: 34, z: -644, w: 7.5, h: 2.2, d: 9.5 },
     { x: 46, z: -640, w: 6.5, h: 2.0, d: 8.0 },
@@ -335,74 +348,120 @@ export function createAirfieldStructures(assetLoader?: AssetLoader): THREE.Group
       tr.ry,
       0,
     );
-    addTransformedBox(truckDarkGeos, 2.5, 0.8, 0.8, tr.x - sin * 1.4, 0.45, tr.z - cos * 1.4, 0, tr.ry, 0);
-    addTransformedBox(truckDarkGeos, 2.5, 0.8, 0.8, tr.x + sin * 1.9, 0.45, tr.z + cos * 1.9, 0, tr.ry, 0);
+    addTransformedBox(darkGeos, 2.5, 0.8, 0.8, tr.x - sin * 1.4, 0.45, tr.z - cos * 1.4, 0, tr.ry, 0);
+    addTransformedBox(darkGeos, 2.5, 0.8, 0.8, tr.x + sin * 1.9, 0.45, tr.z + cos * 1.9, 0, tr.ry, 0);
   }
 
-  // Sandbag perimeter pits & fuel drums along the hangar apron
   addSandbagArc(tentGeos, 27, -631, 4.2, 7);
   addSandbagArc(tentGeos, 29, -568, 4.5, 7);
-  const drumClusters: Array<[number, number]> = [
-    [34, -580],
-    [35.2, -579],
-    [34.5, -577.8],
-    [36, -542],
-    [37.2, -541],
-  ];
-  for (const [dx, dz] of drumClusters) {
-    const drum = new THREE.CylinderGeometry(0.45, 0.45, 1.15, 7);
-    drum.translate(dx, 0.58, dz);
-    truckDarkGeos.push(drum);
-  }
 
-  // Windsock mast beside runway edge (+X side, visible from takeoff)
   const poleX = 22;
   const poleZ = -652;
   const poleGeo = new THREE.CylinderGeometry(0.08, 0.12, 7.6, 5);
   poleGeo.translate(poleX, 3.8, poleZ);
-  truckDarkGeos.push(poleGeo);
+  darkGeos.push(poleGeo);
 
-  const tentMesh = new THREE.Mesh(mergeList(tentGeos), tentMat);
-  tentMesh.castShadow = true;
-  tentMesh.receiveShadow = true;
-  const truckDarkMesh = new THREE.Mesh(mergeList(truckDarkGeos), darkMat);
-  group.add(tentMesh, truckDarkMesh);
+  for (const g of tentGeos) staticParts.push(colorGeometry(g, PALETTE.tentCanvas));
+  for (const g of darkGeos) staticParts.push(colorGeometry(g, PALETTE.hangarDark));
 
-  // Animated red-and-white striped windsock cone (+1 DC, animated in worldScene.ts)
+  const boulders: Array<[number, number, number]> = [
+    [23, -664, 1.35],
+    [25, -662, 0.95],
+    [24, -606, 1.2],
+    [23, -574, 1.4],
+    [25, -540, 1.1],
+    [-25, -646, 1.3],
+    [-27, -602, 1.45],
+    [-24, -550, 1.15],
+  ];
+  for (const [rx, rz, rs] of boulders) {
+    const rock = new THREE.DodecahedronGeometry(rs, 0);
+    rock.scale(1.15, 0.72, 1.0);
+    rock.rotateY(rx * 0.7);
+    rock.translate(rx, rs * 0.42, rz);
+    staticParts.push(colorGeometry(rock, 0x6b6958));
+  }
+
+  const staticMerged = mergeGeometries(staticParts, false);
+  for (const p of staticParts) p.dispose();
+  if (!staticMerged) {
+    throw new Error('Failed to merge static airfield props');
+  }
+  const staticMesh = new THREE.Mesh(
+    staticMerged,
+    new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.92,
+      metalness: 0.02,
+      flatShading: true,
+    }),
+  );
+  staticMesh.name = 'airfield_static_props';
+  staticMesh.castShadow = true;
+  staticMesh.receiveShadow = true;
+  group.add(staticMesh);
+
   const sockPivot = new THREE.Group();
   sockPivot.name = 'airfield_windsock';
   sockPivot.position.set(poleX, 7.35, poleZ);
   sockPivot.add(createRedWhiteWindsockMesh());
   group.add(sockPivot);
 
-  // Airfield church + cottages behind hangars, supply crates, yellow-black barriers, boulders (+1 DC)
-  group.add(createAirfieldChurchAndProps());
+  group.add(createAirfieldChurchAndPropsFallback());
 
-  // Two wooden hangars on the +X apron (proxy mounted synchronously, swapped with hangar01.glb)
-  const hangarSpecs = [
-    { x: 50, z: -590, w: 22, h: 7.5, d: 34, glbScale: [1.35, 1.35, 1.55] as const },
-    { x: 54, z: -535, w: 20, h: 7.0, d: 30, glbScale: [1.25, 1.25, 1.45] as const },
-  ];
-  const hangarProxyGroup = new THREE.Group();
-  const hWoodGeos: THREE.BufferGeometry[] = [];
-  const hRoofGeos: THREE.BufferGeometry[] = [];
-  const hDarkGeos: THREE.BufferGeometry[] = [];
-  for (const h of hangarSpecs) {
-    addTransformedBox(hWoodGeos, h.w, h.h, h.d, h.x, h.h * 0.5, h.z);
-    addGableRoof(hRoofGeos, h.w, 4.2, h.d, h.x, h.h, h.z);
-    addTransformedBox(hDarkGeos, 0.8, h.h * 0.72, h.d * 0.56, h.x - h.w * 0.5 - 0.1, h.h * 0.36, h.z);
+  if (placements) {
+    placements.church01.push({
+      pos: { x: 82, y: -0.08, z: -608 },
+      rotY: -Math.PI / 2,
+      scale: 1.05,
+    });
+    placements.house01.push(
+      { pos: { x: 84, y: -0.08, z: -584 }, rotY: 0.08, scale: 0.96 },
+      { pos: { x: 80, y: -0.08, z: -562 }, rotY: -0.06 + Math.PI, scale: 0.9 },
+    );
+    placements.bunker.push(
+      { pos: { x: 68, y: -0.08, z: -650 }, rotY: -Math.PI * 0.65, scale: 0.95 },
+      { pos: { x: -52, y: -0.08, z: -610 }, rotY: Math.PI * 0.35, scale: 0.95 },
+    );
+    const apronCrates: Array<[number, number, number]> = [
+      [35, -618, 0.2],
+      [37, -598, -0.15],
+      [38, -578, 0.35],
+      [40, -548, 0.1],
+    ];
+    for (const [kx, kz, rot] of apronCrates) {
+      placements.boxes01.push({ pos: { x: kx, y: 0.05, z: kz }, rotY: rot, scale: 1.05 });
+    }
+    const apronBarrels: Array<[number, number, number]> = [
+      [34, -580, 0.3],
+      [35.8, -578, -0.4],
+      [36, -542, 0.8],
+      [32, -634, -0.2],
+    ];
+    for (const [dx, dz, rot] of apronBarrels) {
+      placements.barrel01.push({ pos: { x: dx, y: 0.05, z: dz }, rotY: rot, scale: 1.0 });
+    }
+    const apronBarriers: Array<[number, number, number]> = [
+      [25, -622, 0.04],
+      [25, -592, -0.05],
+      [26, -556, 0.08],
+      [26, -520, -0.03],
+    ];
+    for (const [bx, bz, rot] of apronBarriers) {
+      placements.barricade01.push({
+        pos: { x: bx, y: 0.05, z: bz },
+        rotY: Math.PI / 2 + rot,
+        scale: 1.15,
+      });
+    }
   }
-  const hWoodMesh = new THREE.Mesh(mergeList(hWoodGeos), woodMat);
-  hWoodMesh.castShadow = true;
-  hWoodMesh.receiveShadow = true;
-  const hRoofMesh = new THREE.Mesh(mergeList(hRoofGeos), roofMat);
-  hRoofMesh.castShadow = true;
-  hRoofMesh.receiveShadow = true;
-  const hDarkMesh = new THREE.Mesh(mergeList(hDarkGeos), darkMat);
-  hangarProxyGroup.add(hWoodMesh, hRoofMesh, hDarkMesh);
-  group.add(hangarProxyGroup);
 
-  // Watchtower in front of the primary hangar (proxy mounted synchronously, swapped with tower.glb)
+  const hangar1Spec = { x: 50, z: -590, w: 22, h: 7.5, d: 34 };
+  const hangar2Spec = { x: 54, z: -535, w: 20, h: 7.0, d: 30 };
+  const hangar1Proxy = buildHangarProxyGroup(hangar1Spec, woodMat, roofMat, darkMat);
+  const hangar2Proxy = buildHangarProxyGroup(hangar2Spec, woodMat, roofMat, darkMat);
+  group.add(hangar1Proxy, hangar2Proxy);
+
   const tx = 36;
   const tz = -626;
   const towerProxyGroup = new THREE.Group();
@@ -439,16 +498,23 @@ export function createAirfieldStructures(assetLoader?: AssetLoader): THREE.Group
       .loadAssetOrProxy('hangar01', () => new THREE.Group())
       .then((loaded) => {
         if (loaded.source !== 'glb') return;
-        group.remove(hangarProxyGroup);
-        disposeGroupGeometries(hangarProxyGroup);
+        group.remove(hangar1Proxy);
+        disposeGroupGeometries(hangar1Proxy);
+        loaded.object.position.set(hangar1Spec.x, 0.08, hangar1Spec.z);
+        loaded.object.scale.set(1.35, 1.35, 1.55);
+        group.add(loaded.object);
+      });
 
-        for (let i = 0; i < hangarSpecs.length; i += 1) {
-          const spec = hangarSpecs[i]!;
-          const hangarObj = i === 0 ? loaded.object : loaded.object.clone(true);
-          hangarObj.position.set(spec.x, 0.08, spec.z);
-          hangarObj.scale.set(spec.glbScale[0], spec.glbScale[1], spec.glbScale[2]);
-          group.add(hangarObj);
-        }
+    void assetLoader
+      .loadAssetOrProxy('hangar02', () => new THREE.Group())
+      .then((loaded) => {
+        if (loaded.source !== 'glb') return;
+        group.remove(hangar2Proxy);
+        disposeGroupGeometries(hangar2Proxy);
+        loaded.object.position.set(hangar2Spec.x, 0.08, hangar2Spec.z);
+        loaded.object.rotation.set(0, Math.PI / 2, 0);
+        loaded.object.scale.set(1.45, 1.55, 1.55);
+        group.add(loaded.object);
       });
 
     void assetLoader
