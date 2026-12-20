@@ -13,10 +13,13 @@
     "check": "npm run typecheck && npm run test && npm run build"
   },
   "dependencies": {
+    "@vercel/blob": "^3.0.0",
     "three": "^0.174.0"
   },
   "devDependencies": {
+    "@types/node": "^22.20.8",
     "@types/three": "^0.174.0",
+    "happy-dom": "^21.0.4",
     "typescript": "^5.8.2",
     "vite": "^6.2.2",
     "vitest": "^3.0.9"

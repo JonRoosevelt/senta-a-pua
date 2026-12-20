@@ -1,7 +1,14 @@
 import * as THREE from 'three';
 import { PALETTE } from '../render/palette.ts';
+import { DEFAULT_LIVE_TUNING } from '../tuning/tuningSchema.ts';
 
-export const SHARED_VALLEY_MIST = { value: 1.0 };
+export const SHARED_VALLEY_MIST = { value: DEFAULT_LIVE_TUNING.mistStrength };
+
+export const SHARED_VALLEY_MIST_UNIFORMS = {
+  uMistStrength: SHARED_VALLEY_MIST,
+  uMistCloseBase: { value: DEFAULT_LIVE_TUNING.mistCloseBase },
+  uMistHeightFalloff: { value: DEFAULT_LIVE_TUNING.mistHeightFalloff },
+};
 
 const valleyMistColorSrgb = new THREE.Color(PALETTE.valleyMist).convertLinearToSRGB();
 
@@ -19,7 +26,7 @@ export function applyValleyMist(
     const prevKeyFn = mat.customProgramCacheKey;
     mat.customProgramCacheKey = () => {
       const base = typeof prevKeyFn === 'function' ? prevKeyFn.call(mat) : '';
-      return `${base}|valley-mist-v13`;
+      return `${base}|valley-mist-v15`;
     };
     mat.onBeforeCompile = (shader, renderer) => {
       if (typeof prevCompile === 'function') {
@@ -27,6 +34,8 @@ export function applyValleyMist(
       }
       shader.uniforms.uValleyMistColor = { value: valleyMistColorSrgb };
       shader.uniforms.uMistStrength = mistUniform;
+      shader.uniforms.uMistCloseBase = SHARED_VALLEY_MIST_UNIFORMS.uMistCloseBase;
+      shader.uniforms.uMistHeightFalloff = SHARED_VALLEY_MIST_UNIFORMS.uMistHeightFalloff;
       shader.vertexShader = shader.vertexShader
         .replace('#include <common>', '#include <common>\nvarying vec3 vMistWorldPos;')
         .replace(
@@ -44,16 +53,18 @@ vMistWorldPos = (modelMatrix * mistWorld).xyz;`,
           `#include <common>
 uniform vec3 uValleyMistColor;
 uniform float uMistStrength;
+uniform float uMistCloseBase;
+uniform float uMistHeightFalloff;
 varying vec3 vMistWorldPos;`,
         )
         .replace(
           '#include <fog_fragment>',
           `float vMistDist = length(cameraPosition - vMistWorldPos);
-float vMistRamp = smoothstep(35.0, 140.0, vMistDist) * 0.18
-                + smoothstep(110.0, 1050.0, vMistDist) * 0.76;
-float vMist = exp(-max(0.0, vMistWorldPos.y - 18.0) * 0.0085)
+float vMistRamp = smoothstep(50.0, 220.0, vMistDist) * uMistCloseBase
+                + smoothstep(320.0, 2200.0, vMistDist) * 0.44;
+float vMist = exp(-max(0.0, vMistWorldPos.y - 14.0) * uMistHeightFalloff)
             * vMistRamp * uMistStrength;
-gl_FragColor.rgb = mix(gl_FragColor.rgb, uValleyMistColor, clamp(vMist, 0.0, 0.92));
+gl_FragColor.rgb = mix(gl_FragColor.rgb, uValleyMistColor, clamp(vMist, 0.0, 0.62));
 #include <fog_fragment>`,
         );
     };

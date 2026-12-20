@@ -40,14 +40,12 @@ describe('Wave 13 atmosphere, grounds, lowland streams & tree proportions', () =
     expect(PALETTE.ambientSky).toBe(0x7b8fa6);
     expect(PALETTE.horizonFog).toBe(0xe5dbc6);
     expect(PALETTE.valleyMist).toBe(0xece3ce);
-    expect(LIGHTING_CONFIG.fogNear).toBeLessThanOrEqual(220);
-    expect(LIGHTING_CONFIG.fogFar).toBeLessThanOrEqual(1900);
-    expect(LIGHTING_CONFIG.fogNear).toBe(85);
-    expect(LIGHTING_CONFIG.fogFar).toBe(1650);
+    expect(LIGHTING_CONFIG.fogNear).toBe(280);
+    expect(LIGHTING_CONFIG.fogFar).toBe(3100);
 
     const mat = new THREE.MeshStandardMaterial();
     applyValleyMist(mat);
-    expect(mat.customProgramCacheKey()).toContain('valley-mist-v13');
+    expect(mat.customProgramCacheKey()).toContain('valley-mist-v15');
     const atmo = createAtmosphere(new THREE.Vector3(sx, sy, sz));
     atmo.registerMistUniform(SHARED_VALLEY_MIST);
     atmo.setEnabled(false);

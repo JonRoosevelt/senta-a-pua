@@ -11,7 +11,11 @@ import {
   sampleSecondaryWaterCarve,
 } from './waterways.ts';
 import { getPiaveCenterZ, samplePoValleyHeight } from './poValleyHeight.ts';
-import { applyValleyMist, SHARED_VALLEY_MIST } from './valleyMist.ts';
+import {
+  applyValleyMist,
+  SHARED_VALLEY_MIST,
+  SHARED_VALLEY_MIST_UNIFORMS,
+} from './valleyMist.ts';
 
 export { getPiaveCenterZ, samplePoValleyHeight } from './poValleyHeight.ts';
 
@@ -152,7 +156,7 @@ export function createPoValleyTerrain(): THREE.Mesh {
   const cLimestone = new THREE.Color(0x9a9282);
   const cMistSrgb = new THREE.Color(PALETTE.valleyMist).convertLinearToSRGB();
 
-  material.customProgramCacheKey = () => 'po-valley-veneto-relief-v13b';
+  material.customProgramCacheKey = () => 'po-valley-veneto-relief-v15';
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uWheat = { value: cWheat };
     shader.uniforms.uOchre = { value: cOchre };
@@ -166,6 +170,8 @@ export function createPoValleyTerrain(): THREE.Mesh {
     shader.uniforms.uLimestone = { value: cLimestone };
     shader.uniforms.uValleyMistColor = { value: cMistSrgb };
     shader.uniforms.uMistStrength = mistStrength;
+    shader.uniforms.uMistCloseBase = SHARED_VALLEY_MIST_UNIFORMS.uMistCloseBase;
+    shader.uniforms.uMistHeightFalloff = SHARED_VALLEY_MIST_UNIFORMS.uMistHeightFalloff;
 
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vWorldPos;\nvarying vec3 vWorldNormal;')
@@ -190,6 +196,8 @@ uniform vec3 uWoodedHill;
 uniform vec3 uLimestone;
 uniform vec3 uValleyMistColor;
 uniform float uMistStrength;
+uniform float uMistCloseBase;
+uniform float uMistHeightFalloff;
 varying vec3 vWorldPos;
 varying vec3 vWorldNormal;
 
@@ -325,11 +333,11 @@ diffuseColor.rgb = fieldCol;`,
       .replace(
         '#include <fog_fragment>',
         `float vMistDist = length(cameraPosition - vWorldPos);
-float vMistRamp = smoothstep(35.0, 140.0, vMistDist) * 0.18
-                + smoothstep(110.0, 1050.0, vMistDist) * 0.76;
-float vMist = exp(-max(0.0, vWorldPos.y - 18.0) * 0.0085)
+float vMistRamp = smoothstep(50.0, 220.0, vMistDist) * uMistCloseBase
+                + smoothstep(320.0, 2200.0, vMistDist) * 0.44;
+float vMist = exp(-max(0.0, vWorldPos.y - 14.0) * uMistHeightFalloff)
             * vMistRamp * uMistStrength;
-gl_FragColor.rgb = mix(gl_FragColor.rgb, uValleyMistColor, clamp(vMist, 0.0, 0.92));
+gl_FragColor.rgb = mix(gl_FragColor.rgb, uValleyMistColor, clamp(vMist, 0.0, 0.62));
 #include <fog_fragment>`,
       );
   };
@@ -340,6 +348,11 @@ gl_FragColor.rgb = mix(gl_FragColor.rgb, uValleyMistColor, clamp(vMist, 0.0, 0.9
   mesh.receiveShadow = true;
   return mesh;
 }
+
+const [HORIZON_SUN_X, HORIZON_SUN_Y, HORIZON_SUN_Z] = getSunDirectionTuple();
+const HORIZON_SUN_DIR = new THREE.Vector3(HORIZON_SUN_X, HORIZON_SUN_Y, HORIZON_SUN_Z).normalize();
+
+export const SHARED_HORIZON_SUN_DIR = { value: HORIZON_SUN_DIR.clone() };
 
 function createHorizonHazeMaterial(
   cacheKey: string,
@@ -356,18 +369,30 @@ function createHorizonHazeMaterial(
   material.fog = false;
   const warmSrgb = new THREE.Color(warmHex).convertLinearToSRGB();
   const coolSrgb = new THREE.Color(coolHex).convertLinearToSRGB();
-  material.customProgramCacheKey = () => cacheKey;
+  material.customProgramCacheKey = () => `${cacheKey}-v15`;
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uMistWarm = { value: warmSrgb };
     shader.uniforms.uMistCool = { value: coolSrgb };
     shader.uniforms.uSnowBoost = { value: snowBoost };
+    shader.uniforms.uSunDir = SHARED_HORIZON_SUN_DIR;
+    shader.uniforms.uMistStrength = SHARED_VALLEY_MIST;
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying float vMountainY;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvMountainY = position.y;');
+      .replace('#include <common>', '#include <common>\nvarying float vMountainY;\nvarying vec3 vMountainDir;')
+      .replace(
+        '#include <begin_vertex>',
+        '#include <begin_vertex>\nvMountainY = position.y;\nvMountainDir = normalize(position);',
+      );
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
-        '#include <common>\nuniform vec3 uMistWarm;\nuniform vec3 uMistCool;\nuniform float uSnowBoost;\nvarying float vMountainY;',
+        `#include <common>
+uniform vec3 uMistWarm;
+uniform vec3 uMistCool;
+uniform float uSnowBoost;
+uniform vec3 uSunDir;
+uniform float uMistStrength;
+varying float vMountainY;
+varying vec3 vMountainDir;`,
       )
       .replace(
         '#include <opaque_fragment>',
@@ -379,16 +404,15 @@ outgoingLight += diffuseColor.rgb * 0.28 * snowLift;
         '#include <fog_fragment>',
         `float hLow = smoothstep(-20.0, 220.0, vMountainY);
 float hHigh = smoothstep(220.0, 540.0, vMountainY);
-float hazeAmt = mix(mix(0.98, 0.44, hLow), 0.12, hHigh);
-vec3 hazeCol = mix(uMistWarm, uMistCool, smoothstep(140.0, 480.0, vMountainY));
+float baseHaze = mix(mix(0.96, 0.40, hLow), 0.12, hHigh);
+float hazeAmt = clamp(baseHaze * mix(0.50, 1.15, clamp(uMistStrength, 0.0, 2.0) * 0.5), 0.0, 0.98);
+float sunBias = pow(max(dot(normalize(vMountainDir.xz + vec2(1e-5)), normalize(uSunDir.xz)), 0.0), 3.0);
+vec3 hazeCol = mix(uMistWarm, uMistCool, smoothstep(140.0, 480.0, vMountainY) * (1.0 - sunBias * 0.35));
 gl_FragColor.rgb = mix(gl_FragColor.rgb, hazeCol, hazeAmt);`,
       );
   };
   return material;
 }
-
-const [HORIZON_SUN_X, HORIZON_SUN_Y, HORIZON_SUN_Z] = getSunDirectionTuple();
-const HORIZON_SUN_DIR = new THREE.Vector3(HORIZON_SUN_X, HORIZON_SUN_Y, HORIZON_SUN_Z).normalize();
 
 function pushOutwardTri(
   positions: number[],

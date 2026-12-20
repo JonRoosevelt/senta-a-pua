@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { InterpolatedPlayerRender, Vec3 } from '../core/state.ts';
+import { DEFAULT_LIVE_TUNING } from '../tuning/tuningSchema.ts';
 
 export interface CameraOverride {
   pos: Vec3;
@@ -7,7 +8,7 @@ export interface CameraOverride {
   blendAlpha: number;
 }
 
-const BASE_VFOV_DEG = 56;
+const BASE_VFOV_DEG = DEFAULT_LIVE_TUNING.cameraFov;
 const ULTRAWIDE_ASPECT_THRESHOLD = 1.85;
 const MAX_ULTRAWIDE_HFOV_RAD = THREE.MathUtils.degToRad(90);
 
@@ -29,22 +30,38 @@ export class ChaseCameraController {
   private readonly quat = new THREE.Quaternion();
   private initialized = false;
   private shakeTime = 0;
+  private baseVfovDeg = BASE_VFOV_DEG;
+  private lastWidth = 1;
+  private lastHeight = 1;
 
   constructor(aspect: number) {
     this.camera = new THREE.PerspectiveCamera(BASE_VFOV_DEG, aspect, 0.4, 9500);
     this.updateProjection(Math.max(1, aspect), 1);
   }
 
+  getBaseFov(): number {
+    return this.baseVfovDeg;
+  }
+
+  setBaseFov(fovDeg: number): void {
+    const clamped = Math.min(80, Math.max(45, fovDeg));
+    if (Math.abs(clamped - this.baseVfovDeg) <= 1e-4) return;
+    this.baseVfovDeg = clamped;
+    this.updateProjection(this.lastWidth, this.lastHeight);
+  }
+
   updateProjection(width: number, height: number): void {
-    const aspect = Math.max(0.4, width / Math.max(1, height));
+    this.lastWidth = Math.max(1, width);
+    this.lastHeight = Math.max(1, height);
+    const aspect = Math.max(0.4, this.lastWidth / this.lastHeight);
     // On ultra-wide mobile landscape (e.g. 2.16:1 iPhone), bound horizontal FOV to 90 deg
     // so perspective distortion does not stretch the P-47 wings horizontally.
-    let targetFov = BASE_VFOV_DEG;
+    let targetFov = this.baseVfovDeg;
     if (aspect > ULTRAWIDE_ASPECT_THRESHOLD) {
       const clampedVfov = THREE.MathUtils.radToDeg(
         2 * Math.atan(Math.tan(MAX_ULTRAWIDE_HFOV_RAD / 2) / aspect),
       );
-      targetFov = Math.max(44, Math.min(BASE_VFOV_DEG, clampedVfov));
+      targetFov = Math.max(44, Math.min(this.baseVfovDeg, clampedVfov));
     }
 
     if (

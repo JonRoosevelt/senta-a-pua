@@ -3,7 +3,8 @@ import type { CombatState } from '../combat/targets.ts';
 import type { WorldRenderState } from '../core/state.ts';
 import { computePropSpinRate } from '../flight/flightModel.ts';
 import type { AssetLoader } from '../render/assetLoader.ts';
-import { LIGHTING_CONFIG, PALETTE } from '../render/palette.ts';
+import { computeSunDirectionTuple, LIGHTING_CONFIG, PALETTE } from '../render/palette.ts';
+import { DEFAULT_LIVE_TUNING, type LiveTuning } from '../tuning/tuningSchema.ts';
 import { createAirfieldStructures, createAutumnFoliage } from './airfieldProps.ts';
 import { createAtmosphere, type Atmosphere } from './atmosphere.ts';
 import { CombatVisuals } from './combatVisuals.ts';
@@ -17,11 +18,16 @@ import {
   createItalianVillages,
   createPoValleyTerrain,
   createWindingRoads,
+  SHARED_HORIZON_SUN_DIR,
   type WorldPropPlacements,
 } from './poValley.ts';
 import { createRunwayGroup } from './runway.ts';
-import { createSkyDome } from './sky.ts';
-import { applyValleyMist, SHARED_VALLEY_MIST } from './valleyMist.ts';
+import { createSkyDome, updateSkySunDirection } from './sky.ts';
+import {
+  applyValleyMist,
+  SHARED_VALLEY_MIST,
+  SHARED_VALLEY_MIST_UNIFORMS,
+} from './valleyMist.ts';
 import { createPropBlurMaterial } from './vfxLook.ts';
 
 export interface WorldSceneOptions {
@@ -74,6 +80,9 @@ export class PoValleyWorldScene {
   readonly scene: THREE.Scene;
 
   private readonly sunLight: THREE.DirectionalLight;
+  private readonly hemiLight: THREE.HemisphereLight;
+  private readonly rimLight: THREE.DirectionalLight;
+  private readonly sunDir = new THREE.Vector3();
   private readonly sunOffset = new THREE.Vector3();
   private readonly skyDome: THREE.Mesh;
   private readonly dolomitesRing: THREE.Object3D;
@@ -85,6 +94,9 @@ export class PoValleyWorldScene {
   private readonly atmosphere: Atmosphere;
   private readonly mobile: boolean;
   private propellerNode: THREE.Object3D | null = null;
+  private atmosphereEnabled = true;
+  private liveTuning: LiveTuning = { ...DEFAULT_LIVE_TUNING };
+  private propBlurMaxOpacity: number = DEFAULT_LIVE_TUNING.propBlurOpacity;
   private readonly euler = new THREE.Euler(0, 0, 0, 'YXZ');
 
   constructor(assetLoader: AssetLoader, options?: WorldSceneOptions) {
@@ -96,13 +108,12 @@ export class PoValleyWorldScene {
       LIGHTING_CONFIG.fogFar,
     );
 
-    const elev = THREE.MathUtils.degToRad(LIGHTING_CONFIG.sunElevationDeg);
-    const azim = THREE.MathUtils.degToRad(LIGHTING_CONFIG.sunAzimuthDeg);
-    const sunDir = new THREE.Vector3(
-      Math.cos(elev) * Math.sin(azim),
-      Math.sin(elev),
-      Math.cos(elev) * Math.cos(azim),
-    ).normalize();
+    const [sx, sy, sz] = computeSunDirectionTuple(
+      LIGHTING_CONFIG.sunElevationDeg,
+      LIGHTING_CONFIG.sunAzimuthDeg,
+    );
+    this.sunDir.set(sx, sy, sz).normalize();
+    const sunDir = this.sunDir;
     this.sunOffset.copy(sunDir).multiplyScalar(180);
 
     const shadowMapSize = options?.shadowMapSize ?? LIGHTING_CONFIG.shadowMapSize;
@@ -121,24 +132,24 @@ export class PoValleyWorldScene {
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    const hemiLight = new THREE.HemisphereLight(
+    this.hemiLight = new THREE.HemisphereLight(
       PALETTE.ambientSky,
       PALETTE.ambientGround,
       LIGHTING_CONFIG.hemiIntensity,
     );
-    this.scene.add(hemiLight);
+    this.scene.add(this.hemiLight);
 
     // Cool sky rim light opposite the sun separates P-47 and bridge silhouettes from terrain.
     const rimAzim = THREE.MathUtils.degToRad(LIGHTING_CONFIG.sunAzimuthDeg + 165);
     const rimElev = THREE.MathUtils.degToRad(22);
-    const rimLight = new THREE.DirectionalLight(PALETTE.skyRimColor, LIGHTING_CONFIG.rimIntensity);
-    rimLight.position.set(
+    this.rimLight = new THREE.DirectionalLight(PALETTE.skyRimColor, LIGHTING_CONFIG.rimIntensity);
+    this.rimLight.position.set(
       Math.cos(rimElev) * Math.sin(rimAzim) * 200,
       Math.sin(rimElev) * 200,
       Math.cos(rimElev) * Math.cos(rimAzim) * 200,
     );
-    rimLight.castShadow = false;
-    this.scene.add(rimLight);
+    this.rimLight.castShadow = false;
+    this.scene.add(this.rimLight);
 
     this.skyDome = createSkyDome(sunDir);
     this.scene.add(this.skyDome);
@@ -280,12 +291,12 @@ export class PoValleyWorldScene {
 
     const spinRate = p.isDead ? 0 : computePropSpinRate(p.throttle, p.speed);
     const blurAlpha = THREE.MathUtils.smoothstep(spinRate, 19, 54);
-    const showBlur = !p.isDead && blurAlpha > 0.01;
+    const showBlur = !p.isDead && blurAlpha > 0.01 && this.propBlurMaxOpacity > 0.005;
     this.playerPropBlur.visible = showBlur;
     if (showBlur) {
       this.playerPropBlur.rotation.z = p.propAngle * 0.78;
       const mat = this.playerPropBlur.material as THREE.MeshBasicMaterial;
-      mat.opacity = blurAlpha * 0.56;
+      mat.opacity = blurAlpha * this.propBlurMaxOpacity;
     }
 
     if (this.windsock) {
@@ -306,19 +317,80 @@ export class PoValleyWorldScene {
     this.atmosphere.update(camera, renderState.simTimeSec, this.mobile);
   }
 
-  setAtmosphereEnabled(enabled: boolean): void {
-    this.atmosphere.setEnabled(enabled);
-    const fogNear = enabled ? LIGHTING_CONFIG.fogNear : 1800;
-    const fogFar = enabled ? LIGHTING_CONFIG.fogFar : 12000;
+  private applyFogAndMist(): void {
+    const t = this.liveTuning;
+    const enabled = this.atmosphereEnabled;
+    const fogNear = enabled ? t.fogNear : 1800;
+    const fogFar = enabled ? Math.max(t.fogNear + 50, t.fogFar) : 12000;
+    const mistStrength = enabled ? t.mistStrength : 0;
+
+    SHARED_VALLEY_MIST.value = mistStrength;
+    SHARED_VALLEY_MIST_UNIFORMS.uMistCloseBase.value = t.mistCloseBase;
+    SHARED_VALLEY_MIST_UNIFORMS.uMistHeightFalloff.value = t.mistHeightFalloff;
+
     if (this.scene.fog instanceof THREE.Fog) {
       this.scene.fog.near = fogNear;
       this.scene.fog.far = fogFar;
     }
     const riverUniforms = this.piaveGroup.userData.riverUniforms as
-      | { uFogNear?: { value: number }; uFogFar?: { value: number } }
+      | {
+          uFogNear?: { value: number };
+          uFogFar?: { value: number };
+          uMistStrength?: { value: number };
+          uSunDir?: { value: THREE.Vector3 };
+        }
       | undefined;
     if (riverUniforms?.uFogNear) riverUniforms.uFogNear.value = fogNear;
     if (riverUniforms?.uFogFar) riverUniforms.uFogFar.value = fogFar;
+    if (riverUniforms?.uMistStrength) riverUniforms.uMistStrength.value = mistStrength;
+  }
+
+  getLiveTuning(): LiveTuning {
+    return { ...this.liveTuning };
+  }
+
+  applyLiveTuning(tuning: LiveTuning, camera?: THREE.PerspectiveCamera): void {
+    this.liveTuning = { ...tuning };
+    this.applyFogAndMist();
+
+    const [sx, sy, sz] = computeSunDirectionTuple(tuning.sunElevationDeg, tuning.sunAzimuthDeg);
+    this.sunDir.set(sx, sy, sz).normalize();
+    this.sunOffset.copy(this.sunDir).multiplyScalar(180);
+    this.sunLight.intensity = tuning.sunIntensity;
+    this.sunLight.position.copy(this.sunLight.target.position).add(this.sunOffset);
+    this.sunLight.target.updateMatrixWorld();
+    this.hemiLight.intensity = tuning.hemiIntensity;
+
+    const rimAzim = THREE.MathUtils.degToRad(tuning.sunAzimuthDeg + 165);
+    const rimElev = THREE.MathUtils.degToRad(22);
+    this.rimLight.position.set(
+      Math.cos(rimElev) * Math.sin(rimAzim) * 200,
+      Math.sin(rimElev) * 200,
+      Math.cos(rimElev) * Math.cos(rimAzim) * 200,
+    );
+
+    updateSkySunDirection(this.skyDome, this.sunDir);
+    SHARED_HORIZON_SUN_DIR.value.copy(this.sunDir);
+    const riverUniforms = this.piaveGroup.userData.riverUniforms as
+      | { uSunDir?: { value: THREE.Vector3 } }
+      | undefined;
+    if (riverUniforms?.uSunDir) {
+      riverUniforms.uSunDir.value.copy(this.sunDir);
+    }
+
+    this.propBlurMaxOpacity = tuning.propBlurOpacity;
+    this.combatVisuals.setPropBlurOpacity(tuning.propBlurOpacity);
+
+    if (camera) {
+      camera.fov = tuning.cameraFov;
+      camera.updateProjectionMatrix();
+    }
+  }
+
+  setAtmosphereEnabled(enabled: boolean): void {
+    this.atmosphereEnabled = enabled;
+    this.atmosphere.setEnabled(enabled);
+    this.applyFogAndMist();
   }
 
   syncCombat(

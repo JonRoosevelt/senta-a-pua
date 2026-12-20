@@ -948,6 +948,12 @@ export class CombatVisuals {
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
   }
 
+  setPropBlurOpacity(maxOpacity: number): void {
+    const mat = this.wingPropBlurs.material as THREE.MeshBasicMaterial;
+    mat.opacity = clamp(maxOpacity * 0.82, 0, 0.9);
+    this.wingPropBlurs.visible = maxOpacity > 0.005;
+  }
+
   sync(
     combat: CombatState,
     renderState: WorldRenderState,

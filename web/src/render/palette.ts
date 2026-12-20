@@ -1,3 +1,5 @@
+import { DEFAULT_LIVE_TUNING } from '../tuning/tuningSchema.ts';
+
 export const PALETTE = {
   skyZenith: 0x6e96b8,
   skyMid: 0xb9c8d0,
@@ -69,23 +71,30 @@ export const PALETTE = {
 } as const;
 
 export const LIGHTING_CONFIG = {
-  sunIntensity: 2.85,
-  sunElevationDeg: 11.5,
-  sunAzimuthDeg: 130.5,
-  hemiIntensity: 0.85,
+  sunIntensity: DEFAULT_LIVE_TUNING.sunIntensity,
+  sunElevationDeg: DEFAULT_LIVE_TUNING.sunElevationDeg,
+  sunAzimuthDeg: DEFAULT_LIVE_TUNING.sunAzimuthDeg,
+  hemiIntensity: DEFAULT_LIVE_TUNING.hemiIntensity,
   rimIntensity: 0.45,
-  fogNear: 85,
-  fogFar: 1650,
+  fogNear: DEFAULT_LIVE_TUNING.fogNear,
+  fogFar: DEFAULT_LIVE_TUNING.fogFar,
   shadowMapSize: 2048,
   shadowFrustumHalf: 115,
 } as const;
 
-export function getSunDirectionTuple(): readonly [number, number, number] {
-  const elev = (LIGHTING_CONFIG.sunElevationDeg * Math.PI) / 180;
-  const azim = (LIGHTING_CONFIG.sunAzimuthDeg * Math.PI) / 180;
+export function computeSunDirectionTuple(
+  elevationDeg: number,
+  azimuthDeg: number,
+): readonly [number, number, number] {
+  const elev = (elevationDeg * Math.PI) / 180;
+  const azim = (azimuthDeg * Math.PI) / 180;
   return [
     Math.cos(elev) * Math.sin(azim),
     Math.sin(elev),
     Math.cos(elev) * Math.cos(azim),
   ];
+}
+
+export function getSunDirectionTuple(): readonly [number, number, number] {
+  return computeSunDirectionTuple(LIGHTING_CONFIG.sunElevationDeg, LIGHTING_CONFIG.sunAzimuthDeg);
 }

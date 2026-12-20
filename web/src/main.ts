@@ -42,6 +42,11 @@ import {
   resolveRendererProfile,
   syncRendererViewport,
 } from './render/renderer.ts';
+import {
+  createLiveTuningController,
+  fetchRemoteLiveTuning,
+  registerLiveTuningController,
+} from './tuning/liveTuningController.ts';
 import { HudShell } from './ui/hud.ts';
 import { buildHudOverlay } from './ui/hudData.ts';
 import { AppScreens, type InputModeUi, type ScreenCallbacks } from './ui/screens.ts';
@@ -73,6 +78,15 @@ function boot(): void {
   const world = new PoValleyWorldScene(assetLoader, {
     shadowMapSize: rendererProfile.shadowMapSize,
     mobile: rendererProfile.mobile,
+  });
+  const tuningController = createLiveTuningController((next) => {
+    world.applyLiveTuning(next);
+    cameraController.setBaseFov(next.cameraFov);
+    renderer.toneMappingExposure = next.exposure;
+  });
+  registerLiveTuningController(tuningController);
+  void fetchRemoteLiveTuning('/api/tuning', 1800).then((remote) => {
+    if (remote) tuningController.apply(remote);
   });
   const spotter = new SpotterReconController();
   const safeTipStorage: TipStorageLike | null = (() => {
@@ -709,6 +723,11 @@ function boot(): void {
 
     requestAnimationFrame(frame);
   };
+
+  const adminRoute =
+    window.location.pathname === '/admin' || window.location.pathname === '/admin/' ||
+    new URLSearchParams(window.location.search).get('admin') === '1';
+  if (adminRoute) void import('./ui/adminTuning.ts').then((mod) => mod.mountAdminTuning());
 
   requestAnimationFrame(frame);
 }

@@ -3,8 +3,10 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { WORLD_CONFIG } from '../core/config.ts';
 import type { AssetLoader } from '../render/assetLoader.ts';
 import { getSunDirectionTuple, LIGHTING_CONFIG, PALETTE } from '../render/palette.ts';
+import { DEFAULT_LIVE_TUNING } from '../tuning/tuningSchema.ts';
 import { getPiaveCenterZ, samplePoValleyHeight, samplePoValleyVisualY } from './poValley.ts';
 import { createEndlessRailway } from './railway.ts';
+import { SHARED_VALLEY_MIST_UNIFORMS } from './valleyMist.ts';
 import {
   FARM_PONDS,
   getCanaleEstWaypoints,
@@ -49,7 +51,9 @@ export function createPiaveRiverAndBridge(
     uSunColor: { value: new THREE.Color(PALETTE.sunColor) },
     uFogColor: { value: fogColorSrgb },
     uValleyMistColor: { value: valleyMistSrgb },
-    uMistStrength: { value: 1.0 },
+    uMistStrength: { value: DEFAULT_LIVE_TUNING.mistStrength },
+    uMistCloseBase: SHARED_VALLEY_MIST_UNIFORMS.uMistCloseBase,
+    uMistHeightFalloff: SHARED_VALLEY_MIST_UNIFORMS.uMistHeightFalloff,
     uFogNear: { value: LIGHTING_CONFIG.fogNear },
     uFogFar: { value: LIGHTING_CONFIG.fogFar },
     uBridgeX: { value: bridgePos.x },
@@ -80,6 +84,8 @@ interface RiverWaterUniforms {
   uFogColor: { value: THREE.Color };
   uValleyMistColor: { value: THREE.Color };
   uMistStrength: { value: number };
+  uMistCloseBase: { value: number };
+  uMistHeightFalloff: { value: number };
   uFogNear: { value: number };
   uFogFar: { value: number };
   uBridgeX: { value: number };
@@ -407,6 +413,8 @@ function createPiaveRiverRibbon(riverUniforms: RiverWaterUniforms): THREE.Mesh {
       uniform vec3 uFogColor;
       uniform vec3 uValleyMistColor;
       uniform float uMistStrength;
+      uniform float uMistCloseBase;
+      uniform float uMistHeightFalloff;
       uniform float uFogNear;
       uniform float uFogFar;
       uniform float uBridgeX;
@@ -559,11 +567,11 @@ function createPiaveRiverRibbon(riverUniforms: RiverWaterUniforms): THREE.Mesh {
 
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
-        float vMistRamp = smoothstep(35.0, 140.0, camDist) * 0.18
-                        + smoothstep(110.0, 1050.0, camDist) * 0.76;
-        float vMist = exp(-max(0.0, vWorldPos.y - 18.0) * 0.0085)
+        float vMistRamp = smoothstep(50.0, 220.0, camDist) * uMistCloseBase
+                        + smoothstep(320.0, 2200.0, camDist) * 0.44;
+        float vMist = exp(-max(0.0, vWorldPos.y - 14.0) * uMistHeightFalloff)
                     * vMistRamp * uMistStrength;
-        gl_FragColor.rgb = mix(gl_FragColor.rgb, uValleyMistColor, clamp(vMist, 0.0, 0.92));
+        gl_FragColor.rgb = mix(gl_FragColor.rgb, uValleyMistColor, clamp(vMist, 0.0, 0.62));
         float fogFactor = smoothstep(uFogNear, uFogFar, vFogDepth);
         gl_FragColor.rgb = mix(gl_FragColor.rgb, uFogColor, fogFactor);
       }
