@@ -13,6 +13,7 @@ import { trainCars, type CombatState, type ExplosionEvent } from '../combat/targ
 import { clamp, lerp, quatFromEulerYXZDeg, quatSlerp, smoothstep } from '../core/math.ts';
 import { createRng, randomInSphere } from '../core/rng.ts';
 import type { WorldRenderState } from '../core/state.ts';
+import { computePropSpinRate } from '../flight/flightModel.ts';
 import type { AssetLoader } from '../render/assetLoader.ts';
 import { PALETTE } from '../render/palette.ts';
 import { createP47Proxy } from './p47Proxy.ts';
@@ -40,6 +41,7 @@ import {
   createExplosionResiduePool,
   createFireCoreGeometry,
   createFireCoreMaterial,
+  createPropBlurMaterial,
   createSmokeBillboardGeometry,
   createSmokePlumeMaterial,
   sampleColorStops,
@@ -521,8 +523,12 @@ export class CombatVisuals {
   private readonly trucks: THREE.InstancedMesh;
   private readonly bf109: THREE.Group;
   private readonly bf109ProxyMesh: THREE.Mesh;
+  private bf109PropNode: THREE.Object3D | null = null;
+  private bf109PropAngle = 0;
   private readonly wingmenGroups: THREE.Group[] = [];
   private readonly wingmenProxies: THREE.Object3D[] = [];
+  private readonly wingmenPropNodes: Array<THREE.Object3D | null> = [];
+  private readonly wingmenPropAngles: number[] = [];
   private readonly wingPropBlurs: THREE.InstancedMesh;
   private readonly contrails: THREE.InstancedMesh;
   private readonly contrailSegs: ContrailSeg[] = [];
@@ -758,16 +764,12 @@ export class CombatVisuals {
       scene.add(group);
       this.wingmenGroups.push(group);
       this.wingmenProxies.push(proxy);
+      this.wingmenPropNodes.push(proxy.getObjectByName('propeller') ?? null);
+      this.wingmenPropAngles.push(i * 1.7);
     }
 
-    const propDiscGeo = new THREE.CircleGeometry(1.78, 18);
-    const propDiscMat = new THREE.MeshBasicMaterial({
-      color: 0x222426,
-      transparent: true,
-      opacity: 0.28,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
+    const propDiscGeo = new THREE.CircleGeometry(1.64, 24);
+    const propDiscMat = createPropBlurMaterial(0.46);
     this.wingPropBlurs = new THREE.InstancedMesh(
       propDiscGeo,
       propDiscMat,
@@ -840,6 +842,7 @@ export class CombatVisuals {
             if (child instanceof THREE.Mesh) child.frustumCulled = false;
           });
           group.add(model);
+          this.wingmenPropNodes[i] = model.getObjectByName('propeller') ?? null;
         }
       });
 
@@ -854,6 +857,7 @@ export class CombatVisuals {
           if (child instanceof THREE.Mesh) child.frustumCulled = false;
         });
         this.bf109.add(loaded.object);
+        this.bf109PropNode = loaded.object.getObjectByName('propeller') ?? null;
       });
 
     void assetLoader
@@ -954,6 +958,8 @@ export class CombatVisuals {
     if (this.lastSimTimeSec >= 0 && simTimeSec < this.lastSimTimeSec - 0.5) {
       this.resetTransientVfx();
     }
+    const propDt =
+      this.lastSimTimeSec >= 0 ? Math.min(0.1, Math.max(0, simTimeSec - this.lastSimTimeSec)) : 0;
     this.lastSimTimeSec = simTimeSec;
     this.syncTracers(combat);
     this.syncBombs(combat);
@@ -962,8 +968,8 @@ export class CombatVisuals {
     this.syncSmoke(combat, simTimeSec);
     this.syncTrain(combat, alpha);
     this.syncTrucks(combat, alpha);
-    this.syncFighter(combat, alpha);
-    this.syncWingmen(combat, simTimeSec, alpha);
+    this.syncFighter(combat, alpha, propDt);
+    this.syncWingmen(combat, alpha, propDt);
     this.syncContrails(combat, renderState, simTimeSec);
     this.syncDestroyedTargets(combat);
   }
@@ -1828,7 +1834,7 @@ export class CombatVisuals {
     if (this.emberSparks.instanceColor) this.emberSparks.instanceColor.needsUpdate = true;
   }
 
-  private syncFighter(combat: CombatState, alpha: number): void {
+  private syncFighter(combat: CombatState, alpha: number, propDt: number): void {
     const f = combat.fighter;
     if (!f.active || !f.alive) {
       this.bf109.visible = false;
@@ -1845,9 +1851,17 @@ export class CombatVisuals {
     const q = quatSlerp(qa, qb, alpha);
     tmpQuat.set(q.x, q.y, q.z, q.w);
     this.bf109.quaternion.copy(tmpQuat);
+
+    if (propDt > 0) {
+      const spinRate = computePropSpinRate(0.92, f.speed);
+      this.bf109PropAngle = (this.bf109PropAngle + spinRate * propDt) % (Math.PI * 2);
+    }
+    if (this.bf109PropNode) {
+      this.bf109PropNode.rotation.z = this.bf109PropAngle;
+    }
   }
 
-  private syncWingmen(combat: CombatState, simTimeSec: number, alpha: number): void {
+  private syncWingmen(combat: CombatState, alpha: number, propDt: number): void {
     for (let i = 0; i < this.wingmenGroups.length; i += 1) {
       const w = combat.wingmen[i];
       const group = this.wingmenGroups[i]!;
@@ -1868,14 +1882,27 @@ export class CombatVisuals {
       tmpQuat.set(q.x, q.y, q.z, q.w);
       group.quaternion.copy(tmpQuat);
 
-      // Spinning translucent propeller blur disc at each wingman's nose (-Z local).
-      tmpVecA.set(0, 0.12, -4.85).applyQuaternion(tmpQuat);
-      tmpObj.position.set(wx + tmpVecA.x, wy + tmpVecA.y, wz + tmpVecA.z);
-      tmpObj.quaternion.copy(tmpQuat);
-      tmpObj.rotateZ(simTimeSec * 28 + i * 1.7);
-      tmpObj.scale.set(1, 1, 1);
-      tmpObj.updateMatrix();
-      this.wingPropBlurs.setMatrixAt(i, tmpObj.matrix);
+      const inferredThrottle = clamp((w.speed - 20) / 45, 0.35, 1.0);
+      const spinRate = computePropSpinRate(inferredThrottle, w.speed);
+      const nextAngle =
+        ((this.wingmenPropAngles[i] ?? 0) + spinRate * propDt) % (Math.PI * 2);
+      this.wingmenPropAngles[i] = nextAngle;
+      const propNode = this.wingmenPropNodes[i];
+      if (propNode) {
+        propNode.rotation.z = nextAngle;
+      }
+
+      if (spinRate > 19) {
+        tmpVecA.set(-0.0016, -0.0134, -4.55).applyQuaternion(tmpQuat);
+        tmpObj.position.set(wx + tmpVecA.x, wy + tmpVecA.y, wz + tmpVecA.z);
+        tmpObj.quaternion.copy(tmpQuat);
+        tmpObj.rotateZ(nextAngle * 0.72 + i * 1.7);
+        tmpObj.scale.set(1, 1, 1);
+        tmpObj.updateMatrix();
+        this.wingPropBlurs.setMatrixAt(i, tmpObj.matrix);
+      } else {
+        this.wingPropBlurs.setMatrixAt(i, ZERO_MATRIX);
+      }
     }
     this.wingPropBlurs.instanceMatrix.needsUpdate = true;
   }

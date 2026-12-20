@@ -40,11 +40,16 @@ function groundThrustFraction(throttle: number): number {
   return clamp01((throttle - idle) / (1 - idle));
 }
 
-function advancePropeller(player: PlayerState, dt: number): void {
+export function computePropSpinRate(throttle: number, speed: number): number {
   const cfg = FLIGHT_CONFIG;
-  const speedFactor = 0.75 + 0.25 * Math.min(1, player.speed / cfg.takeoffClimbSpeed);
-  const rate = (cfg.propIdleRadPerSec + cfg.propDriveRadPerSec * clamp01(player.throttle)) * speedFactor;
-  player.propAngle += rate * dt;
+  const tEff = Math.pow(clamp01(throttle), 1.35);
+  const speedNorm = clamp01(Math.max(0, speed) / cfg.hardMaxSpeed);
+  return cfg.propIdleRadPerSec + cfg.propDriveRadPerSec * tEff + cfg.propAirspeedRadPerSec * speedNorm;
+}
+
+function advancePropeller(player: PlayerState, dt: number): void {
+  if (player.isDead) return;
+  player.propAngle += computePropSpinRate(player.throttle, player.speed) * dt;
 }
 
 function updateLook(player: PlayerState, input: FlightInput, dt: number): void {

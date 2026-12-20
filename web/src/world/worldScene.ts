@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { CombatState } from '../combat/targets.ts';
 import type { WorldRenderState } from '../core/state.ts';
+import { computePropSpinRate } from '../flight/flightModel.ts';
 import type { AssetLoader } from '../render/assetLoader.ts';
 import { LIGHTING_CONFIG, PALETTE } from '../render/palette.ts';
 import { createAirfieldStructures, createAutumnFoliage } from './airfieldProps.ts';
@@ -21,6 +22,7 @@ import {
 import { createRunwayGroup } from './runway.ts';
 import { createSkyDome } from './sky.ts';
 import { applyValleyMist, SHARED_VALLEY_MIST } from './valleyMist.ts';
+import { createPropBlurMaterial } from './vfxLook.ts';
 
 export interface WorldSceneOptions {
   shadowMapSize?: number;
@@ -57,17 +59,13 @@ const INSTANCED_SCENERY_KEYS: ReadonlyArray<keyof WorldPropPlacements> = [
   'barricade01',
 ];
 
+// Aligned to p47.glb propeller hub (-0.00158, -0.01341, -4.38) + blade sweep plane (-4.55, r = 1.64 m).
 function createPropBlurDisc(): THREE.Mesh {
-  const geo = new THREE.CircleGeometry(1.82, 20);
-  const mat = new THREE.MeshBasicMaterial({
-    color: 0x222426,
-    transparent: true,
-    opacity: 0.28,
-    side: THREE.DoubleSide,
-    depthWrite: false,
-  });
+  const geo = new THREE.CircleGeometry(1.64, 24);
+  const mat = createPropBlurMaterial(0);
   const mesh = new THREE.Mesh(geo, mat);
-  mesh.position.set(0, 0.12, -4.85);
+  mesh.name = 'player_prop_blur';
+  mesh.position.set(-0.0016, -0.0134, -4.55);
   mesh.renderOrder = 3;
   return mesh;
 }
@@ -276,16 +274,18 @@ export class PoValleyWorldScene {
     this.playerRoot.quaternion.setFromEuler(this.euler);
     this.playerRoot.visible = !p.isDead;
 
-    if (this.propellerNode) {
+    if (this.propellerNode && !p.isDead) {
       this.propellerNode.rotation.z = p.propAngle;
     }
 
-    const propSpinning = !p.isDead && (p.throttle > 0.08 || p.speed > 4);
-    this.playerPropBlur.visible = propSpinning;
-    if (propSpinning) {
-      this.playerPropBlur.rotation.z = p.propAngle * 0.7;
+    const spinRate = p.isDead ? 0 : computePropSpinRate(p.throttle, p.speed);
+    const blurAlpha = THREE.MathUtils.smoothstep(spinRate, 19, 54);
+    const showBlur = !p.isDead && blurAlpha > 0.01;
+    this.playerPropBlur.visible = showBlur;
+    if (showBlur) {
+      this.playerPropBlur.rotation.z = p.propAngle * 0.78;
       const mat = this.playerPropBlur.material as THREE.MeshBasicMaterial;
-      mat.opacity = Math.min(0.32, 0.16 + p.throttle * 0.16);
+      mat.opacity = blurAlpha * 0.56;
     }
 
     if (this.windsock) {
