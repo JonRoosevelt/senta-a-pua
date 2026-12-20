@@ -188,9 +188,17 @@ describe('Wave 15 tuning-auth handler', () => {
     expect(setCookie).toContain('; Secure');
 
     const token = setCookie.split(';')[0]!.slice('sap_admin='.length);
+    expect(verifyAdminSession(`sap_admin=${token}`, env.SESSION_SECRET, now)).toBe(true);
     mock = createMockRes();
     await handler(makeReq('GET', { cookie: `sap_admin=${token}` }), mock.res);
     expect(mock.status()).toBe(200);
+    expect(mock.json()).toEqual({ authenticated: true, configured: true });
+
+    mock = createMockRes();
+    await handler(
+      makeReq('GET', { cookie: `sap_admin=${signAdminSession(env.SESSION_SECRET, now)}` }),
+      mock.res,
+    );
     expect(mock.json()).toEqual({ authenticated: true, configured: true });
 
     mock = createMockRes();
