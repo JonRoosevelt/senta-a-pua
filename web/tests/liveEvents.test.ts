@@ -279,7 +279,7 @@ describe('Flak 88 elevated tower hit geometry', () => {
 });
 
 describe('Scripted mid-flight events (recon callouts, smoke beacons, flak barrage, shake)', () => {
-  it('spots smoke beacons and firing Flak during NAVIGATE and TARGET_RUN with pt-BR radio callouts', () => {
+  it('spots smoke beacons, reveals Flak by observed fire and reports discovery via pt-BR radio callouts', () => {
     const { state, session } = makeSession();
     session.newGame();
     session.launchMission();
@@ -308,8 +308,12 @@ describe('Scripted mid-flight events (recon callouts, smoke beacons, flak barrag
     expect(session.flow.state).toBe('NAVIGATE');
     expect(session.flow.radio?.text).toBe(RADIO_LINES.navigate.text);
     expect(smoke.every((c) => !c.active)).toBe(true);
+    // The rolling train is inside the 950 m sighting radius: train group discovered, callout queued.
+    expect(session.flow.discovered.train).toBe(true);
+    expect(session.flow.discovered.flak).toBe(false);
 
-    // Delay elapsed: recon smoke callout queued and depot columns light up; the static loco beacon stays off.
+    // Delay elapsed: depot columns light up; the static loco beacon stays off. Flak opens fire ~1.4 s in,
+    // revealing the flak group via the wingman callout.
     stepFor(session, 1.6, makeInput());
     expect(session.flow.reconSmokeCuePlayed).toBe(true);
     for (const id of LIVE_EVENTS_CONFIG.reconSmokeIds) {
@@ -320,17 +324,21 @@ describe('Scripted mid-flight events (recon callouts, smoke beacons, flak barrag
     expect(smoke.find((c) => c.id === 'beacon_flak')!.active).toBe(false);
     expect(smoke.find((c) => c.id === 'depot_south')!.kind).toBe('depot');
     expect(smoke.find((c) => c.id === 'beacon_loco')!.kind).toBe('beacon');
+    expect(session.flow.discovered.flak).toBe(true);
+    expect(session.flow.wingFlakCuePlayed).toBe(true);
 
-    // Once the navigate cue finishes, the smoke callout is heard verbatim.
-    stepFor(session, 2.6, makeInput());
-    expect(session.flow.radio?.text).toBe('Fumaça da locomotiva às 12 horas!');
-    expect(session.flow.radio?.text).toBe(RADIO_LINES.reconSmoke.text);
-    // Let the smoke callout finish before reaching the IP so the target-run cue lands in the free slot.
-    stepFor(session, 3.1, makeInput());
+    // Queued callouts drain in order: train sighting, then the Flak observed-fire warning.
+    const heard = new Set<string>();
+    for (let i = 0; i < 60 * 12 && session.flow.radio !== null; i += 1) {
+      session.step(FIXED_DT, makeInput());
+      if (session.flow.radio) heard.add(session.flow.radio.text);
+    }
+    expect(heard.has(RADIO_LINES.discoverTrain.text)).toBe(true);
+    expect(heard.has(RADIO_LINES.wingFlak.text)).toBe(true);
     expect(session.flow.radio).toBeNull();
     expect(session.flow.state).toBe('NAVIGATE');
 
-    // Reach the IP: TARGET_RUN; after the recon delay the Flak callout + north-bank smoke activate.
+    // Reach the IP: TARGET_RUN; after the recon delay the north-bank beacon lights up.
     teleportAir(session, 0, 100, 3500, 180);
     state.player.speed = 25;
     state.player.throttle = 0.35;
@@ -347,23 +355,16 @@ describe('Scripted mid-flight events (recon callouts, smoke beacons, flak barrag
     expect(smoke.every((c) => c.active || c.id === 'beacon_loco')).toBe(true);
     expect(smoke.find((c) => c.id === 'beacon_loco')!.active).toBe(false);
 
-    // The Flak callout plays next, followed by the wingmen's target chatter.
-    stepFor(session, 3.1, makeInput());
-    expect(session.flow.radio?.text).toBe('Baterias Flak abrindo fogo na margem norte!');
-    expect(session.flow.radio?.text).toBe(RADIO_LINES.reconFlak.text);
+    // The wingmen's target chatter follows.
     let heardWingTarget = false;
-    let heardWingFlak = false;
-    for (let i = 0; i < 60 * 12 && !(heardWingTarget && heardWingFlak); i += 1) {
+    for (let i = 0; i < 60 * 10 && !heardWingTarget; i += 1) {
       session.step(FIXED_DT, makeInput());
       if (session.flow.radio?.text === RADIO_LINES.wingTarget.text) heardWingTarget = true;
-      if (session.flow.radio?.text === RADIO_LINES.wingFlak.text) heardWingFlak = true;
     }
     expect(heardWingTarget).toBe(true);
-    expect(heardWingFlak).toBe(true);
     expect(session.flow.wingTargetCuePlayed).toBe(true);
-    expect(session.flow.wingFlakCuePlayed).toBe(true);
-    expect(RADIO_LINES.wingTarget.text).toContain('Ala 2');
-    expect(RADIO_LINES.wingFlak.text).toContain('Ala 3');
+    expect(RADIO_LINES.wingTarget.text).toContain('Ala Dois');
+    expect(RADIO_LINES.wingFlak.text).toContain('Ala Três');
   });
 
   it('schedules a dynamic Flak barrage: fast bursts then a slow pause, staggered per emplacement', () => {

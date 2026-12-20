@@ -1,4 +1,5 @@
 import type { WorldRenderState } from '../core/state.ts';
+import type { DiscoveryGroupId } from '../mission/missionFlow.ts';
 import {
   bombSightLabelText,
   formatDistance,
@@ -7,7 +8,7 @@ import {
   type HudBombSight,
   type HudOverlayData,
   type HudSecondaryMarker,
-  type HudSecondaryStatus,
+  type HudSecondaryReveal,
   type HudSpotterOverlay,
   type HudTargetMarker,
   type HudWaypoint,
@@ -61,7 +62,17 @@ export class HudShell {
 
   private readonly stateLabelEl: HTMLDivElement;
   private readonly objectiveRows = new Map<string, { row: HTMLDivElement; mark: HTMLSpanElement; detail: HTMLSpanElement }>();
-  private readonly secondaryLineEl: HTMLDivElement;
+  private readonly secondarySectionEl: HTMLDivElement;
+  private readonly secondaryListEl: HTMLDivElement;
+  private readonly secondaryRows = new Map<
+    DiscoveryGroupId,
+    {
+      root: HTMLDivElement;
+      name: HTMLSpanElement;
+      count: HTMLSpanElement;
+      discoverySeq: number;
+    }
+  >();
   private readonly speedEl: HTMLSpanElement;
   private readonly altEl: HTMLSpanElement;
   private readonly hullEl: HTMLSpanElement;
@@ -90,9 +101,6 @@ export class HudShell {
   private readonly waypointEl: HTMLDivElement;
   private readonly waypointArrowEl: HTMLDivElement;
   private readonly waypointLabelEl: HTMLDivElement;
-  private readonly secondaryStatusEl: HTMLDivElement;
-  private readonly trainStatusEl: HTMLSpanElement;
-  private readonly convoyStatusEl: HTMLSpanElement;
   private readonly spotterEl: HTMLDivElement;
   private readonly spotterSubtitleEl: HTMLDivElement;
   private readonly spotterProgressFillEl: HTMLDivElement;
@@ -118,7 +126,7 @@ export class HudShell {
 
   private lastStateLabel = '';
   private lastObjectivesKey = '';
-  private lastSecondaryLine = '';
+  private lastSecondaryRevealsKey = '';
   private lastPilotsKey = '';
   private lastSpeed = Number.NaN;
   private lastAlt = Number.NaN;
@@ -138,7 +146,6 @@ export class HudShell {
   private lastWaypointX = Number.NaN;
   private lastWaypointY = Number.NaN;
   private lastWaypointAngle = Number.NaN;
-  private lastSecondaryStatusKey = '';
   private lastBombSightKey = '';
   private lastBombSightX = Number.NaN;
   private lastBombSightY = Number.NaN;
@@ -221,20 +228,16 @@ export class HudShell {
       objList.appendChild(row);
       this.objectiveRows.set(def.id, { row, mark, detail });
     }
-    const secTitle = el('div', 'hud-objectives-title hud-objectives-title--secondary', 'SECUNDÁRIOS');
-    this.secondaryLineEl = el('div', 'hud-secondary-line', '');
-    this.secondaryStatusEl = el('div', 'hud-secondary-status');
-    this.trainStatusEl = el('span', 'hud-secondary-status-row', '');
-    this.convoyStatusEl = el('span', 'hud-secondary-status-row', '');
-    this.secondaryStatusEl.append(this.trainStatusEl, this.convoyStatusEl);
-    stateWrap.append(
-      this.stateLabelEl,
-      objTitle,
-      objList,
-      secTitle,
-      this.secondaryLineEl,
-      this.secondaryStatusEl,
+    this.secondarySectionEl = el('div', 'hud-secondary-section');
+    this.secondarySectionEl.hidden = true;
+    const secTitle = el(
+      'div',
+      'hud-objectives-title hud-objectives-title--secondary',
+      'ALVOS DE OPORTUNIDADE',
     );
+    this.secondaryListEl = el('div', 'hud-secondary-list');
+    this.secondarySectionEl.append(secTitle, this.secondaryListEl);
+    stateWrap.append(this.stateLabelEl, objTitle, objList, this.secondarySectionEl);
 
     this.flightEl = el('div', 'hud-flight');
     const speedRow = el('div', 'hud-readout');
@@ -261,7 +264,7 @@ export class HudShell {
 
     const ordnance = el('div', 'hud-ordinance');
     this.ammoElRow = el('div', 'hud-ammo');
-    this.ammoEl = el('span', 'hud-ammo-value', '400');
+    this.ammoEl = el('span', 'hud-ammo-value', '720');
     this.ammoElRow.append(el('span', 'hud-ammo-label', 'MUN .50'), this.ammoEl);
     const bombsRow = el('div', 'hud-bombs');
     bombsRow.appendChild(el('span', 'hud-ammo-label', 'BOMBAS'));
@@ -476,10 +479,7 @@ export class HudShell {
       }
     }
 
-    if (overlay.secondaryLine !== this.lastSecondaryLine) {
-      this.lastSecondaryLine = overlay.secondaryLine;
-      this.secondaryLineEl.textContent = overlay.secondaryLine;
-    }
+    this.updateSecondaryReveals(overlay.secondaryReveals);
 
     const pilotsKey = `${overlay.pilotsRemaining}/${overlay.pilotsTotal}|${overlay.deathsAtCheckpoint}/${overlay.maxDeathsAtCheckpoint}`;
     if (pilotsKey !== this.lastPilotsKey) {
@@ -515,7 +515,7 @@ export class HudShell {
     if (overlay.ammo !== this.lastAmmo) {
       this.lastAmmo = overlay.ammo;
       this.ammoEl.textContent = String(overlay.ammo);
-      this.ammoElRow.classList.toggle('is-low', overlay.ammo <= 40);
+      this.ammoElRow.classList.toggle('is-low', overlay.ammo <= overlay.maxAmmo * 0.1);
     }
     if (overlay.bombs !== this.lastBombs) {
       this.lastBombs = overlay.bombs;
@@ -579,7 +579,6 @@ export class HudShell {
     this.updateTarget(overlay.target);
     this.updateWaypoint(overlay.waypoint);
     this.updateSecondary(overlay.secondary);
-    this.updateSecondaryStatus(overlay.secondaryStatus);
     this.updateBombSight(overlay.bombSight);
     this.updateAimLock(overlay.aimLock);
     this.updateWorldBrackets(this.flakBracketPool, overlay.flakMarkers, true);
@@ -821,19 +820,50 @@ export class HudShell {
     }
   }
 
-  private updateSecondaryStatus(status: HudSecondaryStatus | null): void {
-    const key = status ? `${status.train}|${status.convoy}` : '';
-    if (key === this.lastSecondaryStatusKey) return;
-    const previous = this.lastSecondaryStatusKey;
-    this.lastSecondaryStatusKey = key;
-    this.secondaryStatusEl.classList.toggle('is-visible', status !== null);
-    if (!status) return;
-    this.trainStatusEl.textContent = status.train;
-    this.convoyStatusEl.textContent = status.convoy;
-    if (previous !== '') {
-      this.secondaryStatusEl.classList.remove('is-flash');
-      void this.secondaryStatusEl.offsetWidth;
-      this.secondaryStatusEl.classList.add('is-flash');
+  private updateSecondaryReveals(reveals: readonly HudSecondaryReveal[]): void {
+    const key = reveals
+      .map((r) => `${r.id}:${r.countLabel}:${r.done ? 'd' : '-'}:${r.missed ? 'm' : '-'}:${r.isNew ? 'n' : '-'}:${r.discoverySeq}`)
+      .join('|');
+    if (key === this.lastSecondaryRevealsKey) return;
+    this.lastSecondaryRevealsKey = key;
+
+    const activeIds = new Set<DiscoveryGroupId>(reveals.map((r) => r.id));
+    for (const [id, slot] of this.secondaryRows) {
+      if (activeIds.has(id)) continue;
+      slot.root.remove();
+      this.secondaryRows.delete(id);
     }
+
+    reveals.forEach((reveal, index) => {
+      let slot = this.secondaryRows.get(reveal.id);
+      const created = !slot;
+      if (!slot) {
+        const root = el('div', 'hud-secondary-row');
+        root.dataset.sec = reveal.id;
+        const mark = el('span', 'hud-secondary-mark', '▸');
+        const name = el('span', 'hud-secondary-name', reveal.label);
+        const badge = el('span', 'hud-secondary-badge', 'NOVO ALVO');
+        const count = el('span', 'hud-secondary-count', reveal.countLabel);
+        root.append(mark, name, badge, count);
+        root.addEventListener('animationend', () => root.classList.remove('is-flash'));
+        slot = { root, name, count, discoverySeq: 0 };
+        this.secondaryRows.set(reveal.id, slot);
+      }
+      const nextEl = this.secondaryListEl.children[index] ?? null;
+      if (nextEl !== slot.root) this.secondaryListEl.insertBefore(slot.root, nextEl);
+      if (slot.name.textContent !== reveal.label) slot.name.textContent = reveal.label;
+      if (slot.count.textContent !== reveal.countLabel) slot.count.textContent = reveal.countLabel;
+      if ((created || slot.discoverySeq !== reveal.discoverySeq) && reveal.isNew) {
+        slot.root.classList.remove('is-flash');
+        void slot.root.offsetWidth;
+        slot.root.classList.add('is-flash');
+      }
+      slot.discoverySeq = reveal.discoverySeq;
+      slot.root.classList.toggle('is-new', reveal.isNew);
+      slot.root.classList.toggle('is-done', reveal.done);
+      slot.root.classList.toggle('is-missed', reveal.missed && !reveal.done);
+    });
+
+    this.secondarySectionEl.hidden = reveals.length === 0;
   }
 }

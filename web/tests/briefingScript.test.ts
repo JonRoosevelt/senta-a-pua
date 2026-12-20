@@ -11,12 +11,12 @@ interface NodeFsSubset {
   statSync(path: URL): { size: number };
 }
 
-describe('Briefing cutscene script (Wave 5 / final pm_santa audio)', () => {
-  it('has the four ordered slides matching final ffprobe-measured durations (42.42 s total)', () => {
+describe('Briefing cutscene script (Wave 8 spoiler-free re-cut / pm_santa audio)', () => {
+  it('has the four ordered slides matching final ffprobe-measured durations (43.91 s total)', () => {
     expect(BRIEFING_SLIDES).toHaveLength(4);
     expect(BRIEFING_SLIDES.map((s) => s.id)).toEqual([...BRIEFING_SLIDE_IDS]);
-    expect(BRIEFING_SLIDES.map((s) => s.durationSec)).toEqual([11.11, 9.76, 11.17, 10.38]);
-    expect(totalDurationSec).toBeCloseTo(42.42, 6);
+    expect(BRIEFING_SLIDES.map((s) => s.durationSec)).toEqual([11.11, 9.88, 12.54, 10.38]);
+    expect(totalDurationSec).toBeCloseTo(43.91, 6);
     expect(totalDurationSec).toBeGreaterThanOrEqual(35);
     expect(totalDurationSec).toBeLessThanOrEqual(45);
     expect(BRIEFING_SLIDES.map((s) => s.captions.map((c) => [c.startSec, c.endSec]))).toEqual([
@@ -26,14 +26,15 @@ describe('Briefing cutscene script (Wave 5 / final pm_santa audio)', () => {
         [8.64, 11.11],
       ],
       [
-        [0, 3.53],
-        [3.79, 7.91],
-        [8.15, 9.76],
+        [0, 2.94],
+        [3.12, 8.01],
+        [8.23, 9.88],
       ],
       [
-        [0, 2.47],
-        [2.71, 6.09],
-        [6.33, 11.17],
+        [0, 2.5],
+        [2.68, 6.67],
+        [6.85, 10.39],
+        [10.57, 12.54],
       ],
       [
         [0, 3.1],
@@ -56,7 +57,7 @@ describe('Briefing cutscene script (Wave 5 / final pm_santa audio)', () => {
       expect(bytes).toBeGreaterThan(100_000);
       totalAudioBytes += bytes;
     }
-    expect(totalAudioBytes).toBe(512_386);
+    expect(totalAudioBytes).toBe(530_254);
   });
 
   it('points every slide at existing static WebP and MP3 assets under web/public/ within 2.5 MB budget', async () => {
@@ -130,21 +131,22 @@ describe('Briefing cutscene script (Wave 5 / final pm_santa audio)', () => {
     );
 
     expect(s2!.captions.map((c) => c.text)).toEqual([
-      'Vocês vão voar baixo, dentro da neblina da manhã, até o Vale do Pó.',
-      'Baterias antiaéreas e caças inimigos esperam por vocês.',
+      'Voem baixo na neblina da manhã até o vale do Piave.',
+      'Inteligência incompleta: defesas e alvos de oportunidade só surgem no sobrevoo.',
       'Olhos abertos.',
     ]);
     expect(s2!.ttsText).toBe(
-      'Vocês vão voar baixo, dentro da neblina da manhã, até o Vale do Pó. Lá embaixo, baterias antiaéreas e caças inimigos esperam por vocês. Olhos abertos.',
+      'Voem baixo na neblina da manhã até o vale do Piave. Inteligência incompleta: defesas e alvos de oportunidade só surgem no sobrevoo. Olhos abertos.',
     );
 
     expect(s3!.captions.map((c) => c.text)).toEqual([
-      'O trem de suprimentos já cruza a ponte.',
-      'Dois pilares bem atingidos derrubam a estrutura inteira.',
-      'Bombas nos pilares. Metralhadoras no trem, nas baterias e nos caças.',
+      'O alvo é a ponte ferroviária sobre o Piave.',
+      'Dois pilares bem atingidos derrubam a estrutura. Bombas nos pilares.',
+      'Alvos no vale são secundários e opcionais conforme a munição.',
+      'A ponte é prioridade.',
     ]);
     expect(s3!.ttsText).toBe(
-      'O trem de suprimentos já cruza a ponte. Dois pilares bem atingidos derrubam a estrutura inteira. Bombas nos pilares. Metralhadoras no trem, nas baterias e nos caças.',
+      'O alvo é a ponte ferroviária sobre o Piave. Dois pilares bem atingidos derrubam a estrutura. Bombas nos pilares. Alvos no vale são secundários e opcionais conforme a munição. A ponte é prioridade.',
     );
 
     expect(s4!.captions.map((c) => c.text)).toEqual([
@@ -165,6 +167,20 @@ describe('Briefing cutscene script (Wave 5 / final pm_santa audio)', () => {
         expect(cap.text).not.toMatch(/[0-9]/);
       }
     }
+  });
+
+  it('keeps slides 2 and 3 spoiler-free for Flak, fighters, train, convoy and trucks', () => {
+    const spoilerPattern =
+      /\b(flak|trem|trens|caças?|caça|caza|baterias|antia[ée]reas|comboio|caminh[õo]es|bf[\s-]?109|metralhadoras|suprimentos)\b/i;
+    for (const slide of [BRIEFING_SLIDES[1]!, BRIEFING_SLIDES[2]!]) {
+      expect(slide.ttsText).not.toMatch(spoilerPattern);
+      for (const cap of slide.captions) {
+        expect(cap.text).not.toMatch(spoilerPattern);
+      }
+    }
+    // Only rail traffic (slide 1) and the bridge objective (slide 3) are named upfront.
+    expect(BRIEFING_SLIDES[2]!.ttsText).toContain('prioridade');
+    expect(BRIEFING_SLIDES[1]!.ttsText).toContain('oportunidade');
   });
 
   it('defines Ken Burns poses per slide', () => {

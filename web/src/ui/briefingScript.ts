@@ -62,7 +62,7 @@ export const BRIEFING_SLIDES: ReadonlyArray<BriefingSlide> = [
     id: 'slide_02_po_valley_fog',
     image: '/briefing/slide_02_po_valley_fog.webp',
     audio: '/audio/briefing/slide_02.mp3',
-    durationSec: 9.76,
+    durationSec: 9.88,
     kenBurns: {
       from: { scale: 1.04, translateXPct: 3, translateYPct: 0 },
       to: { scale: 1.04, translateXPct: -2, translateYPct: 0 },
@@ -70,25 +70,25 @@ export const BRIEFING_SLIDES: ReadonlyArray<BriefingSlide> = [
     captions: [
       {
         startSec: 0.0,
-        endSec: 3.53,
-        text: 'Vocês vão voar baixo, dentro da neblina da manhã, até o Vale do Pó.',
+        endSec: 2.94,
+        text: 'Voem baixo na neblina da manhã até o vale do Piave.',
       },
       {
-        startSec: 3.79,
-        endSec: 7.91,
-        text: 'Baterias antiaéreas e caças inimigos esperam por vocês.',
+        startSec: 3.12,
+        endSec: 8.01,
+        text: 'Inteligência incompleta: defesas e alvos de oportunidade só surgem no sobrevoo.',
       },
-      { startSec: 8.15, endSec: 9.76, text: 'Olhos abertos.' },
+      { startSec: 8.23, endSec: 9.88, text: 'Olhos abertos.' },
     ],
     ttsText:
-      'Vocês vão voar baixo, dentro da neblina da manhã, até o Vale do Pó. Lá embaixo, baterias antiaéreas e caças inimigos esperam por vocês. Olhos abertos.',
+      'Voem baixo na neblina da manhã até o vale do Piave. Inteligência incompleta: defesas e alvos de oportunidade só surgem no sobrevoo. Olhos abertos.',
     stamp: null,
   },
   {
     id: 'slide_03_piave_bridge_train',
     image: '/briefing/slide_03_piave_bridge_train.webp',
     audio: '/audio/briefing/slide_03.mp3',
-    durationSec: 11.17,
+    durationSec: 12.54,
     kenBurns: {
       from: { scale: 1.06, translateXPct: 0, translateYPct: 0 },
       to: { scale: 1.12, translateXPct: -2, translateYPct: 1.5 },
@@ -96,22 +96,23 @@ export const BRIEFING_SLIDES: ReadonlyArray<BriefingSlide> = [
     captions: [
       {
         startSec: 0.0,
-        endSec: 2.47,
-        text: 'O trem de suprimentos já cruza a ponte.',
+        endSec: 2.5,
+        text: 'O alvo é a ponte ferroviária sobre o Piave.',
       },
       {
-        startSec: 2.71,
-        endSec: 6.09,
-        text: 'Dois pilares bem atingidos derrubam a estrutura inteira.',
+        startSec: 2.68,
+        endSec: 6.67,
+        text: 'Dois pilares bem atingidos derrubam a estrutura. Bombas nos pilares.',
       },
       {
-        startSec: 6.33,
-        endSec: 11.17,
-        text: 'Bombas nos pilares. Metralhadoras no trem, nas baterias e nos caças.',
+        startSec: 6.85,
+        endSec: 10.39,
+        text: 'Alvos no vale são secundários e opcionais conforme a munição.',
       },
+      { startSec: 10.57, endSec: 12.54, text: 'A ponte é prioridade.' },
     ],
     ttsText:
-      'O trem de suprimentos já cruza a ponte. Dois pilares bem atingidos derrubam a estrutura inteira. Bombas nos pilares. Metralhadoras no trem, nas baterias e nos caças.',
+      'O alvo é a ponte ferroviária sobre o Piave. Dois pilares bem atingidos derrubam a estrutura. Bombas nos pilares. Alvos no vale são secundários e opcionais conforme a munição. A ponte é prioridade.',
     stamp: null,
   },
   {

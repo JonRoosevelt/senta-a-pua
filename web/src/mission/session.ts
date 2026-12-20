@@ -17,6 +17,7 @@ import {
   type CombatState,
   type ExplosionKind,
 } from '../combat/targets.ts';
+import { getCombatTelemetry, type CombatTelemetry } from '../combat/telemetry.ts';
 import { resetBombPool, resetBulletPool } from '../combat/weapons.ts';
 import { stepWingmen, syncWingmenToCheckpoint } from '../combat/wingmen.ts';
 import { WORLD_CONFIG } from '../core/config.ts';
@@ -75,6 +76,8 @@ import {
   createMissionFlowState,
   phaseOrdinal,
   playRadio,
+  resetDiscovery,
+  restoreDiscovery,
   showBanner,
   showPilotLost,
   stepMissionFlow,
@@ -85,7 +88,7 @@ import {
   captureMissionProgress,
   progressSignature,
 } from './progress.ts';
-import { computeMissionGrade, type MissionGrade, type SecondaryGroupId } from './rules.ts';
+import { computeMissionRating, type MissionRatingResult } from './rules.ts';
 import { getStateLabel, isMissionState } from './states.ts';
 
 export type SimEvent =
@@ -129,9 +132,8 @@ export interface DebriefSummary {
   pilotName: string;
   pilotsLost: number;
   score: number;
-  grade: MissionGrade | null;
-  secondariesHit: number;
-  secondaryGroups: Record<SecondaryGroupId, boolean>;
+  rating: MissionRatingResult;
+  telemetry: CombatTelemetry;
   state: MissionState;
 }
 
@@ -233,6 +235,10 @@ export class MissionSession {
 
   getOrdnanceStatus(): OrdnanceStatus {
     return inspectOrdnance(this.combat, this.state.player);
+  }
+
+  getTelemetry(): CombatTelemetry {
+    return getCombatTelemetry(this.combat, this.state.player);
   }
 
   returnToCheckpointFromOutOfOrdnance(): boolean {
@@ -642,7 +648,8 @@ export class MissionSession {
     this.flow.reconSmokeCuePlayed = ord > phaseOrdinal('NAVIGATE');
     this.flow.reconFlakCuePlayed = ord > phaseOrdinal('TARGET_RUN');
     this.flow.wingTargetCuePlayed = ord > phaseOrdinal('TARGET_RUN');
-    this.flow.wingFlakCuePlayed = ord > phaseOrdinal('SUPPRESS_DEFENSES');
+    restoreDiscovery(this.flow, this.combat, phase);
+    this.flow.wingFlakCuePlayed = this.flow.discovered.flak;
     applyMissionState(state, phase);
     syncWingmenToCheckpoint(this.combat.wingmen, state, phase);
 
@@ -724,7 +731,8 @@ export class MissionSession {
     const trucksDestroyed = countDestroyedTrucks(this.combat);
     const fightersDestroyed = countKilledFighters(this.combat);
     const integrityPct = Math.round((player.health / player.maxHealth) * 100);
-    const gradeResult = computeMissionGrade({
+    const telemetry = getCombatTelemetry(this.combat, player);
+    const rating = computeMissionRating({
       outcome,
       bridgeDestroyed,
       flaksDestroyed,
@@ -734,6 +742,11 @@ export class MissionSession {
       fightersDestroyed,
       pilotsLost: m.pilotsLostThisMission,
       integrityPct,
+      minIntegrityPct: telemetry.minIntegrityPct,
+      roundsFired: telemetry.roundsFired,
+      roundsHit: telemetry.roundsHit,
+      bombsDropped: telemetry.bombsDropped,
+      bombsHit: telemetry.bombsHit,
     });
     return {
       outcome,
@@ -754,9 +767,8 @@ export class MissionSession {
       pilotName: getCurrentPilot(this.state),
       pilotsLost: m.pilotsLostThisMission,
       score: m.score,
-      grade: gradeResult.grade,
-      secondariesHit: gradeResult.secondariesHit,
-      secondaryGroups: gradeResult.groups,
+      rating,
+      telemetry,
       state: m.state,
     };
   }
@@ -916,6 +928,8 @@ export class MissionSession {
     const player = state.player;
     if (player.isDead || state.mission.invincible || !(amount > 0)) return;
     player.health = Math.max(0, player.health - amount);
+    const integrityPct = (player.health / Math.max(1, player.maxHealth)) * 100;
+    this.combat.stats.minIntegrityPct = Math.min(this.combat.stats.minIntegrityPct, integrityPct);
     if (player.health <= 0) this.crashPlayer('damage');
   }
 
@@ -927,6 +941,7 @@ export class MissionSession {
 
     player.health = 0;
     player.isDead = true;
+    this.combat.stats.minIntegrityPct = 0;
     player.crashGraceTimer = 0;
     player.velocity.x = 0;
     player.velocity.y = 0;
@@ -1074,6 +1089,7 @@ export class MissionSession {
     this.flow.reconFlakCuePlayed = false;
     this.flow.wingTargetCuePlayed = false;
     this.flow.wingFlakCuePlayed = false;
+    resetDiscovery(this.flow);
     clearPilotLost(this.flow);
     applyMissionState(this.state, def.state);
     syncWingmenToCheckpoint(this.combat.wingmen, this.state, def.state);

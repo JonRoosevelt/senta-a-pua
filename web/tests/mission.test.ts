@@ -582,14 +582,28 @@ describe('MissionSession full-loop playthrough with timed train & truck events',
       fightersDestroyed: 0,
       integrityPct: 100,
       resultText: DEBRIEF_RESULT_TEXT,
-      grade: 'bronze',
     });
-    expect(debrief.secondariesHit).toBeGreaterThanOrEqual(locoDestroyedAtDebrief ? 1 : 0);
-    expect(debrief.secondaryGroups.flak).toBe(false);
-    expect(debrief.secondaryGroups.boxcars).toBe(false);
-    expect(debrief.secondaryGroups.trucks).toBe(false);
-    expect(debrief.secondaryGroups.fighters).toBe(false);
-    expect(debrief.secondaryGroups.loco).toBe(locoDestroyedAtDebrief);
+    expect(debrief).not.toHaveProperty('grade');
+    expect(debrief.rating.stars).toBeGreaterThanOrEqual(1);
+    expect(debrief.rating.stars).toBeLessThanOrEqual(5);
+    expect(debrief.rating.rankLabel).toBeTruthy();
+    expect(debrief.rating.factors.hullPct).toBe(100);
+    expect(debrief.rating.factors.pilotsLost).toBe(0);
+    expect(debrief.rating.secondariesHit).toBeGreaterThanOrEqual(locoDestroyedAtDebrief ? 1 : 0);
+    expect(debrief.rating.groups.flak).toBe(false);
+    expect(debrief.rating.groups.boxcars).toBe(false);
+    expect(debrief.rating.groups.trucks).toBe(false);
+    expect(debrief.rating.groups.fighters).toBe(false);
+    expect(debrief.rating.groups.loco).toBe(locoDestroyedAtDebrief);
+    expect(debrief.telemetry).toMatchObject({
+      roundsFired: 0,
+      roundsHit: 0,
+      bombsHitPct: 100,
+      minIntegrityPct: 100,
+      damageTakenPct: 0,
+    });
+    expect(debrief.telemetry.bombsDropped).toBeGreaterThanOrEqual(1);
+    expect(debrief.telemetry.bombsHit).toBeGreaterThanOrEqual(1);
     expect(debrief.missionTimeText).toMatch(/^\d{2}:\d{2}$/);
 
     // Victory closes the campaign on disk: valid completed save, Continue hidden, no invalid notice.

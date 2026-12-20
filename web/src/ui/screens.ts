@@ -8,7 +8,7 @@ import {
 import type { GameState } from '../core/state.ts';
 import { DEBUG_GATE } from '../debug/gate.ts';
 import { MISSIONS, PILOTS } from '../mission/catalog.ts';
-import { MISSION_RULES, SECONDARY_GROUPS, type MissionGrade } from '../mission/rules.ts';
+import { MISSION_RULES } from '../mission/rules.ts';
 import type { DebriefSummary } from '../mission/session.ts';
 import { BRIEFING_SLIDES, getCaptionAtTime } from './briefingScript.ts';
 import './screens.css';
@@ -68,11 +68,17 @@ type ScreenName =
 type BriefingViewMode = 'cutscene' | 'card';
 
 const CUTSCENE_TAIL_SEC = 0.5;
-const GRADE_LABELS: Record<MissionGrade, string> = {
-  ouro: 'OURO',
-  prata: 'PRATA',
-  bronze: 'BRONZE',
-};
+const STAR_POLYGON_POINTS =
+  '12,2 15.09,8.26 22,9.27 17,14.14 18.18,21.02 12,17.77 5.82,21.02 7,14.14 2,9.27 8.91,8.26';
+
+function starSvg(filled: boolean): string {
+  const variant = filled ? 'debrief-star--filled' : 'debrief-star--empty';
+  const fill = filled ? '#F2C94C' : '#5A626A';
+  return (
+    `<svg class="debrief-star ${variant}" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">` +
+    `<polygon points="${STAR_POLYGON_POINTS}" fill="${fill}"/></svg>`
+  );
+}
 
 function resolvePublicUrl(path: string): string {
   const base = import.meta.env.BASE_URL ?? '/';
@@ -109,6 +115,7 @@ export class AppScreens {
   private readonly pilotLineEl: HTMLDivElement;
   private readonly debriefTitleEl: HTMLDivElement;
   private readonly debriefGradeEl: HTMLDivElement;
+  private readonly debriefFactorsEl: HTMLDivElement;
   private readonly debriefTableEl: HTMLDivElement;
   private readonly debriefResultEl: HTMLDivElement;
   private readonly debriefActionsEl: HTMLDivElement;
@@ -148,7 +155,6 @@ export class AppScreens {
     const v = MISSION_RULES.victory;
     const f = MISSION_RULES.failure;
     const r = MISSION_RULES.resources;
-    const g = MISSION_RULES.grade;
 
     // Menu
     const menu = document.createElement('div');
@@ -172,11 +178,6 @@ export class AppScreens {
       </div>`;
 
     // Briefing (4-slide illustrated cutscene + compact ORDEM DE OPERAÇÃO card)
-    const secondaryRuleList = SECONDARY_GROUPS.map((sec) => {
-      const targetTxt = sec.total === 1 ? 'destruir' : `≥ ${sec.threshold} de ${sec.total}`;
-      return `<li><strong>${sec.label}:</strong> ${targetTxt}</li>`;
-    }).join('');
-
     const briefing = document.createElement('div');
     briefing.className = 'screen screen--briefing';
     briefing.dataset.screen = 'briefing';
@@ -216,15 +217,15 @@ export class AppScreens {
           <h1 class="screen-title">${mission.title}</h1>
           <div class="screen-subtitle">${mission.subtitle}</div>
         </div>
-        <div class="briefing-lead">Decole, atravesse o Vale do Pó, destrua a ponte ferroviária do Rio Piave, rompa contato e volte à base.</div>
+        <div class="briefing-lead">Decole, atravesse o Vale do Pó em reconhecimento armado, destrua a ponte ferroviária do Rio Piave, rompa contato e volte à base.</div>
         <div class="briefing-chips">
           <div class="briefing-chip">
             <span class="briefing-chip-label">VITÓRIA</span>
-            <span class="briefing-chip-value">${v.pillarsToDestroy} de ${v.pillarsTotal} pilares + volta à base</span>
+            <span class="briefing-chip-value">${v.pillarsToDestroy} de ${v.pillarsTotal} pilares da ponte + volta à base</span>
           </div>
           <div class="briefing-chip briefing-chip--warn">
             <span class="briefing-chip-label">FALHA</span>
-            <span class="briefing-chip-value">${f.pilotsTotal} pilotos perdidos ou munição esgotada</span>
+            <span class="briefing-chip-value">${f.pilotsTotal} pilotos perdidos ou sem munição para a ponte</span>
           </div>
           <div class="briefing-chip">
             <span class="briefing-chip-label">PILOTOS</span>
@@ -232,16 +233,16 @@ export class AppScreens {
           </div>
           <div class="briefing-chip briefing-chip--gold">
             <span class="briefing-chip-label">NOTA</span>
-            <span class="briefing-chip-value">Ouro · Prata · Bronze (detalhes no debrief)</span>
+            <span class="briefing-chip-value">1★ a 5★ · desempenho no debrief</span>
           </div>
         </div>
         <details class="briefing-rules-details">
           <summary class="briefing-rules-summary">REGRAS</summary>
           <div class="briefing-rules-body">
+            <div><strong>Prioridade:</strong> A ponte ferroviária é o objetivo principal. Bombas nos pilares; economize munição para o retorno.</div>
+            <div><strong>Alvos de oportunidade:</strong> Defesas e alvos no vale só são confirmados no reconhecimento e no sobrevoo — são secundários e opcionais conforme a munição (nunca causam falha).</div>
             <div><strong>Recursos:</strong> Casco ${r.hullPct}% · ${r.ammo} cartuchos .50 cal · ${r.bombs} bombas de 500 lb (recarregam no checkpoint; alvos destruídos permanecem).</div>
-            <div><strong>Secundários (${MISSION_RULES.secondariesRequired} grupos):</strong></div>
-            <ul class="briefing-rules-list">${secondaryRuleList}</ul>
-            <div><strong>Notas:</strong> Ouro (0 pilotos perdidos, casco ≥ ${g.ouro.minIntegrityPct}%, ≥ ${g.ouro.minSecondaries}/5 sec.) · Prata (≤ ${g.prata.maxPilotsLost} piloto, ≥ ${g.prata.minSecondaries}/5 sec.) · Bronze (ponte derrubada e retorno).</div>
+            <div><strong>Avaliação (1★ a 5★):</strong> Pesa objetivos cumpridos, integridade do casco, baixas de pilotos e eficiência de munição.</div>
           </div>
         </details>
         <div class="briefing-pilot-line" data-role="pilot-line"></div>
@@ -264,9 +265,10 @@ export class AppScreens {
             <h1 class="screen-title debrief-heading" data-role="debrief-title">MISSÃO CUMPRIDA!</h1>
             <div class="screen-subtitle">${mission.title} · ${mission.subtitle}</div>
           </div>
-          <div class="debrief-grade-stamp" data-role="debrief-grade" hidden></div>
+          <div class="debrief-rating" data-role="debrief-grade" hidden></div>
         </div>
         <div class="screen-rule"></div>
+        <div class="debrief-factors" data-role="debrief-factors" hidden></div>
         <div class="debrief-table" data-role="debrief-table"></div>
         <div class="debrief-result" data-role="debrief-result"></div>
         <div class="screen-btn-row" data-role="debrief-actions"></div>
@@ -347,7 +349,7 @@ export class AppScreens {
             <div><strong>Vitória:</strong> ${v.pillarsToDestroy} de ${v.pillarsTotal} pilares + volta à base</div>
             <div><strong>Falha:</strong> ${f.pilotsTotal} pilotos perdidos ou munição esgotada</div>
             <div><strong>Pilotos:</strong> ${f.deathsPerPilot} quedas no mesmo checkpoint = 1 piloto (${f.pilotsTotal})</div>
-            <div><strong>Nota:</strong> Ouro · Prata · Bronze por objetivos secundários</div>
+            <div><strong>Nota:</strong> 1★ a 5★ · ponte, oportunidade, casco, pilotos e munição</div>
           </div>
           <div class="pause-rules-compact">${v.pillarsToDestroy} de ${v.pillarsTotal} pilares + voltar · ${f.deathsPerPilot} quedas = 1 piloto (${f.pilotsTotal}) · sem munição = missão comprometida</div>
         </div>
@@ -398,6 +400,7 @@ export class AppScreens {
     this.pilotLineEl = q<HTMLDivElement>(briefing, '[data-role="pilot-line"]');
     this.debriefTitleEl = q<HTMLDivElement>(debrief, '[data-role="debrief-title"]');
     this.debriefGradeEl = q<HTMLDivElement>(debrief, '[data-role="debrief-grade"]');
+    this.debriefFactorsEl = q<HTMLDivElement>(debrief, '[data-role="debrief-factors"]');
     this.debriefTableEl = q<HTMLDivElement>(debrief, '[data-role="debrief-table"]');
     this.debriefResultEl = q<HTMLDivElement>(debrief, '[data-role="debrief-result"]');
     this.debriefActionsEl = q<HTMLDivElement>(debrief, '[data-role="debrief-actions"]');
@@ -934,19 +937,81 @@ export class AppScreens {
   private updateDebrief(state: GameState, summary: DebriefSummary | null): void {
     if (!summary) {
       this.debriefGradeEl.hidden = true;
+      this.debriefGradeEl.className = 'debrief-rating';
+      this.debriefGradeEl.removeAttribute('aria-label');
+      this.debriefGradeEl.innerHTML = '';
+      this.debriefFactorsEl.hidden = true;
+      this.debriefFactorsEl.innerHTML = '';
       this.debriefTableEl.innerHTML = '';
       this.debriefResultEl.textContent = '';
       this.debriefActionsEl.innerHTML = '';
       return;
     }
     this.debriefTitleEl.textContent = 'MISSÃO CUMPRIDA!';
-    if (summary.grade) {
+    const rating = summary.rating;
+    const f = rating.factors;
+    if (rating.stars !== null && rating.rankLabel !== null) {
+      const stars = rating.stars;
+      const starsHtml = [1, 2, 3, 4, 5].map((n) => starSvg(n <= stars)).join('');
       this.debriefGradeEl.hidden = false;
-      this.debriefGradeEl.className = `debrief-grade-stamp debrief-grade-stamp--${summary.grade}`;
-      this.debriefGradeEl.innerHTML = `<span class="debrief-grade-eyebrow">NOTA</span><span class="debrief-grade-value">${GRADE_LABELS[summary.grade]}</span>`;
+      this.debriefGradeEl.className = `debrief-rating debrief-rating--stars-${stars}`;
+      this.debriefGradeEl.setAttribute(
+        'aria-label',
+        `Avaliação: ${stars} de 5 estrelas — ${rating.rankLabel}`,
+      );
+      this.debriefGradeEl.innerHTML =
+        '<div class="debrief-rating-eyebrow">AVALIAÇÃO DA MISSÃO</div>' +
+        `<div class="debrief-stars" role="img" aria-hidden="true">${starsHtml}</div>` +
+        `<div class="debrief-rank-label">${rating.rankLabel}</div>`;
     } else {
       this.debriefGradeEl.hidden = true;
+      this.debriefGradeEl.className = 'debrief-rating';
+      this.debriefGradeEl.removeAttribute('aria-label');
+      this.debriefGradeEl.innerHTML = '';
     }
+    const totalPilots = MISSION_RULES.failure.pilotsTotal;
+    const remainingPilots = Math.max(0, Math.min(totalPilots, state.mission.pilotsRemaining));
+    const fiveStarHull = MISSION_RULES.rating.tiers.five.minIntegrityPct;
+    const factors: Array<{
+      label: string;
+      value: string;
+      tone: 'good' | 'bad' | 'neutral';
+      sub: string;
+    }> = [
+      {
+        label: 'OBJETIVOS',
+        value: f.objectivesLabel,
+        tone: rating.secondariesHit >= 2 ? 'good' : 'neutral',
+        sub: 'Primário e oportunidade',
+      },
+      {
+        label: 'CASCO',
+        value: `${Math.round(f.hullPct)}%`,
+        tone: f.hullPct >= fiveStarHull ? 'good' : f.hullPct >= 40 ? 'neutral' : 'bad',
+        sub: 'Integridade do P-47',
+      },
+      {
+        label: 'PILOTOS',
+        value: `${f.pilotsLost} baixas`,
+        tone: f.pilotsLost === 0 ? 'good' : 'bad',
+        sub: `${remainingPilots}/${totalPilots} disponíveis`,
+      },
+      {
+        label: 'MUNIÇÃO',
+        value: `${Math.round(f.efficiencyPct)}%`,
+        tone: 'neutral',
+        sub: 'Eficiência de combate',
+      },
+    ];
+    this.debriefFactorsEl.hidden = false;
+    this.debriefFactorsEl.innerHTML = factors
+      .map(
+        (x) =>
+          `<div class="debrief-factor"><span class="debrief-factor-label">${x.label}</span>` +
+          `<span class="debrief-factor-value${x.tone === 'neutral' ? '' : ` debrief-value--${x.tone}`}">${x.value}</span>` +
+          `<span class="debrief-factor-sub">${x.sub}</span></div>`,
+      )
+      .join('');
     const rows: Array<{ label: string; value: string; tone: 'good' | 'bad' | 'neutral' }> = [
       {
         label: 'Ponte ferroviária',
@@ -955,8 +1020,8 @@ export class AppScreens {
       },
       {
         label: 'Secundários',
-        value: `${summary.secondariesHit}/${MISSION_RULES.secondariesRequired}`,
-        tone: summary.secondariesHit >= MISSION_RULES.grade.prata.minSecondaries ? 'good' : 'neutral',
+        value: `${rating.secondariesHit}/${MISSION_RULES.secondariesRequired}`,
+        tone: rating.secondariesHit >= 2 ? 'good' : 'neutral',
       },
       {
         label: 'Locomotiva',
@@ -986,7 +1051,7 @@ export class AppScreens {
       {
         label: 'Integridade do P-47',
         value: `${summary.integrityPct}%`,
-        tone: summary.integrityPct >= MISSION_RULES.grade.ouro.minIntegrityPct ? 'good' : 'bad',
+        tone: summary.integrityPct >= fiveStarHull ? 'good' : 'bad',
       },
       {
         label: 'Tempo da missão',

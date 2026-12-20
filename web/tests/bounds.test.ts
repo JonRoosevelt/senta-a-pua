@@ -112,7 +112,7 @@ describe('Operations area bounds (Wave 6)', () => {
     expect(returnHeadingDeg({ x: 3000, z: 1300 })).toBeCloseTo(270, 5);
     expect(bearingDegTo({ x: 0, z: 0 }, { x: 0, z: 0 })).toBe(0);
     expect(OUT_OF_BOUNDS_RADIO_TEXT).toBe(
-      'Atenção Senta a Pua! Fora da área de operações — retorne imediatamente!',
+      'Atenção, Jambock! Fora da área de operações. Retorne imediatamente!',
     );
     expect(BANNER_OUT_OF_BOUNDS).toEqual({
       title: 'FORA DA ÁREA',

@@ -9,9 +9,17 @@ import {
 import { WORLD_CONFIG } from '../core/config.ts';
 import { MISSION_FLOW_CONFIG } from './missionFlow.ts';
 
-export type MissionGrade = 'ouro' | 'prata' | 'bronze';
+export type StarRating = 1 | 2 | 3 | 4 | 5;
 export type MissionOutcome = 'debrief' | 'game_over' | 'out_of_ordnance';
 export type SecondaryGroupId = 'flak' | 'loco' | 'boxcars' | 'trucks' | 'fighters';
+
+export const STAR_RANK_LABELS: Record<StarRating, string> = {
+  1: 'RETORNO NO LIMITE',
+  2: 'RETORNO COM AVARIAS',
+  3: 'MISSÃO CUMPRIDA',
+  4: 'PILOTO DISTINTO',
+  5: 'ÁS DO PIAVE',
+};
 
 export interface SecondaryGroupRule {
   id: SecondaryGroupId;
@@ -53,13 +61,36 @@ export const MISSION_RULES = {
   },
   secondaries: SECONDARY_GROUPS,
   secondariesRequired: SECONDARY_GROUPS.length,
-  grade: {
-    ouro: { maxPilotsLost: 0, minIntegrityPct: 60, minSecondaries: 4 },
-    prata: { maxPilotsLost: 1, minIntegrityPct: 0, minSecondaries: 2 },
-    bronze: {
-      maxPilotsLost: WORLD_CONFIG.mission.totalPilots,
-      minIntegrityPct: 0,
-      minSecondaries: 0,
+  rating: {
+    weights: {
+      objectives: 40,
+      hull: 25,
+      pilots: 20,
+      efficiency: 15,
+    },
+    objectives: {
+      bridgeBasePts: 16,
+      perSecondaryPts: 4.8,
+    },
+    pilots: {
+      cleanPts: 20,
+      oneLostPts: 10,
+    },
+    efficiency: {
+      bombsPts: 8,
+      gunsPts: 7,
+      fullGunAccuracy: 0.4,
+    },
+    tiers: {
+      five: { minScore: 88, maxPilotsLost: 0, minIntegrityPct: 65, minSecondaries: 4 },
+      four: { minScore: 72, maxPilotsLost: 1 },
+      three: { minScore: 54, maxPilotsLost: 2 },
+      two: { minScore: 36 },
+      one: { minScore: 0 },
+    },
+    pilotLossCaps: {
+      oneLostMaxStars: 4,
+      twoLostMaxStars: 3,
     },
   },
   train: {
@@ -71,7 +102,7 @@ export const MISSION_RULES = {
   },
 } as const;
 
-export interface GradeSummary {
+export interface RatingSummary {
   outcome: MissionOutcome;
   bridgeDestroyed: boolean;
   flaksDestroyed: number;
@@ -81,21 +112,71 @@ export interface GradeSummary {
   fightersDestroyed: number;
   pilotsLost: number;
   integrityPct: number;
+  minIntegrityPct?: number;
+  roundsFired?: number;
+  roundsHit?: number;
+  bombsDropped?: number;
+  bombsHit?: number;
 }
 
-export interface MissionGradeResult {
-  grade: MissionGrade | null;
+export interface MissionRatingFactors {
+  objectivesPts: number;
+  objectivesPct: number;
+  objectivesLabel: string;
+  hullPts: number;
+  hullPct: number;
+  pilotsPts: number;
+  pilotsLost: number;
+  efficiencyPts: number;
+  efficiencyPct: number;
+}
+
+export interface MissionRatingResult {
+  stars: StarRating | null;
+  rankLabel: string | null;
+  score: number;
   secondariesHit: number;
   groups: Record<SecondaryGroupId, boolean>;
+  factors: MissionRatingFactors;
 }
+
+export interface StarTier {
+  stars: StarRating;
+  rankLabel: string;
+  minScore: number;
+}
+
+export const STAR_TIERS: ReadonlyArray<StarTier> = ([1, 2, 3, 4, 5] as const).map((stars) => {
+  const tiers = MISSION_RULES.rating.tiers;
+  const minScore =
+    stars === 5
+      ? tiers.five.minScore
+      : stars === 4
+        ? tiers.four.minScore
+        : stars === 3
+          ? tiers.three.minScore
+          : stars === 2
+            ? tiers.two.minScore
+            : tiers.one.minScore;
+  return { stars, rankLabel: STAR_RANK_LABELS[stars], minScore };
+});
 
 function thresholdOf(id: SecondaryGroupId): number {
   return SECONDARY_GROUPS.find((group) => group.id === id)!.threshold;
 }
 
+function clamp01(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(1, value));
+}
+
+function round1(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
 export function evaluateSecondaryGroups(
   summary: Pick<
-    GradeSummary,
+    RatingSummary,
     | 'flaksDestroyed'
     | 'locomotiveDestroyed'
     | 'boxcarsDestroyed'
@@ -112,22 +193,91 @@ export function evaluateSecondaryGroups(
   };
 }
 
-export function computeMissionGrade(summary: GradeSummary): MissionGradeResult {
+export function computeMissionRating(summary: RatingSummary): MissionRatingResult {
+  const cfg = MISSION_RULES.rating;
   const groups = evaluateSecondaryGroups(summary);
   const secondariesHit = Object.values(groups).filter(Boolean).length;
-  if (summary.outcome !== 'debrief' || !summary.bridgeDestroyed) {
-    return { grade: null, secondariesHit, groups };
+  const totalSecondaries = SECONDARY_GROUPS.length;
+
+  const objectivesPts = summary.bridgeDestroyed
+    ? Math.min(
+        cfg.weights.objectives,
+        cfg.objectives.bridgeBasePts + cfg.objectives.perSecondaryPts * secondariesHit,
+      )
+    : 0;
+
+  const finalIntegrity = Math.max(0, Math.min(100, summary.integrityPct));
+  const minIntegrity =
+    summary.minIntegrityPct === undefined
+      ? finalIntegrity
+      : Math.max(0, Math.min(100, summary.minIntegrityPct));
+  const hullPct = round1(Math.min(finalIntegrity, minIntegrity));
+  const hullPts = (hullPct / 100) * cfg.weights.hull;
+
+  const pilotsLost = Math.max(0, Math.floor(summary.pilotsLost));
+  const pilotsPts = pilotsLost <= 0 ? cfg.pilots.cleanPts : pilotsLost === 1 ? cfg.pilots.oneLostPts : 0;
+
+  const roundsFired = Math.max(0, summary.roundsFired ?? 0);
+  const roundsHit = Math.max(0, Math.min(roundsFired, summary.roundsHit ?? 0));
+  const bombsDropped = Math.max(0, summary.bombsDropped ?? 0);
+  const bombsHit = Math.max(0, Math.min(bombsDropped, summary.bombsHit ?? 0));
+  const bombsScore =
+    bombsDropped === 0 ? cfg.efficiency.bombsPts : cfg.efficiency.bombsPts * (bombsHit / bombsDropped);
+  const gunScore =
+    roundsFired === 0
+      ? cfg.efficiency.gunsPts
+      : cfg.efficiency.gunsPts * clamp01(roundsHit / roundsFired / cfg.efficiency.fullGunAccuracy);
+  const efficiencyPts = Math.min(cfg.weights.efficiency, bombsScore + gunScore);
+  const efficiencyPct = round1((efficiencyPts / cfg.weights.efficiency) * 100);
+
+  const score = round1(
+    Math.max(0, Math.min(100, objectivesPts + hullPts + pilotsPts + efficiencyPts)),
+  );
+  const objectivesPct = round1((objectivesPts / cfg.weights.objectives) * 100);
+
+  let stars: StarRating | null = null;
+  if (summary.outcome === 'debrief' && summary.bridgeDestroyed) {
+    if (
+      score >= cfg.tiers.five.minScore &&
+      pilotsLost <= cfg.tiers.five.maxPilotsLost &&
+      hullPct >= cfg.tiers.five.minIntegrityPct &&
+      secondariesHit >= cfg.tiers.five.minSecondaries
+    ) {
+      stars = 5;
+    } else if (score >= cfg.tiers.four.minScore && pilotsLost <= cfg.tiers.four.maxPilotsLost) {
+      stars = 4;
+    } else if (score >= cfg.tiers.three.minScore) {
+      stars = 3;
+    } else if (score >= cfg.tiers.two.minScore) {
+      stars = 2;
+    } else {
+      stars = 1;
+    }
+    if (pilotsLost >= 2) {
+      stars = Math.min(stars, cfg.pilotLossCaps.twoLostMaxStars) as StarRating;
+    } else if (pilotsLost >= 1) {
+      stars = Math.min(stars, cfg.pilotLossCaps.oneLostMaxStars) as StarRating;
+    }
   }
-  const { ouro, prata } = MISSION_RULES.grade;
-  if (
-    summary.pilotsLost <= ouro.maxPilotsLost &&
-    summary.integrityPct >= ouro.minIntegrityPct &&
-    secondariesHit >= ouro.minSecondaries
-  ) {
-    return { grade: 'ouro', secondariesHit, groups };
-  }
-  if (summary.pilotsLost <= prata.maxPilotsLost && secondariesHit >= prata.minSecondaries) {
-    return { grade: 'prata', secondariesHit, groups };
-  }
-  return { grade: 'bronze', secondariesHit, groups };
+
+  return {
+    stars,
+    rankLabel: stars === null ? null : STAR_RANK_LABELS[stars],
+    score,
+    secondariesHit,
+    groups,
+    factors: {
+      objectivesPts: round1(objectivesPts),
+      objectivesPct,
+      objectivesLabel: summary.bridgeDestroyed
+        ? `Ponte + ${secondariesHit}/${totalSecondaries}`
+        : 'Ponte intacta',
+      hullPts: round1(hullPts),
+      hullPct,
+      pilotsPts: round1(pilotsPts),
+      pilotsLost,
+      efficiencyPts: round1(efficiencyPts),
+      efficiencyPct,
+    },
+  };
 }

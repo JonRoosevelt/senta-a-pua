@@ -24,7 +24,7 @@ export const WORLD_CONFIG = {
     maxDeathsAtCheckpoint: 3,
     totalPilots: 6,
     maxHealth: 100,
-    maxAmmo: 400,
+    maxAmmo: 720,
   },
   operationsArea: {
     minX: -1750,

@@ -13,12 +13,30 @@ import { OUT_OF_BOUNDS_RADIO_TEXT } from './bounds.ts';
 import type { GameState, MissionState, Vec3 } from '../core/state.ts';
 import { getStateLabel } from './states.ts';
 
+export type RadioSpeaker = 'Controle' | 'Ala 2' | 'Ala 3';
+
 export interface RadioLine {
   id: string;
+  speaker: RadioSpeaker;
   text: string;
   durationSec: number;
   priority?: boolean;
 }
+
+export type DiscoveryGroupId = 'flak' | 'train' | 'trucks' | 'fighters';
+
+export const DISCOVERY_GROUP_IDS: ReadonlyArray<DiscoveryGroupId> = [
+  'flak',
+  'train',
+  'trucks',
+  'fighters',
+];
+
+export const DISCOVERY_NEW_BADGE_SEC = 2.4;
+export const DISCOVERY_PROXIMITY_CONFIG = {
+  trainM: 950,
+  trucksM: 800,
+} as const;
 
 export interface RadioCue extends RadioLine {
   remainingSec: number;
@@ -56,6 +74,10 @@ export interface MissionFlowState {
   wingFlakCuePlayed: boolean;
   pilotLost: { name: string; remainingSec: number; seq: number } | null;
   pilotLostSerial: number;
+  discovered: Record<DiscoveryGroupId, boolean>;
+  discoverySeq: Record<DiscoveryGroupId, number>;
+  discoveryAtSec: Record<DiscoveryGroupId, number | null>;
+  discoverySerial: number;
 }
 
 export type PhaseState =
@@ -102,94 +124,124 @@ export const MISSION_FLOW_CONFIG = {
 export const RADIO_LINES = {
   takeoff: {
     id: 'takeoff',
-    text: 'Senta a Púa, aqui Controle. Inteligência informa movimentação ferroviária inimiga sobre o Rio Piave. Sua missão é interromper esse tráfego.',
-    durationSec: 6.0,
+    speaker: 'Controle',
+    text: 'Jambock, aqui Controle. Inteligência informa movimentação ferroviária inimiga sobre o Rio Piave. Sua missão é interromper esse tráfego.',
+    durationSec: 6.2,
   },
   formUp: {
     id: 'form_up',
-    text: 'Formem na minha asa. Rumo ao Piave',
-    durationSec: 4.0,
+    speaker: 'Ala 2',
+    text: 'Ala Dois: Na sua asa, Jambock. Rumo ao Piave!',
+    durationSec: 3.4,
   },
   navigate: {
     id: 'navigate',
-    text: 'Mantenha o rumo. O alvo deve estar a poucos minutos.',
+    speaker: 'Controle',
+    text: 'Mantenha o rumo, Jambock. O alvo está a poucos minutos.',
     durationSec: 4.0,
   },
   targetRun: {
     id: 'target_run',
-    text: 'Alvo localizado.',
-    durationSec: 4.0,
+    speaker: 'Ala 2',
+    text: 'Ala Dois: Ponte do Piave à vista, na proa!',
+    durationSec: 3.2,
   },
   suppress: {
     id: 'suppress',
+    speaker: 'Controle',
     text: 'Artilharia antiaérea na área do alvo. Suprima as defesas!',
-    durationSec: 4.0,
+    durationSec: 3.8,
   },
   attack: {
     id: 'attack',
-    text: 'Corredor aberto! Ataque a ponte!',
-    durationSec: 3.5,
+    speaker: 'Controle',
+    text: 'Corredor aberto! Ataque a ponte, Jambock!',
+    durationSec: 3.2,
     priority: true,
   },
   firstHit: {
     id: 'first_hit',
-    text: 'Bom impacto! Continue o ataque!',
-    durationSec: 3.2,
+    speaker: 'Ala 3',
+    text: 'Ala Três: Bom impacto! Continue o ataque!',
+    durationSec: 3.0,
   },
   germanResponse: {
     id: 'german_response',
-    text: 'Reação alemã! Caças inimigos decolando e comboio fugindo pelo vale. Mantenha a pressão!',
-    durationSec: 4.2,
+    speaker: 'Controle',
+    text: 'Reação alemã! Caças inimigos decolando e comboio de suprimentos fugindo pelo vale. Mantenha a pressão, Jambock!',
+    durationSec: 5.0,
     priority: true,
   },
   egress: {
     id: 'egress',
-    text: 'Objetivo neutralizado. Rompa contato e retorne.',
-    durationSec: 4.5,
+    speaker: 'Controle',
+    text: 'Objetivo neutralizado. Rompa contato e retorne à base.',
+    durationSec: 4.2,
     priority: true,
   },
   returnToBase: {
     id: 'return_to_base',
-    text: 'Retorne à base. A missão está cumprida.',
-    durationSec: 3.5,
+    speaker: 'Controle',
+    text: 'Retorne à base, Jambock. A missão está cumprida.',
+    durationSec: 3.4,
   },
   flakCleared: {
     id: 'flak_cleared',
-    text: 'Baterias antiaéreas neutralizadas.',
-    durationSec: 2.8,
+    speaker: 'Ala 2',
+    text: 'Ala Dois: Baterias antiaéreas neutralizadas!',
+    durationSec: 2.6,
   },
   fighterDown: {
     id: 'fighter_down',
-    text: 'Caça inimigo abatido!',
-    durationSec: 2.6,
+    speaker: 'Ala 3',
+    text: 'Ala Três: Caça inimigo abatido!',
+    durationSec: 2.4,
   },
   trucksFleeing: {
     id: 'trucks_fleeing',
-    text: 'Caminhões de suprimento deixando o depósito!',
-    durationSec: 3.0,
+    speaker: 'Ala 2',
+    text: 'Ala Dois: Caminhões de suprimento deixando o depósito!',
+    durationSec: 3.2,
   },
   reconSmoke: {
     id: 'recon_smoke',
-    text: 'Fumaça da locomotiva às 12 horas!',
+    speaker: 'Ala 2',
+    text: 'Ala Dois: Fumaça de locomotiva na direção da ponte!',
     durationSec: 3.0,
   },
   reconFlak: {
     id: 'recon_flak',
-    text: 'Baterias Flak abrindo fogo na margem norte!',
+    speaker: 'Ala 3',
+    text: 'Ala Três: Baterias antiaéreas abrindo fogo na margem norte!',
     durationSec: 3.2,
   },
   wingTarget: {
     id: 'wing_target',
-    text: 'Ala 2: Alvo confirmado, boa caça!',
+    speaker: 'Ala 2',
+    text: 'Ala Dois: Alvo confirmado, boa caça!',
     durationSec: 2.6,
   },
   wingFlak: {
     id: 'wing_flak',
-    text: 'Ala 3: Flak na margem norte, abram os olhos!',
+    speaker: 'Ala 3',
+    text: 'Ala Três: Artilharia antiaérea na margem norte, abram os olhos!',
+    durationSec: 3.0,
+  },
+  discoverTrain: {
+    id: 'discover_train',
+    speaker: 'Ala 2',
+    text: 'Ala Dois: Trem de suprimentos na linha da ponte!',
+    durationSec: 2.8,
+  },
+  discoverFighter: {
+    id: 'discover_fighter',
+    speaker: 'Ala 3',
+    text: 'Ala Três: Caça inimigo em voo, vindo do norte!',
     durationSec: 2.8,
   },
   outOfBounds: {
     id: 'out_of_bounds',
+    speaker: 'Controle',
     text: OUT_OF_BOUNDS_RADIO_TEXT,
     durationSec: 3.8,
     priority: true,
@@ -249,7 +301,82 @@ export function createMissionFlowState(startState: MissionState = 'TAKEOFF'): Mi
     wingFlakCuePlayed: false,
     pilotLost: null,
     pilotLostSerial: 0,
+    discovered: emptyDiscoveryFlags(),
+    discoverySeq: emptyDiscoverySeq(),
+    discoveryAtSec: emptyDiscoveryAt(),
+    discoverySerial: 0,
   };
+}
+
+function emptyDiscoveryFlags(): Record<DiscoveryGroupId, boolean> {
+  return { flak: false, train: false, trucks: false, fighters: false };
+}
+
+function emptyDiscoverySeq(): Record<DiscoveryGroupId, number> {
+  return { flak: 0, train: 0, trucks: 0, fighters: 0 };
+}
+
+function emptyDiscoveryAt(): Record<DiscoveryGroupId, number | null> {
+  return { flak: null, train: null, trucks: null, fighters: null };
+}
+
+export function discoverGroup(
+  flow: MissionFlowState,
+  id: DiscoveryGroupId,
+  cue?: RadioLine | null,
+): boolean {
+  if (flow.discovered[id]) return false;
+  flow.discovered[id] = true;
+  flow.discoverySerial += 1;
+  flow.discoverySeq[id] = flow.discoverySerial;
+  flow.discoveryAtSec[id] = flow.missionElapsedSec;
+  if (cue) playRadio(flow, cue);
+  return true;
+}
+
+export function resetDiscovery(flow: MissionFlowState): void {
+  flow.discovered = emptyDiscoveryFlags();
+  flow.discoverySeq = emptyDiscoverySeq();
+  flow.discoveryAtSec = emptyDiscoveryAt();
+}
+
+/**
+ * Re-derives discovery flags after a checkpoint restore or F9 jump. Restored groups are
+ * already-known: discoveryAtSec stays null so the HUD does not replay the NOVO ALVO flash.
+ */
+export function restoreDiscovery(
+  flow: MissionFlowState,
+  combat: CombatState,
+  phase: MissionState,
+): void {
+  resetDiscovery(flow);
+  const mark = (id: DiscoveryGroupId): void => {
+    if (flow.discovered[id]) return;
+    flow.discovered[id] = true;
+    flow.discoverySerial += 1;
+    flow.discoverySeq[id] = flow.discoverySerial;
+    flow.discoveryAtSec[id] = null;
+  };
+  const ord = phaseOrdinal(phase);
+  if (ord >= phaseOrdinal('SUPPRESS_DEFENSES')) mark('flak');
+  if (ord >= phaseOrdinal('GERMAN_RESPONSE')) {
+    mark('trucks');
+    mark('fighters');
+  }
+  if (combat.flaks.some((f) => f.destroyed || (!f.hidden && f.health < f.maxHealth))) mark('flak');
+  if (
+    combat.train.escaped ||
+    trainCars(combat.train).some((c) => c.destroyed || c.health < c.maxHealth)
+  ) {
+    mark('train');
+  }
+  if (
+    combat.trucksStarted ||
+    combat.trucks.some((t) => t.destroyed || (t.active && t.health < t.maxHealth))
+  ) {
+    mark('trucks');
+  }
+  if (combat.fighter.active || combat.fighter.health < combat.fighter.maxHealth) mark('fighters');
 }
 
 export function showPilotLost(
@@ -376,35 +503,85 @@ export function stepMissionFlow(
   }
   if (combat.trucksStarted && !flow.trucksCuePlayed) {
     flow.trucksCuePlayed = true;
-    playRadio(flow, RADIO_LINES.trucksFleeing);
+    discoverGroup(flow, 'trucks', RADIO_LINES.trucksFleeing);
   }
 
   if (!player.isDead && flow.state === 'NAVIGATE') {
     if (!flow.reconSmokeCuePlayed && flow.stateTimerSec >= LIVE_EVENTS_CONFIG.reconSmokeDelaySec) {
       flow.reconSmokeCuePlayed = true;
-      playRadio(flow, RADIO_LINES.reconSmoke);
       for (const id of LIVE_EVENTS_CONFIG.reconSmokeIds) activateSmokeColumn(combat, id);
+      discoverGroup(flow, 'train', RADIO_LINES.reconSmoke);
     }
   }
   if (!player.isDead && flow.state === 'TARGET_RUN') {
     if (!flow.reconFlakCuePlayed && flow.stateTimerSec >= LIVE_EVENTS_CONFIG.reconFlakDelaySec) {
       flow.reconFlakCuePlayed = true;
-      playRadio(flow, RADIO_LINES.reconFlak);
       for (const id of LIVE_EVENTS_CONFIG.reconFlakIds) activateSmokeColumn(combat, id);
+      discoverGroup(flow, 'flak', RADIO_LINES.reconFlak);
     }
     if (!flow.wingTargetCuePlayed && flow.stateTimerSec >= LIVE_EVENTS_CONFIG.wingTargetDelaySec) {
       flow.wingTargetCuePlayed = true;
       playRadio(flow, RADIO_LINES.wingTarget);
     }
   }
+
+  // Dynamic hidden -> discovered secondary objectives (first discovery announces the group).
+  const stateOrd = phaseOrdinal(flow.state);
+  if (state.mission.reconActive) {
+    discoverGroup(flow, 'flak');
+    discoverGroup(flow, 'train');
+  }
+  if (stateOrd >= phaseOrdinal('SUPPRESS_DEFENSES')) discoverGroup(flow, 'flak');
+  if (stateOrd >= phaseOrdinal('GERMAN_RESPONSE')) {
+    discoverGroup(flow, 'trucks');
+    discoverGroup(flow, 'fighters');
+  }
+  if (combat.flaks.some((f) => f.destroyed || (!f.hidden && f.health < f.maxHealth))) {
+    discoverGroup(flow, 'flak');
+  }
   if (
-    !flow.wingFlakCuePlayed &&
-    flow.reconFlakCuePlayed &&
-    (flow.state === 'TARGET_RUN' || flow.state === 'SUPPRESS_DEFENSES' || flow.state === 'ATTACK_TARGET') &&
-    combat.flaks.some((f) => !f.hidden && f.shotsFired > 0)
+    !flow.discovered.flak &&
+    combat.flaks.some((f) => !f.destroyed && !f.hidden && f.shotsFired > 0)
   ) {
-    flow.wingFlakCuePlayed = true;
-    playRadio(flow, RADIO_LINES.wingFlak);
+    if (discoverGroup(flow, 'flak', RADIO_LINES.wingFlak)) flow.wingFlakCuePlayed = true;
+  }
+  if (
+    combat.train.escaped ||
+    trainCars(combat.train).some((c) => c.destroyed || c.health < c.maxHealth)
+  ) {
+    discoverGroup(flow, 'train');
+  }
+  if (
+    !player.isDead &&
+    !player.isOnGround &&
+    stateOrd >= phaseOrdinal('NAVIGATE') &&
+    !flow.discovered.train &&
+    !combat.train.escaped &&
+    trainCars(combat.train).some(
+      (c) => !c.destroyed && dist3(player.pos, c.pos) <= DISCOVERY_PROXIMITY_CONFIG.trainM,
+    )
+  ) {
+    discoverGroup(flow, 'train', RADIO_LINES.discoverTrain);
+  }
+  if (
+    combat.trucksStarted &&
+    combat.trucks.some(
+      (t) =>
+        t.active &&
+        !t.destroyed &&
+        !t.escaped &&
+        dist3(player.pos, t.pos) <= DISCOVERY_PROXIMITY_CONFIG.trucksM,
+    )
+  ) {
+    discoverGroup(flow, 'trucks');
+  }
+  if (combat.trucks.some((t) => t.destroyed || (t.active && t.health < t.maxHealth))) {
+    discoverGroup(flow, 'trucks');
+  }
+  if (combat.fighter.active && (combat.fighter.health < combat.fighter.maxHealth || !combat.fighter.alive)) {
+    discoverGroup(flow, 'fighters');
+  } else if (combat.fighter.active && combat.fighter.alive) {
+    discoverGroup(flow, 'fighters', RADIO_LINES.discoverFighter);
   }
 
   state.mission.stateLabel = getStateLabel(flow.state);
@@ -413,13 +590,19 @@ export function stepMissionFlow(
   const none: FlowStepResult = { transition: null, previous: null, natural: false };
   if (player.isDead || flow.state === 'DEBRIEFING') return none;
 
-  const enter = (next: MissionState, cue?: RadioLine, banner?: { title: string; text: string }): FlowStepResult => {
+  const enter = (
+    next: MissionState,
+    cue?: RadioLine,
+    banner?: { title: string; text: string },
+    discover?: ReadonlyArray<DiscoveryGroupId>,
+  ): FlowStepResult => {
     const previous = flow.state;
     flow.state = next;
     flow.stateTimerSec = 0;
     applyMissionState(state, next);
     if (banner) showBanner(flow, banner.title, banner.text);
     if (cue) playRadio(flow, cue);
+    if (discover) for (const id of discover) discoverGroup(flow, id);
     return { transition: next, previous, natural: true };
   };
 
@@ -443,21 +626,27 @@ export function stepMissionFlow(
       break;
     }
     case 'TARGET_RUN': {
-      if (bridgeDown) return enter('GERMAN_RESPONSE', RADIO_LINES.germanResponse);
+      if (bridgeDown) {
+        return enter('GERMAN_RESPONSE', RADIO_LINES.germanResponse, undefined, ['fighters', 'trucks']);
+      }
       if (flakEngaged || dist2D(player.pos, cfg.bridgeMarkerPos) <= cfg.suppressGateRadius) {
-        return enter('SUPPRESS_DEFENSES', RADIO_LINES.suppress);
+        return enter('SUPPRESS_DEFENSES', RADIO_LINES.suppress, undefined, ['flak']);
       }
       break;
     }
     case 'SUPPRESS_DEFENSES': {
-      if (bridgeDown) return enter('GERMAN_RESPONSE', RADIO_LINES.germanResponse);
+      if (bridgeDown) {
+        return enter('GERMAN_RESPONSE', RADIO_LINES.germanResponse, undefined, ['fighters', 'trucks']);
+      }
       if (flaksDestroyed >= cfg.suppressFlaksRequired || dist2D(player.pos, cfg.bridgeMarkerPos) <= cfg.attackCommitRadius) {
         return enter('ATTACK_TARGET', RADIO_LINES.attack);
       }
       break;
     }
     case 'ATTACK_TARGET': {
-      if (bridgeDown) return enter('GERMAN_RESPONSE', RADIO_LINES.germanResponse);
+      if (bridgeDown) {
+        return enter('GERMAN_RESPONSE', RADIO_LINES.germanResponse, undefined, ['fighters', 'trucks']);
+      }
       break;
     }
     case 'GERMAN_RESPONSE': {

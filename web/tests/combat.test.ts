@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { BOMB_CONFIG, ENEMY_CONFIG, FLAK_CONFIG, TARGETS_CONFIG, WEAPONS_CONFIG } from '../src/combat/config.ts';
 import { activateFighter, stepEnemyFighterAI } from '../src/combat/enemyFighter.ts';
 import { stepCombat } from '../src/combat/simulation.ts';
+import { getCombatTelemetry } from '../src/combat/telemetry.ts';
 import {
   countDestroyedFlaks,
   countDestroyedPillars,
@@ -138,6 +139,13 @@ describe('dive-bombing ordnance (2x 500 lb)', () => {
     expect(countDestroyedPillars(h.combat)).toBe(1);
     expect(isBridgeDestroyed(h.combat)).toBe(false);
     expect(h.combat.explosions.some((e) => e.kind === 'pillar')).toBe(true);
+    expect(h.combat.stats.bombsDropped).toBe(1);
+    expect(h.combat.stats.bombsHit).toBe(1);
+    expect(getCombatTelemetry(h.combat, h.state.player)).toMatchObject({
+      bombsDropped: 1,
+      bombsHit: 1,
+      bombsHitPct: 100,
+    });
   });
 
   it('inherits aircraft velocity and follows a ballistic arc', () => {
@@ -224,20 +232,22 @@ describe('8x .50 cal wing machine guns', () => {
     // 0.2 s trigger pull -> 3 salvos = 24 rounds.
     h.step({ fire: true }, 12);
     h.step({ fire: false }, 40);
-    expect(h.state.player.ammo).toBe(400 - 3 * WEAPONS_CONFIG.roundsPerVolley);
+    expect(h.state.player.ammo).toBe(WORLD_CONFIG.mission.maxAmmo - 3 * WEAPONS_CONFIG.roundsPerVolley);
     expect(h.combat.stats.volleysFired).toBe(3);
     expect(h.combat.stats.roundsFired).toBe(24);
     expect(pillar.health).toBeLessThan(pillar.maxHealth);
     expect(pillar.health).toBeGreaterThan(0);
     expect(pillar.destroyed).toBe(false);
-    expect(h.combat.stats.bulletsHit).toBe(24);
+    expect(h.combat.stats.roundsHit).toBe(24);
+    const telemetry = getCombatTelemetry(h.combat, h.state.player);
+    expect(telemetry).toMatchObject({ roundsFired: 24, roundsHit: 24, roundsHitPct: 100 });
     expect(h.combat.lockedTargetId).toBe('pillar:pillar_center');
 
     // Keep the trigger down: the remaining burst finishes the pillar.
     h.step({ fire: true }, 40);
     expect(pillar.destroyed).toBe(true);
     expect(pillar.destroyedBy).toBe('gun');
-    expect(h.state.player.ammo).toBeLessThan(376);
+    expect(h.state.player.ammo).toBeLessThan(WORLD_CONFIG.mission.maxAmmo - 24);
     expect(h.combat.explosions.some((e) => e.kind === 'pillar')).toBe(true);
   });
 
@@ -247,7 +257,7 @@ describe('8x .50 cal wing machine guns', () => {
     h.state.player.isOnGround = true;
     h.step({ fire: true }, 30);
     expect(h.combat.stats.volleysFired).toBe(0);
-    expect(h.state.player.ammo).toBe(400);
+    expect(h.state.player.ammo).toBe(WORLD_CONFIG.mission.maxAmmo);
 
     h.state.player.isOnGround = false;
     h.state.player.ammo = 8;

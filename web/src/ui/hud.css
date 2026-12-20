@@ -290,14 +290,109 @@ body,
   margin-top: 8px;
 }
 
-.hud-secondary-line {
-  margin-top: 2px;
-  font-size: 10px;
-  line-height: 1.35;
-  letter-spacing: 0.03em;
+.hud-secondary-section[hidden] {
+  display: none;
+}
+
+.hud-secondary-list {
+  margin-top: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.hud-secondary-row {
+  display: grid;
+  grid-template-columns: 12px 1fr auto auto;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 6px;
+  min-height: 20px;
+  border-left: 2px solid #dfe7ec;
+  background: rgba(15, 20, 24, 0.48);
+  border-radius: 1px;
+  font-size: 11px;
+  line-height: 1.25;
   color: #dfe7ec;
-  opacity: 0.94;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.75);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.72);
+}
+
+.hud-secondary-mark {
+  font-size: 10px;
+  color: var(--accent-amber);
+}
+
+.hud-secondary-name {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hud-secondary-badge {
+  display: none;
+  padding: 1px 4px;
+  border-radius: 2px;
+  background: #e0b020;
+  color: #14191e;
+  font-family: var(--font-display);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  line-height: 1.1;
+  white-space: nowrap;
+}
+
+.hud-secondary-row.is-new .hud-secondary-badge {
+  display: inline-block;
+}
+
+.hud-secondary-count {
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: #f0e8d2;
+  white-space: nowrap;
+}
+
+.hud-secondary-row.is-done {
+  border-left-color: #7ec875;
+  color: #9fd08a;
+}
+
+.hud-secondary-row.is-done .hud-secondary-mark {
+  color: #7ec875;
+}
+
+.hud-secondary-row.is-missed {
+  border-left-color: #6b737b;
+  color: #9ea6ae;
+  opacity: 0.85;
+}
+
+.hud-secondary-row.is-flash {
+  animation: hud-novo-alvo-flash 0.45s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes hud-novo-alvo-flash {
+  0% {
+    opacity: 0;
+    transform: translateX(-6px);
+    border-left-color: #f2c94c;
+    background: rgba(242, 201, 76, 0.42);
+    box-shadow: 0 0 12px rgba(242, 201, 76, 0.55);
+  }
+  40% {
+    opacity: 1;
+    transform: translateX(0);
+    background: rgba(224, 176, 32, 0.28);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0);
+    border-left-color: #e0b020;
+    background: rgba(224, 176, 32, 0.08);
+    box-shadow: none;
+  }
 }
 
 .hud-readout--pilots {
@@ -1156,18 +1251,27 @@ body.is-touch .hud-objective.is-active {
   display: grid;
 }
 
+/* Mobile landscape 844x390 safe clearance (above .touch-stick y=248) */
 body.is-touch .hud-objectives-title--secondary {
-  display: none;
+  display: block;
+  margin-top: 4px;
+  font-size: 8.5px;
 }
 
-body.is-touch .hud-secondary-line {
-  margin-top: 3px;
-  font-size: 9px;
-  line-height: 1.25;
+body.is-touch .hud-secondary-list {
+  margin-top: 2px;
+  gap: 2px;
 }
 
-body.is-touch .hud-secondary-status {
-  display: none !important;
+body.is-touch .hud-secondary-row {
+  min-height: 18px;
+  padding: 1px 5px;
+  gap: 4px;
+  font-size: 9.5px;
+}
+
+body.is-touch .hud-secondary-count {
+  font-size: 9.5px;
 }
 
 @media (max-width: 960px) {
@@ -1182,14 +1286,6 @@ body.is-touch .hud-secondary-status {
 
   .hud-objective.is-active {
     display: grid;
-  }
-
-  .hud-objectives-title--secondary {
-    display: none;
-  }
-
-  .hud-secondary-line {
-    font-size: 9.5px;
   }
 }
 
@@ -1798,45 +1894,6 @@ body.is-touch.gamepad-active .hud-hint {
 
 .hud-secondary-bracket-tag {
   display: none !important;
-}
-
-/* Compact secondary targets readout near the Piave */
-.hud-secondary-status {
-  display: none;
-  flex-direction: column;
-  gap: 2px;
-  margin-top: 6px;
-  padding: 4px 6px;
-  border-left: 2px solid #dfe7ec;
-  border-radius: 1px;
-  background: rgba(15, 20, 24, 0.44);
-}
-
-.hud-secondary-status.is-visible {
-  display: flex;
-}
-
-.hud-secondary-status-row {
-  font-size: 10px;
-  letter-spacing: 0.06em;
-  color: #dfe7ec;
-  white-space: nowrap;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
-}
-
-.hud-secondary-status.is-flash {
-  animation: secondary-flash 0.45s ease-out;
-}
-
-@keyframes secondary-flash {
-  0% {
-    border-left-color: #ffffff;
-    background: rgba(223, 231, 236, 0.32);
-  }
-  100% {
-    border-left-color: #dfe7ec;
-    background: rgba(24, 29, 34, 0.55);
-  }
 }
 
 /* Global selection / callout guard (mobile Safari) */

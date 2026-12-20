@@ -580,7 +580,7 @@
 /* ---------- Debrief / Game over ---------- */
 
 .debrief-card {
-  max-width: 760px;
+  max-width: 780px;
 }
 
 .debrief-header {
@@ -590,57 +590,134 @@
   gap: 16px;
 }
 
-.debrief-grade-stamp {
+.debrief-rating {
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  min-width: 108px;
-  padding: 8px 16px;
-  border: 3px solid #e0b020;
+  gap: 4px;
+  min-width: 176px;
+  padding: 8px 14px;
+  border: 2px solid #f2c94c;
   border-radius: 3px;
-  background: rgba(224, 176, 32, 0.12);
-  transform: rotate(-4deg);
+  background: rgba(242, 201, 76, 0.14);
   text-align: center;
 }
 
-.debrief-grade-stamp[hidden] {
+.debrief-rating[hidden] {
   display: none;
 }
 
-.debrief-grade-eyebrow {
-  font-size: 9px;
-  letter-spacing: 0.26em;
-  color: #e6dec8;
-  opacity: 0.85;
+.debrief-rating--stars-4 {
+  border-color: #f2c94c;
+  background: rgba(242, 201, 76, 0.1);
 }
 
-.debrief-grade-value {
-  font-family: var(--font-display, 'Arial Narrow', sans-serif);
-  font-size: 28px;
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  line-height: 1.05;
-  color: #e0b020;
+.debrief-rating--stars-3 {
+  border-color: #e6dec8;
+  background: rgba(230, 222, 200, 0.08);
 }
 
-.debrief-grade-stamp--prata {
-  border-color: #c8d2dc;
-  background: rgba(200, 210, 220, 0.12);
+.debrief-rating--stars-2 {
+  border-color: #d9b26a;
+  background: rgba(217, 178, 106, 0.1);
 }
 
-.debrief-grade-stamp--prata .debrief-grade-value {
-  color: #dce4ec;
-}
-
-.debrief-grade-stamp--bronze {
+.debrief-rating--stars-1 {
   border-color: #c87b46;
-  background: rgba(200, 123, 70, 0.14);
+  background: rgba(200, 123, 70, 0.12);
 }
 
-.debrief-grade-stamp--bronze .debrief-grade-value {
+.debrief-rating-eyebrow {
+  font-size: 9px;
+  letter-spacing: 0.22em;
+  color: #c7bfa8;
+}
+
+.debrief-stars {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+
+.debrief-star {
+  width: 22px;
+  height: 22px;
+  display: block;
+}
+
+.debrief-star--filled {
+  filter: drop-shadow(0 0 6px rgba(242, 201, 76, 0.45));
+}
+
+.debrief-star--empty {
+  opacity: 0.65;
+}
+
+.debrief-rank-label {
+  font-family: var(--font-display, 'Arial Narrow', sans-serif);
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  line-height: 1.1;
+  color: #f2c94c;
+}
+
+.debrief-rating--stars-3 .debrief-rank-label {
+  color: #f0e8d2;
+}
+
+.debrief-rating--stars-2 .debrief-rank-label {
+  color: #e3c280;
+}
+
+.debrief-rating--stars-1 .debrief-rank-label {
   color: #dca06d;
+}
+
+.debrief-factors {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.debrief-factors[hidden] {
+  display: none;
+}
+
+.debrief-factor {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 10px;
+  border: 1px solid rgba(230, 222, 200, 0.28);
+  border-left: 2.5px solid #e0b020;
+  background: rgba(16, 21, 26, 0.68);
+}
+
+.debrief-factor-label {
+  font-size: 9px;
+  letter-spacing: 0.18em;
+  color: #a39b84;
+}
+
+.debrief-factor-value {
+  font-size: 15px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #f0e8d2;
+  line-height: 1.15;
+}
+
+.debrief-factor-sub {
+  font-size: 10px;
+  color: #c7bfa8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .debrief-heading {
@@ -649,14 +726,19 @@
 
 .debrief-table {
   display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 6px 18px;
-  margin-top: 6px;
-  font-size: 13px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px 22px;
+  margin-top: 4px;
+  font-size: 12.5px;
 }
 
 .debrief-row {
-  display: contents;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 3px;
+  border-bottom: 1px solid rgba(230, 222, 200, 0.1);
 }
 
 .debrief-label {
@@ -845,13 +927,78 @@
     min-height: 36px;
   }
 
-  .debrief-grade-stamp {
-    min-width: 82px;
-    padding: 5px 10px;
+  .debrief-card {
+    padding: 8px 14px;
   }
 
-  .debrief-grade-value {
-    font-size: 20px;
+  .debrief-card .screen-eyebrow {
+    font-size: 9px;
+    margin-bottom: 2px;
+  }
+
+  .debrief-card .screen-rule {
+    margin: 6px 0;
+  }
+
+  .debrief-rating {
+    min-width: 136px;
+    padding: 4px 10px;
+    gap: 2px;
+  }
+
+  .debrief-rating-eyebrow {
+    font-size: 7.5px;
+  }
+
+  .debrief-star {
+    width: 15px;
+    height: 15px;
+  }
+
+  .debrief-rank-label {
+    font-size: 11px;
+  }
+
+  .debrief-factors {
+    gap: 5px;
+    margin-bottom: 7px;
+  }
+
+  .debrief-factor {
+    padding: 4px 7px;
+  }
+
+  .debrief-factor-label {
+    font-size: 8px;
+  }
+
+  .debrief-factor-value {
+    font-size: 12px;
+  }
+
+  .debrief-factor-sub {
+    display: none;
+  }
+
+  .debrief-table {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 3px 14px;
+    font-size: 10.5px;
+  }
+
+  .debrief-row {
+    padding-bottom: 2px;
+  }
+
+  .debrief-result {
+    margin-top: 7px;
+    padding: 5px 9px;
+    font-size: 10.5px;
+    line-height: 1.32;
+  }
+
+  .debrief-card .screen-btn-row {
+    margin-top: 7px;
   }
 }
 

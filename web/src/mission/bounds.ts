@@ -23,7 +23,7 @@ export const OPERATIONS_CENTER = {
 } as const;
 
 export const OUT_OF_BOUNDS_RADIO_TEXT =
-  'Atenção Senta a Pua! Fora da área de operações — retorne imediatamente!';
+  'Atenção, Jambock! Fora da área de operações. Retorne imediatamente!';
 
 export const BANNER_OUT_OF_BOUNDS = {
   title: 'FORA DA ÁREA',

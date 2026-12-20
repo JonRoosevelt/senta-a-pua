@@ -35,8 +35,11 @@ import {
 import type { GameState, MissionState } from '../core/state.ts';
 import { FLIGHT_CONFIG, hudSpeedMph } from '../flight/config.ts';
 import {
+  DISCOVERY_GROUP_IDS,
+  DISCOVERY_NEW_BADGE_SEC,
   MISSION_FLOW_CONFIG,
   phaseOrdinal,
+  type DiscoveryGroupId,
   type MissionFlowState,
 } from '../mission/missionFlow.ts';
 import { bearingDegTo } from '../mission/bounds.ts';
@@ -195,11 +198,6 @@ export interface HudSecondaryMarker {
   locked: boolean;
 }
 
-export interface HudSecondaryStatus {
-  train: string;
-  convoy: string;
-}
-
 export interface HudSecondaryGroup {
   id: SecondaryGroupId;
   label: string;
@@ -208,6 +206,16 @@ export interface HudSecondaryGroup {
   threshold: number;
   done: boolean;
   escaped: boolean;
+}
+
+export interface HudSecondaryReveal {
+  id: DiscoveryGroupId;
+  label: string;
+  countLabel: string;
+  done: boolean;
+  missed: boolean;
+  isNew: boolean;
+  discoverySeq: number;
 }
 
 export interface HudPilotLost {
@@ -232,7 +240,7 @@ export interface HudOverlayData {
   objectives: HudObjectiveRow[];
   primaryObjectives: HudObjectiveRow[];
   secondaryGroups: HudSecondaryGroup[];
-  secondaryLine: string;
+  secondaryReveals: HudSecondaryReveal[];
   pilotsRemaining: number;
   pilotsTotal: number;
   deathsAtCheckpoint: number;
@@ -247,7 +255,6 @@ export interface HudOverlayData {
   spotter: HudSpotterOverlay | null;
   waypoint: HudWaypoint | null;
   secondary: HudSecondaryMarker[];
-  secondaryStatus: HudSecondaryStatus | null;
   tip: ActiveMicroTip | null;
   bombSight: HudBombSight | null;
   flakWarning: boolean;
@@ -461,8 +468,57 @@ export function buildHudOverlay(
     done: secondaryCounts[rule.id] >= rule.threshold,
     escaped: rule.id === 'loco' && trainEscaped && !locoDown,
   }));
-  const trainToken = trainEscaped ? 'escapou' : locoDown ? '✓' : '–';
-  const secondaryLine = `Flak ${flaks}/${TARGETS_CONFIG.flakPositions.length} · Trem ${trainToken} · Comboio ${trucks}/${TRUCKS_CONFIG.count} · Caças ${fighters}/${ENEMY_CONFIG.fighterCount}`;
+  const liveTrucks = combat.trucks.filter((t) => t.active && !t.destroyed && !t.escaped).length;
+  const thresholdOf = (id: SecondaryGroupId): number =>
+    SECONDARY_GROUPS.find((g) => g.id === id)!.threshold;
+  const revealDefs: Record<
+    DiscoveryGroupId,
+    { label: string; countLabel: string; done: boolean; missed: boolean }
+  > = {
+    flak: {
+      label: 'Baterias Flak',
+      countLabel: `${flaks}/${TARGETS_CONFIG.flakPositions.length}`,
+      done: flaks >= thresholdOf('flak'),
+      missed: false,
+    },
+    train: {
+      label: 'Trem de suprimentos',
+      countLabel: trainEscaped
+        ? 'Escapou'
+        : `Loco ${locoDown ? '✓' : '–'} · ${boxcars}/${TRAIN_CONFIG.boxcarCount}`,
+      done: locoDown,
+      missed: trainEscaped && !locoDown,
+    },
+    trucks: {
+      label: 'Comboio de caminhões',
+      countLabel: `${trucks}/${TRUCKS_CONFIG.count}${liveTrucks > 0 ? ` · ${liveTrucks} fuga` : ''}`,
+      done: trucks >= thresholdOf('trucks'),
+      missed: combat.trucksStarted && liveTrucks === 0 && trucks < thresholdOf('trucks'),
+    },
+    fighters: {
+      label: 'Caça inimigo',
+      countLabel: `${fighters}/${ENEMY_CONFIG.fighterCount}`,
+      done: fighters >= thresholdOf('fighters'),
+      missed: false,
+    },
+  };
+  const secondaryReveals: HudSecondaryReveal[] = [];
+  for (const id of DISCOVERY_GROUP_IDS) {
+    if (!flow.discovered[id]) continue;
+    const atSec = flow.discoveryAtSec[id];
+    const isNew =
+      atSec !== null && flow.missionElapsedSec >= atSec && flow.missionElapsedSec - atSec <= DISCOVERY_NEW_BADGE_SEC;
+    const def = revealDefs[id];
+    secondaryReveals.push({
+      id,
+      label: def.label,
+      countLabel: def.countLabel,
+      done: def.done,
+      missed: def.missed,
+      isNew,
+      discoverySeq: flow.discoverySeq[id],
+    });
+  }
 
   // Live aim-cone lock via Caio's findAimAssistTarget (14 deg touch / 5.5 deg desktop, <= 950 m).
   const reconActive = Boolean(extras?.reconActive);
@@ -504,9 +560,9 @@ export function buildHudOverlay(
     };
   }
 
-  // Project up to 3 active non-hidden Flak towers in combat phases (safe-clamped for 844x390).
+  // Project up to 3 active non-hidden Flak towers once the flak group is discovered.
   const flakMarkers: HudWorldBracket[] = [];
-  if (ord >= 3 && ord <= 6 && !player.isDead && !reconActive) {
+  if (ord >= 3 && ord <= 6 && !player.isDead && !reconActive && flow.discovered.flak) {
     const marginX = width < 960 ? 108 : 112;
     const marginY = height < 500 ? 64 : 74;
     for (let i = 0; i < combat.flaks.length && flakMarkers.length < 3; i += 1) {
@@ -616,7 +672,7 @@ export function buildHudOverlay(
     const secMarginX = width < 960 ? 96 : 108;
     const secMarginY = height < 500 ? 54 : 66;
     const train = combat.train;
-    if (!train.escaped) {
+    if (flow.discovered.train && !train.escaped) {
       const car = !train.loco.destroyed
         ? train.loco
         : train.boxcars.find((c) => !c.destroyed) ?? null;
@@ -644,7 +700,7 @@ export function buildHudOverlay(
         }
       }
     }
-    if (combat.trucksStarted) {
+    if (flow.discovered.trucks && combat.trucksStarted) {
       let bestPos: { x: number; y: number; z: number } | null = null;
       let bestDist = SECONDARY_MARKER_RANGE_M;
       for (const truck of combat.trucks) {
@@ -683,32 +739,6 @@ export function buildHudOverlay(
   }
 
   separateSecondaryLabels(secondary, flakMarkers, height);
-
-  let secondaryStatus: HudSecondaryStatus | null = null;
-  const bridgePos = TARGETS_CONFIG.bridgePos;
-  const nearPiave =
-    !player.isDead &&
-    !reconActive &&
-    ord >= 3 &&
-    ord <= 8 &&
-    Math.hypot(player.pos.x - bridgePos.x, player.pos.z - bridgePos.z) <= 2600;
-  if (nearPiave) {
-    const train = combat.train;
-    const trainText = train.escaped
-      ? 'Trem escapou'
-      : `Loco ${locoDown ? '✓' : '–'} · ${boxcars}/${TRAIN_CONFIG.boxcarCount}`;
-    let convoyText: string;
-    if (!combat.trucksStarted) {
-      convoyText = 'Comboio: no depósito';
-    } else {
-      const live = combat.trucks.filter((t) => t.active && !t.destroyed && !t.escaped).length;
-      convoyText =
-        live > 0
-          ? `Comboio: ${trucks}/${TRUCKS_CONFIG.count} destruídos · ${live} em fuga`
-          : `Comboio: ${trucks}/${TRUCKS_CONFIG.count} destruídos`;
-    }
-    secondaryStatus = { train: trainText, convoy: convoyText };
-  }
 
   let bombSight: HudBombSight | null = null;
   const activeBomb = combat.bombs.items.find((b) => b.active);
@@ -796,7 +826,7 @@ export function buildHudOverlay(
     objectives,
     primaryObjectives,
     secondaryGroups,
-    secondaryLine,
+    secondaryReveals,
     pilotsRemaining: state.mission.pilotsRemaining,
     pilotsTotal: WORLD_CONFIG.mission.totalPilots,
     deathsAtCheckpoint: state.mission.deathsAtCheckpoint,
@@ -811,7 +841,6 @@ export function buildHudOverlay(
     spotter,
     waypoint,
     secondary,
-    secondaryStatus,
     tip: extras?.tip ?? null,
     bombSight,
     flakWarning,

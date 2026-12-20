@@ -190,8 +190,21 @@ export interface ExplosionEvent {
 export interface CombatStats {
   volleysFired: number;
   roundsFired: number;
+  roundsHit: number;
   bombsDropped: number;
-  bulletsHit: number;
+  bombsHit: number;
+  minIntegrityPct: number;
+}
+
+function createCombatStats(): CombatStats {
+  return {
+    volleysFired: 0,
+    roundsFired: 0,
+    roundsHit: 0,
+    bombsDropped: 0,
+    bombsHit: 0,
+    minIntegrityPct: 100,
+  };
 }
 
 export interface CombatState {
@@ -430,7 +443,7 @@ export function createCombatState(): CombatState {
     trucksStarted: false,
     timeSec: 0,
     nextEventId: 1,
-    stats: { volleysFired: 0, roundsFired: 0, bombsDropped: 0, bulletsHit: 0 },
+    stats: createCombatStats(),
   };
 }
 
@@ -461,7 +474,7 @@ export function resetCombatState(combat: CombatState): void {
   combat.trucksStarted = false;
   combat.timeSec = 0;
   combat.nextEventId = 1;
-  combat.stats = { volleysFired: 0, roundsFired: 0, bombsDropped: 0, bulletsHit: 0 };
+  combat.stats = createCombatStats();
 }
 
 export function countDestroyedPillars(combat: CombatState): number {
@@ -765,11 +778,15 @@ export function applyBlastDamage(
   maxDamage: number,
   minRatio: number,
   source: DamageSource,
-): void {
+): boolean {
+  let anyHit = false;
   for (const pillar of combat.pillars) {
     if (pillar.destroyed) continue;
     const dmg = blastDamageAt(distVec3(center, pillar.pos), radius, maxDamage, minRatio);
-    if (dmg > 0) damagePillar(combat, pillar, dmg, source);
+    if (dmg > 0) {
+      damagePillar(combat, pillar, dmg, source);
+      anyHit = true;
+    }
   }
   for (const flak of combat.flaks) {
     if (flak.destroyed || flak.hidden) continue;
@@ -779,13 +796,19 @@ export function applyBlastDamage(
       z: flak.pos.z,
     };
     const dmg = blastDamageAt(distVec3(center, center2), radius, maxDamage, minRatio);
-    if (dmg > 0) damageFlak(combat, flak, dmg);
+    if (dmg > 0) {
+      damageFlak(combat, flak, dmg);
+      anyHit = true;
+    }
   }
   if (!combat.train.escaped) {
     for (const car of trainCars(combat.train)) {
       if (car.destroyed) continue;
       const dmg = blastDamageAt(distVec3(center, car.pos), radius, maxDamage, minRatio);
-      if (dmg > 0) damageTrainCar(combat, car, dmg, source);
+      if (dmg > 0) {
+        damageTrainCar(combat, car, dmg, source);
+        anyHit = true;
+      }
     }
   }
   if (combat.trucksStarted) {
@@ -797,9 +820,13 @@ export function applyBlastDamage(
         z: truck.pos.z,
       };
       const dmg = blastDamageAt(distVec3(center, center2), radius, maxDamage, minRatio);
-      if (dmg > 0) damageTruck(combat, truck, dmg, source);
+      if (dmg > 0) {
+        damageTruck(combat, truck, dmg, source);
+        anyHit = true;
+      }
     }
   }
+  return anyHit;
 }
 
 export function getAimCandidates(
@@ -965,7 +992,7 @@ export function stepPlayerBullets(combat: CombatState, dt: number, groundY: numb
   });
 
   if (hits > 0) {
-    combat.stats.bulletsHit += hits;
+    combat.stats.roundsHit += hits;
     combat.hitMarkerSec = cfg.hitMarkerSec;
   }
   return hits;
@@ -1008,7 +1035,9 @@ function detonateBomb(combat: CombatState, pos: Vec3, playerPos?: Vec3): void {
     if (!flak.hidden) continue;
     if (distVec3(pos, flak.pos) <= FLAK_CONFIG.revealStrikeRange) revealFlak(combat, flak);
   }
-  applyBlastDamage(combat, pos, cfg.blastRadius, cfg.maxDamage, cfg.minDamageRatio, 'bomb');
+  if (applyBlastDamage(combat, pos, cfg.blastRadius, cfg.maxDamage, cfg.minDamageRatio, 'bomb')) {
+    combat.stats.bombsHit += 1;
+  }
 }
 
 export interface BombAssistTarget {
