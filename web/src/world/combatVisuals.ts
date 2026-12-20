@@ -16,6 +16,7 @@ import type { WorldRenderState } from '../core/state.ts';
 import type { AssetLoader } from '../render/assetLoader.ts';
 import { PALETTE } from '../render/palette.ts';
 import { createP47Proxy } from './p47Proxy.ts';
+import { samplePoValleyHeight } from './poValley.ts';
 import { railPitchAtS, railSurfaceYAtZ } from './railway.ts';
 import {
   EMBER_COLORS,
@@ -35,8 +36,11 @@ import {
   createBallisticEmberPool,
   createEmberSparkGeometry,
   createEmberSparkMaterial,
+  createExplosionBillboardMaterial,
   createExplosionResiduePool,
   createFireCoreGeometry,
+  createFireCoreMaterial,
+  createSmokeBillboardGeometry,
   createSmokePlumeMaterial,
   sampleColorStops,
   type BallisticEmber,
@@ -487,10 +491,9 @@ function buildPuffDescs(event: ExplosionEvent): PuffDesc[] {
       dx: dir.x * radial,
       dy: (isFlak ? dir.y : Math.max(-0.35, dir.y)) * radial,
       dz: dir.z * radial,
-      // Normalized initial offset fraction (previously multiplied by event.radius, flinging puffs 100+ m).
       scatter: rng.range(0.08, 0.24),
-      size0: (isFlak ? 1.8 : event.radius * 0.17) * sizeJitter,
-      size1: (isFlak ? 4.2 : event.radius * 0.4) * sizeJitter,
+      size0: (isFlak ? 1.45 : event.radius * 0.16) * sizeJitter,
+      size1: (isFlak ? 2.8 : event.radius * 0.36) * sizeJitter,
       delay: rng.range(0, event.durationSec * 0.14),
       life: event.durationSec * rng.range(0.65, 0.94),
       rise: isFlak ? rng.range(1.2, 3.0) : event.radius * rng.range(0.25, 0.7),
@@ -549,7 +552,7 @@ export class CombatVisuals {
   private readonly shellBornAt = new WeakMap<object, number>();
   private readonly tracerLength: number;
 
-  constructor(scene: THREE.Scene, assetLoader?: AssetLoader) {
+  constructor(scene: THREE.Scene, assetLoader?: AssetLoader, sunDir?: THREE.Vector3) {
     this.tracerLength = Math.max(4, WEAPONS_CONFIG.bulletSpeed * 0.016);
 
     const tracerGeo = new THREE.BoxGeometry(1, 1, 1);
@@ -598,23 +601,19 @@ export class CombatVisuals {
     this.zeroAll(this.bombs);
     scene.add(this.bombs);
 
-    const puffGeo = new THREE.IcosahedronGeometry(1, 0);
-    const puffMat = new THREE.MeshBasicMaterial({ toneMapped: false });
-    this.explosionPuffs = new THREE.InstancedMesh(puffGeo, puffMat, EXPLOSION_PUFF_CAPACITY);
+    const billboardGeo = createSmokeBillboardGeometry();
+    const puffMat = createExplosionBillboardMaterial(sunDir);
+    this.explosionPuffs = new THREE.InstancedMesh(billboardGeo, puffMat, EXPLOSION_PUFF_CAPACITY);
     this.explosionPuffs.frustumCulled = false;
+    this.explosionPuffs.renderOrder = 4;
     this.zeroAll(this.explosionPuffs);
     this.initInstanceColors(this.explosionPuffs);
     scene.add(this.explosionPuffs);
 
-    const flakPuffGeo = new THREE.IcosahedronGeometry(1, 1);
-    const flakPuffMat = new THREE.MeshStandardMaterial({
-      flatShading: true,
-      roughness: 0.96,
-      metalness: 0.0,
-      emissive: 0x101113,
-    });
-    this.flakFx = new THREE.InstancedMesh(flakPuffGeo, flakPuffMat, FLAK_FX_CAPACITY);
+    const flakPuffMat = createSmokePlumeMaterial(sunDir, true);
+    this.flakFx = new THREE.InstancedMesh(billboardGeo, flakPuffMat, FLAK_FX_CAPACITY);
     this.flakFx.frustumCulled = false;
+    this.flakFx.renderOrder = 3;
     this.zeroAll(this.flakFx);
     this.initInstanceColors(this.flakFx);
     scene.add(this.flakFx);
@@ -649,7 +648,7 @@ export class CombatVisuals {
     scene.add(this.flakFlash);
 
     const fireCoreGeo = createFireCoreGeometry();
-    const fireCoreMat = new THREE.MeshBasicMaterial({ toneMapped: false });
+    const fireCoreMat = createFireCoreMaterial();
     this.fireCores = new THREE.InstancedMesh(fireCoreGeo, fireCoreMat, FIRE_CORE_CAPACITY);
     this.fireCores.frustumCulled = false;
     this.fireCores.renderOrder = 4;
@@ -658,11 +657,12 @@ export class CombatVisuals {
     scene.add(this.fireCores);
 
     this.smokePuffs = new THREE.InstancedMesh(
-      puffGeo,
-      createSmokePlumeMaterial(),
+      billboardGeo,
+      createSmokePlumeMaterial(sunDir, false),
       SMOKE_PUFF_CAPACITY,
     );
     this.smokePuffs.frustumCulled = false;
+    this.smokePuffs.renderOrder = 3;
     this.zeroAll(this.smokePuffs);
     this.initInstanceColors(this.smokePuffs);
     scene.add(this.smokePuffs);
@@ -1045,11 +1045,9 @@ export class CombatVisuals {
         this.trucks.setMatrixAt(i, ZERO_MATRIX);
         continue;
       }
-      tmpObj.position.set(
-        lerp(truck.prevPos.x, truck.pos.x, alpha),
-        truck.pos.y,
-        lerp(truck.prevPos.z, truck.pos.z, alpha),
-      );
+      const tx = lerp(truck.prevPos.x, truck.pos.x, alpha);
+      const tz = lerp(truck.prevPos.z, truck.pos.z, alpha);
+      tmpObj.position.set(tx, Math.max(truck.pos.y, samplePoValleyHeight(tx, tz)), tz);
       tmpObj.rotation.set(0, truck.headingRad, 0);
       tmpObj.scale.set(1, 1, 1);
       tmpObj.updateMatrix();
@@ -1216,8 +1214,8 @@ export class CombatVisuals {
           event.radius * 0.26 * (ft < 0.16 ? ft / 0.16 : 1 - (ft - 0.16) / 0.84);
         if (flashScale > 0.2) {
           tmpObj.position.set(event.pos.x, event.pos.y + 1.5, event.pos.z);
-          tmpObj.rotation.set(event.seed, ft * 4.0, event.seed * 0.7);
-          tmpObj.scale.setScalar(flashScale);
+          tmpObj.rotation.set(0, 0, event.seed * 0.7 + ft * 2.5);
+          tmpObj.scale.set(flashScale, flashScale, clamp(1 - ft * 0.65, 0.15, 0.96));
           tmpObj.updateMatrix();
           this.explosionPuffs.setMatrixAt(cursor, tmpObj.matrix);
           sampleColorStops(FIREBALL_COLORS, FIREBALL_STOPS, ft * 0.65, tmpColor);
@@ -1241,14 +1239,14 @@ export class CombatVisuals {
         }
         const t = age / puff.life;
         const easeOut = 1 - (1 - t) * (1 - t);
-        const envelope = Math.min(1, t / 0.06) * (1 - smoothstep(0.68, 1, t));
-        const size = lerp(puff.size0, puff.size1, easeOut) * envelope;
+        const envelope = Math.min(1, t / 0.06) * (1 - smoothstep(0.62, 1, t));
+        const size = lerp(puff.size0, puff.size1, easeOut) * (0.45 + 0.55 * envelope);
         const x = event.pos.x + puff.dx * (puff.scatter + 0.62 * easeOut);
         const y = event.pos.y + puff.dy * (puff.scatter + 0.62 * easeOut) + puff.rise * t;
         const z = event.pos.z + puff.dz * (puff.scatter + 0.62 * easeOut);
         tmpObj.position.set(x, y, z);
-        tmpObj.rotation.set(t * 1.6 + event.seed, t * 1.1, 0);
-        tmpObj.scale.setScalar(Math.max(0.001, size));
+        tmpObj.rotation.set(0, 0, t * 1.4 + event.seed + puff.dx * 0.1);
+        tmpObj.scale.set(Math.max(0.01, size), Math.max(0.01, size), clamp(envelope * 0.92, 0.02, 0.94));
         tmpObj.updateMatrix();
         this.explosionPuffs.setMatrixAt(cursor, tmpObj.matrix);
         sampleColorStops(FIREBALL_COLORS, FIREBALL_STOPS, t, tmpColor);
@@ -1469,12 +1467,13 @@ export class CombatVisuals {
           pz - camera.position.z,
         );
         const camGuard = smoothstep(18, 42, distToCam);
-        const size = lerp(puff.size0, puff.size1, expand) * fade * camGuard;
-        if (size <= 0.08) continue;
+        const size = lerp(puff.size0, puff.size1, expand) * (0.55 + 0.45 * fade) * camGuard;
+        const alphaVal = clamp(fade * camGuard * 0.92, 0.0, 0.92);
+        if (size <= 0.08 || alphaVal <= 0.01) continue;
 
         tmpObj.position.set(px, py, pz);
-        tmpObj.rotation.set(t * 0.8 + res.seed, res.seed * 0.5, t * 0.6);
-        tmpObj.scale.setScalar(size);
+        tmpObj.rotation.set(0, 0, t * 0.9 + res.seed * 0.37 + puff.dx * 0.15);
+        tmpObj.scale.set(size, size, alphaVal);
         tmpObj.updateMatrix();
         this.flakFx.setMatrixAt(puffCursor, tmpObj.matrix);
         sampleColorStops(FLAK_INKBLOT_COLORS, FLAK_INKBLOT_STOPS, t, tmpColor);
@@ -1513,18 +1512,17 @@ export class CombatVisuals {
       phaseOffset: number,
     ): void => {
       for (let layer = 0; layer < 3 && fireCursor < fireCap; layer += 1) {
-        const freq = 11.5 + layer * 3.4;
-        const flicker = 0.76 + 0.34 * Math.sin(simTimeSec * freq + phaseOffset + layer * 1.7);
-        const s = baseScale * (layer === 0 ? 1.1 : layer === 1 ? 0.78 : 0.48) * flicker;
-        const swayX = Math.sin(simTimeSec * 5.1 + phaseOffset + layer) * baseScale * 0.14;
-        const swayZ = Math.cos(simTimeSec * 4.4 + phaseOffset + layer) * baseScale * 0.14;
-        tmpObj.position.set(x + swayX, y + layer * baseScale * 0.28, z + swayZ);
-        tmpObj.rotation.set(
-          Math.sin(simTimeSec * 3.2 + phaseOffset) * 0.16,
-          simTimeSec * (2.6 + layer * 0.9) + phaseOffset,
-          Math.cos(simTimeSec * 2.9 + phaseOffset) * 0.16,
-        );
-        tmpObj.scale.set(s * 0.88, s * (1.75 - layer * 0.18), s * 0.88);
+        // 8..12 Hz flame flicker (in radians/sec) with layered soft billboard tongues.
+        const freqRad = (8.5 + layer * 1.7) * Math.PI * 2;
+        const flicker = 0.84 + 0.16 * Math.sin(simTimeSec * freqRad + phaseOffset + layer * 1.9);
+        const s = baseScale * (layer === 0 ? 1.15 : layer === 1 ? 0.86 : 0.56) * flicker;
+        const swayX = Math.sin(simTimeSec * 6.2 + phaseOffset + layer * 1.3) * baseScale * 0.16;
+        const swayZ = Math.cos(simTimeSec * 5.4 + phaseOffset + layer * 1.1) * baseScale * 0.16;
+        const leanAngle = Math.sin(simTimeSec * 8.4 + phaseOffset + layer) * 0.55;
+        const alphaVal = layer === 0 ? 0.88 : layer === 1 ? 0.92 : 0.96;
+        tmpObj.position.set(x + swayX, y + layer * baseScale * 0.18, z + swayZ);
+        tmpObj.rotation.set(0, 0, leanAngle);
+        tmpObj.scale.set(s * 0.95, s * (1.28 - layer * 0.14), alphaVal);
         tmpObj.updateMatrix();
         this.fireCores.setMatrixAt(fireCursor, tmpObj.matrix);
         this.fireCores.setColorAt(fireCursor, tmpColor.setHex(FIRE_LAYER_COLORS[layer]!));
@@ -1568,9 +1566,10 @@ export class CombatVisuals {
       for (let i = 0; i < puffCount; i += 1) {
         if (cursor >= capacity) return;
         const phase = ((clock / periodSec + i / puffCount) % 1 + 1) % 1;
-        const envelope = smoothstep(0, 0.08, phase) * (1 - smoothstep(0.82, 1, phase));
-        const size = lerp(size0, size1, phase) * envelope;
-        if (size <= 0.01) {
+        const envelope = smoothstep(0, 0.08, phase) * (1 - smoothstep(0.76, 1, phase));
+        const size = lerp(size0, size1, phase) * (0.45 + 0.55 * smoothstep(0, 0.12, phase));
+        const alphaVal = clamp(envelope * 0.86, 0.0, 0.86);
+        if (size <= 0.05 || alphaVal <= 0.01) {
           this.smokePuffs.setMatrixAt(cursor, ZERO_MATRIX);
           cursor += 1;
           continue;
@@ -1583,8 +1582,8 @@ export class CombatVisuals {
           baseY + phase * rise,
           baseZ + WIND_Z * drift + Math.cos(curlAngle) * curlAmp,
         );
-        tmpObj.rotation.set(phase * 2.2 + i, phase * 1.7, i * 0.9);
-        tmpObj.scale.setScalar(size);
+        tmpObj.rotation.set(0, 0, phase * 1.6 + i * 1.17);
+        tmpObj.scale.set(size, size, alphaVal);
         tmpObj.updateMatrix();
         this.smokePuffs.setMatrixAt(cursor, tmpObj.matrix);
         sampleColorStops(OIL_SMOKE_COLORS, OIL_SMOKE_STOPS, phase, tmpColor);
@@ -1692,9 +1691,10 @@ export class CombatVisuals {
       for (let i = 0; i < locoPuffs; i += 1) {
         if (cursor >= capacity) break;
         const phase = ((clock / periodSec + i / locoPuffs) % 1 + 1) % 1;
-        const envelope = smoothstep(0, 0.07, phase) * (1 - smoothstep(0.82, 1, phase));
-        const size = lerp(2.1, 12.0, phase) * envelope;
-        if (size <= 0.01) {
+        const envelope = smoothstep(0, 0.07, phase) * (1 - smoothstep(0.76, 1, phase));
+        const size = lerp(2.1, 12.0, phase) * (0.45 + 0.55 * smoothstep(0, 0.1, phase));
+        const alphaVal = clamp(envelope * 0.76, 0.0, 0.76);
+        if (size <= 0.05 || alphaVal <= 0.01) {
           this.smokePuffs.setMatrixAt(cursor, ZERO_MATRIX);
           cursor += 1;
           continue;
@@ -1708,8 +1708,8 @@ export class CombatVisuals {
           baseY + phase * rise,
           chimZ - fwdZ * trail + WIND_Z * windDrift + rightZ * lateralCurl,
         );
-        tmpObj.rotation.set(phase * 2.1 + i, loco.headingRad + phase * 1.4, i * 0.7);
-        tmpObj.scale.setScalar(size);
+        tmpObj.rotation.set(0, 0, phase * 1.8 + i * 0.93);
+        tmpObj.scale.set(size, size, alphaVal);
         tmpObj.updateMatrix();
         this.smokePuffs.setMatrixAt(cursor, tmpObj.matrix);
         if (i % 3 === 0) {
@@ -1755,17 +1755,18 @@ export class CombatVisuals {
         const pAge = elapsed - p.delaySec;
         if (pAge <= 0 || pAge >= p.lifeSec) continue;
         const t = pAge / p.lifeSec;
-        const envelope = smoothstep(0, 0.08, t) * (1 - smoothstep(0.76, 1, t));
-        const size = lerp(p.size0, p.size1, t) * envelope;
-        if (size <= 0.1) continue;
+        const envelope = smoothstep(0, 0.08, t) * (1 - smoothstep(0.72, 1, t));
+        const size = lerp(p.size0, p.size1, t) * (0.5 + 0.5 * smoothstep(0, 0.12, t));
+        const alphaVal = clamp(envelope * 0.84, 0.0, 0.84);
+        if (size <= 0.1 || alphaVal <= 0.01) continue;
         const curlAngle = t * 5.0 + p.phase;
         tmpObj.position.set(
           res.x + p.ox + WIND_X * pAge * 0.42 + Math.sin(curlAngle) * p.curlAmp * t,
           res.y + p.oy + p.riseSpeed * pAge * (1 - 0.25 * t),
           res.z + p.oz + WIND_Z * pAge * 0.42 + Math.cos(curlAngle) * p.curlAmp * t,
         );
-        tmpObj.rotation.set(t * 2.4 + p.phase, p.phase, t * 1.3);
-        tmpObj.scale.setScalar(size);
+        tmpObj.rotation.set(0, 0, t * 1.5 + p.phase);
+        tmpObj.scale.set(size, size, alphaVal);
         tmpObj.updateMatrix();
         this.smokePuffs.setMatrixAt(cursor, tmpObj.matrix);
         sampleColorStops(OIL_SMOKE_COLORS, OIL_SMOKE_STOPS, t, tmpColor);

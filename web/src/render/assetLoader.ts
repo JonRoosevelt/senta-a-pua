@@ -39,6 +39,44 @@ const ASSET_LOAD_PRIORITY: Readonly<Record<string, number>> = {
   boxcar: 7,
 };
 
+const HERO_AIRCRAFT_IDS = new Set(['p47', 'bf109']);
+const GLASS_NAME_RE = /glass|canopy|windshield|cockpit_glass/i;
+
+function applyHeroMatteClamp(meshName: string, material: THREE.Material): void {
+  if (!(material instanceof THREE.MeshStandardMaterial)) return;
+  const isGlass =
+    material.transparent ||
+    material.opacity < 0.99 ||
+    GLASS_NAME_RE.test(meshName) ||
+    GLASS_NAME_RE.test(material.name);
+  if (isGlass) {
+    material.roughness = Math.min(material.roughness, 0.25);
+    material.needsUpdate = true;
+    return;
+  }
+  material.roughness = Math.max(material.roughness, 0.72);
+  material.metalness = Math.min(material.metalness, 0.1);
+  if (material instanceof THREE.MeshPhysicalMaterial) {
+    material.clearcoat = 0;
+  }
+  // Also clamp post-texture factors so low-roughness glTF ORM maps never render glossy wet paint.
+  if (material.roughnessMap || material.metalnessMap) {
+    material.customProgramCacheKey = () => 'hero-matte-clamp-v7';
+    material.onBeforeCompile = (shader) => {
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <roughnessmap_fragment>',
+          '#include <roughnessmap_fragment>\nroughnessFactor = max(roughnessFactor, 0.72);',
+        )
+        .replace(
+          '#include <metalnessmap_fragment>',
+          '#include <metalnessmap_fragment>\nmetalnessFactor = min(metalnessFactor, 0.10);',
+        );
+    };
+  }
+  material.needsUpdate = true;
+}
+
 function optimizeMaterialForMobile(material: THREE.Material): void {
   if (!(material instanceof THREE.MeshStandardMaterial)) return;
   // Meshy exports carry redundant blank emissive maps; drop them on mobile before VRAM upload.
@@ -154,7 +192,7 @@ export class AssetLoader {
       while (this.loadQueue.length > 0) {
         const task = this.loadQueue.shift()!;
         try {
-          const template = await this.loadGlbTemplate(task.entry);
+          const template = await this.loadGlbTemplate(task.id, task.entry);
           task.resolve(template);
         } catch (err) {
           task.reject(err);
@@ -169,7 +207,7 @@ export class AssetLoader {
     }
   }
 
-  private async loadGlbTemplate(entry: AssetManifestEntry): Promise<THREE.Object3D> {
+  private async loadGlbTemplate(id: string, entry: AssetManifestEntry): Promise<THREE.Object3D> {
     const gltf = await this.gltfLoader.loadAsync(entry.url);
     const root = new THREE.Group();
     const scene = gltf.scene;
@@ -185,18 +223,21 @@ export class AssetLoader {
       );
     }
 
+    const isHeroAircraft = HERO_AIRCRAFT_IDS.has(id);
     const visitedMaterials = new Set<THREE.Material>();
     scene.traverse((child) => {
       if (child instanceof THREE.Mesh) {
         child.castShadow = true;
         child.receiveShadow = true;
-        if (this.mobile) {
-          const mats = Array.isArray(child.material) ? child.material : [child.material];
-          for (const mat of mats) {
-            if (mat && !visitedMaterials.has(mat)) {
-              visitedMaterials.add(mat);
-              optimizeMaterialForMobile(mat);
-            }
+        const mats = Array.isArray(child.material) ? child.material : [child.material];
+        for (const mat of mats) {
+          if (!mat || visitedMaterials.has(mat)) continue;
+          visitedMaterials.add(mat);
+          if (isHeroAircraft) {
+            applyHeroMatteClamp(child.name, mat);
+          }
+          if (this.mobile) {
+            optimizeMaterialForMobile(mat);
           }
         }
       }

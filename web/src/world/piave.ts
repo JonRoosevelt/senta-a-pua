@@ -31,6 +31,7 @@ export function createPiaveRiverAndBridge(
 
   const bridgePos = WORLD_CONFIG.landmarks.piaveBridgePos;
   const fogColorSrgb = new THREE.Color(PALETTE.horizonFog).convertLinearToSRGB();
+  const valleyMistSrgb = new THREE.Color(PALETTE.valleyMist).convertLinearToSRGB();
   const riverUniforms: RiverWaterUniforms = {
     uTime: { value: 0 },
     uSunDir: {
@@ -40,6 +41,8 @@ export function createPiaveRiverAndBridge(
     uSkyHorizon: { value: new THREE.Color(PALETTE.horizonFog) },
     uSunColor: { value: new THREE.Color(PALETTE.sunColor) },
     uFogColor: { value: fogColorSrgb },
+    uValleyMistColor: { value: valleyMistSrgb },
+    uMistStrength: { value: 1.0 },
     uFogNear: { value: LIGHTING_CONFIG.fogNear },
     uFogFar: { value: LIGHTING_CONFIG.fogFar },
     uBridgeX: { value: bridgePos.x },
@@ -68,6 +71,8 @@ interface RiverWaterUniforms {
   uSkyHorizon: { value: THREE.Color };
   uSunColor: { value: THREE.Color };
   uFogColor: { value: THREE.Color };
+  uValleyMistColor: { value: THREE.Color };
+  uMistStrength: { value: number };
   uFogNear: { value: number };
   uFogFar: { value: number };
   uBridgeX: { value: number };
@@ -253,6 +258,8 @@ function createPiaveRiverRibbon(riverUniforms: RiverWaterUniforms): THREE.Mesh {
       uniform vec3 uSkyHorizon;
       uniform vec3 uSunColor;
       uniform vec3 uFogColor;
+      uniform vec3 uValleyMistColor;
+      uniform float uMistStrength;
       uniform float uFogNear;
       uniform float uFogFar;
       uniform float uBridgeX;
@@ -369,9 +376,9 @@ function createPiaveRiverRibbon(riverUniforms: RiverWaterUniforms): THREE.Mesh {
         // Dolomite shingle/gravel banks & mid-river islands: wet dark edge -> dry pale cobbles -> grassy verge.
         float pebble = fbm2(vWorldPos.xz * 0.22) * 0.65 + vnoise(vWorldPos.xz * 0.048) * 0.35;
         vec3 wetShingle = vec3(0.145, 0.128, 0.101);    // ~#6A6459 linear
-        vec3 dryGravelA = vec3(0.575, 0.532, 0.445);    // ~#C8C1B2 linear
-        vec3 dryGravelB = vec3(0.456, 0.418, 0.352);    // ~#B4ADA0 linear
-        vec3 grassBank = vec3(0.245, 0.232, 0.095);     // warm Po Valley bank grass
+        vec3 dryGravelA = vec3(0.575, 0.532, 0.445);
+        vec3 dryGravelB = vec3(0.456, 0.418, 0.352);
+        vec3 grassBank = vec3(0.156, 0.198, 0.068);
         vec3 dryShingle = mix(dryGravelB, dryGravelA, smoothstep(0.25, 0.78, pebble));
         float wetMask = smoothstep(0.16, 0.42, waterEdge);
         vec3 bankAlbedo = mix(dryShingle, wetShingle, wetMask);
@@ -379,7 +386,6 @@ function createPiaveRiverRibbon(riverUniforms: RiverWaterUniforms): THREE.Mesh {
 
         float NdotL = max(dot(normalize(vNormal), sunDir), 0.0);
         vec3 bankLit = bankAlbedo * (0.48 + NdotL * 0.92 * uSunColor);
-        // Subtle wet-stone sheen right along the water's edge.
         float wetSpec = pow(max(dot(normalize(vNormal), halfVec), 0.0), 24.0) * wetMask * 0.18;
         bankLit += uSunColor * wetSpec;
 
@@ -388,6 +394,8 @@ function createPiaveRiverRibbon(riverUniforms: RiverWaterUniforms): THREE.Mesh {
 
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
+        float vMist = exp(-max(0.0, vWorldPos.y) * 0.045) * smoothstep(380.0, 2600.0, camDist) * 0.38 * uMistStrength;
+        gl_FragColor.rgb = mix(gl_FragColor.rgb, uValleyMistColor, clamp(vMist, 0.0, 0.6));
         float fogFactor = smoothstep(uFogNear, uFogFar, vFogDepth);
         gl_FragColor.rgb = mix(gl_FragColor.rgb, uFogColor, fogFactor);
       }

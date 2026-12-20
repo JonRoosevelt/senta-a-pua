@@ -45,7 +45,7 @@ export class PoValleyWorldScene {
   private readonly sunLight: THREE.DirectionalLight;
   private readonly sunOffset = new THREE.Vector3();
   private readonly skyDome: THREE.Mesh;
-  private readonly dolomitesRing: THREE.Mesh;
+  private readonly dolomitesRing: THREE.Object3D;
   private readonly playerRoot: THREE.Group;
   private readonly playerPropBlur: THREE.Mesh;
   private readonly windsock: THREE.Object3D | null;
@@ -136,7 +136,8 @@ export class PoValleyWorldScene {
       }
     });
 
-    this.scene.add(createPoValleyTerrain());
+    const terrain = createPoValleyTerrain();
+    this.scene.add(terrain);
     this.dolomitesRing = createDolomitesRing();
     this.scene.add(this.dolomitesRing);
     this.scene.add(createWindingRoads());
@@ -153,10 +154,18 @@ export class PoValleyWorldScene {
 
     this.mobile = options?.mobile ?? false;
     this.atmosphere = createAtmosphere(sunDir);
+    const terrainMist = terrain.userData.mistUniform as { value: number } | undefined;
+    if (terrainMist) this.atmosphere.registerMistUniform(terrainMist);
+    const riverUniforms = this.piaveGroup.userData.riverUniforms as
+      | { uMistStrength?: { value: number } }
+      | undefined;
+    if (riverUniforms?.uMistStrength) {
+      this.atmosphere.registerMistUniform(riverUniforms.uMistStrength);
+    }
     this.scene.add(this.atmosphere.group);
 
     // Combat visuals look up the bridge pier InstancedMesh by name, so build after the bridge.
-    this.combatVisuals = new CombatVisuals(this.scene, assetLoader);
+    this.combatVisuals = new CombatVisuals(this.scene, assetLoader, sunDir);
   }
 
   private attachPlayerModel(model: THREE.Object3D): void {

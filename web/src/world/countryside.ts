@@ -181,14 +181,27 @@ function buildFloraVineyardsAndBanksMesh(): THREE.Mesh {
   const parts: THREE.BufferGeometry[] = [];
   const rand = seededRand(19441122);
 
-  const cypressFoliage = 0x2f4630;
+  const cypressFoliage = 0x3a4d32;
   const trunkWood = 0x5c4028;
-  const hedgerowCol = 0x55622f;
+  const hedgerowCol = 0x46502d;
   const soilDark = 0x5d4a34;
-  const vinePalette = [0x6d7d47, 0x8c8a38, 0xa88932] as const;
+  const vinePalette = [0x6e7b4a, 0x8a8d4c, 0xa6863e] as const;
   const poplarPalette = [0xcc5500, 0xc27a24, 0x9b5218] as const;
   const rockPalette = [0x7c786e, 0x8d887d, 0x6b685f] as const;
   const reedCol = 0x596b3a;
+
+  const pushReedTuft = (x: number, y: number, z: number, height: number, rotY: number) => {
+    for (let b = 0; b < 3; b += 1) {
+      const a = rotY + (b * Math.PI * 2) / 3;
+      const bladeH = height * (0.86 + (b % 2) * 0.18);
+      const blade = new THREE.ConeGeometry(0.16, bladeH, 3);
+      blade.translate(0, bladeH * 0.5, 0);
+      blade.rotateZ(0.24);
+      blade.rotateY(a);
+      blade.translate(x + Math.cos(a) * 0.14, y, z + Math.sin(a) * 0.14);
+      parts.push(colorize(blade, reedCol));
+    }
+  };
 
   const addCypress = (x: number, z: number, scale: number) => {
     const gy = samplePoValleyHeight(x, z);
@@ -218,13 +231,17 @@ function buildFloraVineyardsAndBanksMesh(): THREE.Mesh {
     }
   }
 
-  // Roadside cypress rows lining key valley approach road segments
+  // Roadside cypress rows lining key valley approach road segments & Piave villages
   const roadAvenues: Array<[number, number, number, number, number]> = [
-    [-65, 290, -145, 530, 7],
-    [-195, 620, -225, 860, 7],
-    [-250, 1080, -255, 1340, 7],
-    [-245, 1440, -230, 1710, 7],
-    [135, 2810, 240, 2775, 6],
+    [-65, 290, -145, 530, 8],
+    [-195, 620, -225, 860, 8],
+    [-250, 1080, -255, 1340, 8],
+    [-245, 1440, -230, 1710, 8],
+    [-205, 1820, -175, 2060, 7],
+    [-420, 2115, -240, 2140, 7],
+    [135, 2810, 240, 2775, 7],
+    [325, 2765, 510, 2815, 7],
+    [-455, 2675, -265, 2650, 7],
   ];
   for (const [x0, z0, x1, z1, count] of roadAvenues) {
     for (let i = 0; i < count; i += 1) {
@@ -291,50 +308,48 @@ function buildFloraVineyardsAndBanksMesh(): THREE.Mesh {
     }
   }
 
-  // 4) Piave riverbank golden poplars, cobble boulders, and reed patches along both banks
-  for (let x = -1150; x <= 1250; x += 62) {
+  // 4) Piave riverbank golden poplars, cypresses, cobble boulders, and shoreline reed tufts
+  for (let x = -1180; x <= 1280; x += 52) {
     if (Math.abs(x - 80) < 68) continue;
     const centerZ = getPiaveCenterZ(x);
     for (const bankSign of [-1, 1]) {
-      const jitterX = x + (rand() - 0.5) * 28;
+      const jitterX = x + (rand() - 0.5) * 24;
       // Cobble boulders along water edge
-      const rockZ = centerZ + bankSign * (108 + rand() * 26);
-      const rockR = 1.4 + rand() * 1.9;
+      const rockZ = centerZ + bankSign * (108 + rand() * 22);
+      const rockR = 1.2 + rand() * 1.6;
       const rock = new THREE.DodecahedronGeometry(rockR, 0);
-      rock.scale(1.3, 0.58, 1.05);
+      rock.scale(1.3, 0.55, 1.05);
       rock.rotateY(rand() * Math.PI);
-      rock.translate(jitterX, 0.28 + rockR * 0.25, rockZ);
+      rock.translate(jitterX, 0.28 + rockR * 0.22, rockZ);
       parts.push(colorize(rock, rockPalette[Math.floor(rand() * rockPalette.length)]!));
 
-      // Reed / brush clusters tucked on inner gravel bank
-      const reedZ = centerZ + bankSign * (112 + rand() * 18);
-      pushBox(
-        parts,
-        5.5 + rand() * 4.5,
-        1.35 + rand() * 0.7,
-        2.2 + rand() * 1.4,
-        jitterX + (rand() - 0.5) * 14,
-        0.85,
-        reedZ,
-        rand() * 0.8,
-        reedCol,
-      );
+      // Small crossed low-poly reed tufts tucked strictly along the wet shingle shoreline
+      const tuftCount = 2 + (rand() < 0.45 ? 1 : 0);
+      for (let t = 0; t < tuftCount; t += 1) {
+        const rx = jitterX + (rand() - 0.5) * 14;
+        const rz = centerZ + bankSign * (104 + rand() * 12);
+        pushReedTuft(rx, 0.26, rz, 1.1 + rand() * 0.5, rand() * Math.PI * 2);
+      }
 
-      // Golden autumn poplar trees along upper riverbank berm
-      if (rand() < 0.72) {
+      // Denser autumn poplars and riverside cypress accents along upper riverbank berm
+      if (rand() < 0.84) {
         const px = jitterX + (rand() - 0.5) * 18;
-        const pz = centerZ + bankSign * (142 + rand() * 24);
+        const pz = centerZ + bankSign * (146 + rand() * 28);
         if (Math.abs(px - railXAtZ(pz)) < 32) continue;
-        const py = samplePoValleyHeight(px, pz);
-        const s = 0.95 + rand() * 0.55;
-        const trunk = new THREE.CylinderGeometry(0.28 * s, 0.45 * s, 4.0 * s, 5);
-        trunk.translate(px, py + 2.0 * s, pz);
-        parts.push(colorize(trunk, trunkWood));
-        const crown = new THREE.IcosahedronGeometry(3.0 * s, 0);
-        crown.scale(1.0, 1.35, 1.0);
-        crown.rotateY(rand() * Math.PI);
-        crown.translate(px, py + 6.2 * s, pz);
-        parts.push(colorize(crown, poplarPalette[Math.floor(rand() * poplarPalette.length)]!));
+        if (rand() < 0.26) {
+          addCypress(px, pz, 0.88 + rand() * 0.34);
+        } else {
+          const py = samplePoValleyHeight(px, pz);
+          const s = 0.95 + rand() * 0.58;
+          const trunk = new THREE.CylinderGeometry(0.28 * s, 0.45 * s, 4.0 * s, 5);
+          trunk.translate(px, py + 2.0 * s, pz);
+          parts.push(colorize(trunk, trunkWood));
+          const crown = new THREE.IcosahedronGeometry(3.0 * s, 0);
+          crown.scale(1.0, 1.35, 1.0);
+          crown.rotateY(rand() * Math.PI);
+          crown.translate(px, py + 6.2 * s, pz);
+          parts.push(colorize(crown, poplarPalette[Math.floor(rand() * poplarPalette.length)]!));
+        }
       }
     }
   }
