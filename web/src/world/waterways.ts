@@ -24,22 +24,38 @@ export interface TributarySample {
 export function getRoggiaOvestWaypoints(getRiverZ: (x: number) => number): WaterwayPoint[] {
   const mouthZ = getRiverZ(-360) - 92;
   return [
-    { x: -1080, z: 1020, halfWidth: 6.0, skirt: 4.2 },
-    { x: -780, z: 1260, halfWidth: 6.8, skirt: 4.2 },
-    { x: -560, z: 1520, halfWidth: 7.4, skirt: 4.4 },
-    { x: -420, z: 1780, halfWidth: 8.2, skirt: 4.5 },
-    { x: -380, z: 2040, halfWidth: 8.6, skirt: 4.5 },
-    { x: -360, z: mouthZ, halfWidth: 9.2, skirt: 4.5 },
+    { x: -420, z: 920, halfWidth: 4.4, skirt: 4.4 },
+    { x: -390, z: 1020, halfWidth: 4.8, skirt: 4.4 },
+    { x: -345, z: 1130, halfWidth: 5.3, skirt: 4.5 },
+    { x: -332, z: 1240, halfWidth: 5.8, skirt: 4.5 },
+    { x: -355, z: 1350, halfWidth: 6.2, skirt: 4.5 },
+    { x: -405, z: 1465, halfWidth: 6.7, skirt: 4.6 },
+    { x: -436, z: 1580, halfWidth: 7.2, skirt: 4.6 },
+    { x: -432, z: 1695, halfWidth: 7.6, skirt: 4.6 },
+    { x: -398, z: 1805, halfWidth: 8.0, skirt: 4.7 },
+    { x: -365, z: 1910, halfWidth: 8.3, skirt: 4.7 },
+    { x: -342, z: 2015, halfWidth: 8.6, skirt: 4.8 },
+    { x: -368, z: 2115, halfWidth: 8.9, skirt: 4.8 },
+    { x: -382, z: 2205, halfWidth: 9.2, skirt: 4.8 },
+    { x: -360, z: mouthZ, halfWidth: 9.4, skirt: 4.8 },
   ];
 }
 
 export function getCanaleEstWaypoints(getRiverZ: (x: number) => number): WaterwayPoint[] {
   const mouthZ = getRiverZ(560) + 92;
   return [
-    { x: 980, z: 3260, halfWidth: 5.2, skirt: 3.5 },
-    { x: 780, z: 2980, halfWidth: 5.8, skirt: 3.5 },
-    { x: 650, z: 2740, halfWidth: 6.4, skirt: 3.6 },
-    { x: 560, z: mouthZ, halfWidth: 7.0, skirt: 3.8 },
+    { x: 760, z: 2945, halfWidth: 4.0, skirt: 3.8 },
+    { x: 742, z: 2912, halfWidth: 4.3, skirt: 3.8 },
+    { x: 708, z: 2878, halfWidth: 4.6, skirt: 3.8 },
+    { x: 668, z: 2844, halfWidth: 4.9, skirt: 3.9 },
+    { x: 650, z: 2808, halfWidth: 5.2, skirt: 3.9 },
+    { x: 668, z: 2772, halfWidth: 5.5, skirt: 3.9 },
+    { x: 702, z: 2738, halfWidth: 5.8, skirt: 4.0 },
+    { x: 692, z: 2705, halfWidth: 6.1, skirt: 4.0 },
+    { x: 650, z: 2675, halfWidth: 6.4, skirt: 4.0 },
+    { x: 608, z: 2650, halfWidth: 6.7, skirt: 4.1 },
+    { x: 582, z: 2630, halfWidth: 7.0, skirt: 4.1 },
+    { x: 560, z: mouthZ, halfWidth: 7.2, skirt: 4.2 },
   ];
 }
 
@@ -66,12 +82,13 @@ export function sampleTributarySpline(
     const w0 = waypoints[idx0]!;
     const w1 = waypoints[idx0 + 1]!;
 
+    const widthWave = 1 + Math.sin(t * 23 + p.x * 0.015) * 0.08 + Math.cos(t * 13) * 0.04;
     samples.push({
       x: p.x,
       z: p.z,
       nx,
       nz,
-      halfWidth: THREE.MathUtils.lerp(w0.halfWidth, w1.halfWidth, frac),
+      halfWidth: THREE.MathUtils.lerp(w0.halfWidth, w1.halfWidth, frac) * widthWave,
       skirt: THREE.MathUtils.lerp(w0.skirt, w1.skirt, frac),
       t,
     });
@@ -129,10 +146,10 @@ function ensureCreekSegments(getRiverZ: (x: number) => number): {
   canale: PolylineSegment[];
 } {
   if (!cachedRoggiaSegs) {
-    cachedRoggiaSegs = buildPolylineSegments(sampleTributarySpline(getRoggiaOvestWaypoints(getRiverZ), 6));
+    cachedRoggiaSegs = buildPolylineSegments(sampleTributarySpline(getRoggiaOvestWaypoints(getRiverZ), 12));
   }
   if (!cachedCanaleSegs) {
-    cachedCanaleSegs = buildPolylineSegments(sampleTributarySpline(getCanaleEstWaypoints(getRiverZ), 6));
+    cachedCanaleSegs = buildPolylineSegments(sampleTributarySpline(getCanaleEstWaypoints(getRiverZ), 12));
   }
   return { roggia: cachedRoggiaSegs, canale: cachedCanaleSegs };
 }
@@ -147,22 +164,24 @@ export function sampleSecondaryWaterCarve(
 
   for (const pond of FARM_PONDS) {
     const nd = pondNormalizedDist(x, z, pond);
-    if (nd < 2.2) {
-      const c = (1 - THREE.MathUtils.smoothstep(nd, 0.85, 2.15)) * 0.65;
+    if (nd < 2.8) {
+      const c = (1 - THREE.MathUtils.smoothstep(nd, 0.9, 2.75)) * 1.65;
       if (c > carve) carve = c;
     }
   }
 
   const { roggia, canale } = ensureCreekSegments(getRiverZ);
   for (const list of [roggia, canale]) {
-    let minD = Infinity;
+    let minEdgeDist = Infinity;
     for (let i = 0; i < list.length; i += 1) {
-      const dSq = distToSegmentSq(x, z, list[i]!);
-      if (dSq < minD) minD = dSq;
+      const seg = list[i]!;
+      const d = Math.sqrt(distToSegmentSq(x, z, seg)) - seg.halfWidth;
+      if (d < minEdgeDist) minEdgeDist = d;
     }
-    const dist = Math.sqrt(minD);
-    if (dist < 58) {
-      const c = (1 - THREE.MathUtils.smoothstep(dist, 10, 58)) * 0.55;
+    const clamped = Math.max(0, minEdgeDist);
+    // Collar spans 75 m terrain step so interpolated creek triangles carve cleanly below sunken water.
+    if (clamped < 68) {
+      const c = (1 - THREE.MathUtils.smoothstep(clamped, 14, 68)) * 1.55;
       if (c > carve) carve = c;
     }
   }

@@ -10,6 +10,7 @@ import {
   samplePoValleyVisualY,
   type WorldPropPlacements,
 } from './poValley.ts';
+import { applyValleyMist } from './valleyMist.ts';
 import {
   FARM_PONDS,
   getCanaleEstWaypoints,
@@ -107,6 +108,7 @@ function mergeStaticMesh(
     roughness: 0.92,
     metalness: 0.02,
   });
+  applyValleyMist(mat);
   const mesh = new THREE.Mesh(merged, mat);
   mesh.name = name;
   mesh.castShadow = castShadow;
@@ -211,7 +213,7 @@ function buildFarmhousesMesh(placements?: WorldPropPlacements): THREE.Mesh {
   return mergeStaticMesh(parts, 'countryside_farmhouses', true);
 }
 
-function buildFloraVineyardsAndBanksMesh(): THREE.Mesh {
+function buildFloraVineyardsAndBanksMesh(placements?: WorldPropPlacements): THREE.Mesh {
   const parts: THREE.BufferGeometry[] = [];
   const rand = seededRand(19441122);
 
@@ -291,7 +293,7 @@ function buildFloraVineyardsAndBanksMesh(): THREE.Mesh {
         const pz = cz + (rand() - 0.5) * 62;
         if (samplePoValleyHeight(px, pz) < zone.minH - 2) continue;
         if (!isClearPlacement(px, pz, 12) || distanceToDirtRoads(px, pz) < 4.5) continue;
-        pushHillsidePine(px, pz, 0.88 + rand() * 0.48);
+        pushHillsidePine(px, pz, 0.78 + rand() * 0.3);
       }
     }
   }
@@ -372,37 +374,142 @@ function buildFloraVineyardsAndBanksMesh(): THREE.Mesh {
     }
   }
 
-  // 4) Pond perimeter & tributary bend reed tufts (#596B3A, 0.9-1.4 m).
+  // 4) Dense pond & meandering tributary reeds (#596B3A) + continuous bank alder/willow bushes.
+  const alderPalette = [0x465832, 0x556436, 0x3f502d] as const;
   for (const pond of FARM_PONDS) {
     const cos = Math.cos(pond.ry);
     const sin = Math.sin(pond.ry);
-    const count = 11;
+    const count = 20;
     for (let i = 0; i < count; i += 1) {
-      const a = (i / count) * Math.PI * 2 + (rand() - 0.5) * 0.35;
-      const rMul = 0.98 + rand() * 0.14;
+      const a = (i / count) * Math.PI * 2 + (rand() - 0.5) * 0.25;
+      const rMul = 0.96 + rand() * 0.16;
       const lx = Math.cos(a) * pond.rx * rMul;
       const lz = Math.sin(a) * pond.rz * rMul;
       const rx = pond.cx + lx * cos - lz * sin;
       const rz = pond.cz + lx * sin + lz * cos;
-      const ry = Math.max(samplePoValleyVisualY(rx, rz, true), samplePoValleyHeight(pond.cx, pond.cz));
-      pushReedTuft(rx, ry + 0.05, rz, 0.95 + rand() * 0.45, rand() * Math.PI * 2);
+      const ry = samplePoValleyVisualY(rx, rz, true);
+      pushReedTuft(rx, ry + 0.04, rz, 0.95 + rand() * 0.45, rand() * Math.PI * 2);
+      if (rand() < 0.72 && distanceToDirtRoads(rx, rz) > 4.0) {
+        const br = 1.15 + rand() * 0.5;
+        const bush = new THREE.DodecahedronGeometry(br, 0);
+        bush.scale(1.2, 0.85, 1.15);
+        bush.rotateY(rand() * Math.PI);
+        bush.translate(rx + Math.cos(a) * 1.9, ry + br * 0.58, rz + Math.sin(a) * 1.9);
+        parts.push(colorize(bush, alderPalette[i % alderPalette.length]!));
+      }
     }
   }
 
   const creekLines = [
-    sampleTributarySpline(getRoggiaOvestWaypoints(getPiaveCenterZ), 4),
-    sampleTributarySpline(getCanaleEstWaypoints(getPiaveCenterZ), 4),
+    sampleTributarySpline(getRoggiaOvestWaypoints(getPiaveCenterZ), 10),
+    sampleTributarySpline(getCanaleEstWaypoints(getPiaveCenterZ), 10),
   ];
   for (const samples of creekLines) {
     for (let i = 1; i < samples.length - 1; i += 1) {
-      if (rand() > 0.65) continue;
       const s = samples[i]!;
-      const side = rand() < 0.5 ? -1 : 1;
-      const offset = s.halfWidth + 0.6 + rand() * 1.6;
-      const rx = s.x + s.nx * offset * side;
-      const rz = s.z + s.nz * offset * side;
-      const ry = Math.max(samplePoValleyVisualY(rx, rz, true), samplePoValleyHeight(rx, rz));
-      pushReedTuft(rx, ry + 0.04, rz, 0.95 + rand() * 0.45, rand() * Math.PI * 2);
+      for (const side of [-1, 1]) {
+        if (rand() < 0.92) {
+          const offset = s.halfWidth + 0.6 + rand() * 1.8;
+          const rx = s.x + s.nx * offset * side;
+          const rz = s.z + s.nz * offset * side;
+          const ry = samplePoValleyVisualY(rx, rz, true);
+          pushReedTuft(rx, ry + 0.03, rz, 0.95 + rand() * 0.5, rand() * Math.PI * 2);
+          if (rand() < 0.65) {
+            pushReedTuft(
+              rx + (rand() - 0.5) * 2.4,
+              ry + 0.03,
+              rz + (rand() - 0.5) * 2.4,
+              0.85 + rand() * 0.45,
+              rand() * Math.PI * 2,
+            );
+          }
+        }
+        if (rand() < 0.82) {
+          const bOff = s.halfWidth + 1.5 + rand() * 2.5;
+          const bx = s.x + s.nx * bOff * side;
+          const bz = s.z + s.nz * bOff * side;
+          if (distanceToDirtRoads(bx, bz) > 3.2 && Math.abs(bx - railXAtZ(bz)) > 16) {
+            const br = 1.1 + rand() * 0.55;
+            const by = samplePoValleyVisualY(bx, bz, true);
+            const alder = new THREE.DodecahedronGeometry(br, 0);
+            alder.scale(1.22, 0.82 + rand() * 0.22, 1.15);
+            alder.rotateY(rand() * Math.PI);
+            alder.translate(bx, by + br * 0.56, bz);
+            parts.push(colorize(alder, alderPalette[Math.floor(rand() * alderPalette.length)]!));
+          }
+        }
+      }
+    }
+  }
+
+  // 4b) Pillar 1: Kitchen gardens (orti) & lush perimeter foundation shrubs around EVERY village/farmhouse building.
+  const ortoSoil = 0x4e3b27;
+  const ortoLeaf = 0x49522b;
+  const shrubCols = [0x46502d, 0x5b6b46, 0x4e5e35] as const;
+  const homesteads: Array<{
+    x: number;
+    z: number;
+    ry: number;
+    rx: number;
+    rz: number;
+    hasOrto: boolean;
+  }> = [];
+  for (const c of CASALI_SPOTS) {
+    if (isClearPlacement(c.x, c.z, 24)) {
+      homesteads.push({ x: c.x, z: c.z, ry: c.ry, rx: 7.4, rz: 5.2, hasOrto: true });
+    }
+  }
+  if (placements) {
+    const pushHost = (
+      list: ReadonlyArray<{ pos: { x: number; z: number }; rotY: number; scale?: number | { x: number } }>,
+      rx: number,
+      rz: number,
+      hasOrto: boolean,
+    ) => {
+      for (const h of list) {
+        if (Math.abs(h.pos.x) < 62 && h.pos.z > -760 && h.pos.z < 140) continue;
+        const sc = typeof h.scale === 'number' ? h.scale : (h.scale?.x ?? 1);
+        homesteads.push({ x: h.pos.x, z: h.pos.z, ry: h.rotY, rx: rx * sc, rz: rz * sc, hasOrto });
+      }
+    };
+    pushHost(placements.house01, 5.2, 4.0, true);
+    pushHost(placements.village_building, 5.5, 5.6, true);
+    pushHost(placements.church, 5.6, 6.6, false);
+    pushHost(placements.church01, 6.0, 5.2, false);
+  }
+  for (const home of homesteads) {
+    const cos = Math.cos(home.ry);
+    const sin = Math.sin(home.ry);
+    if (home.hasOrto) {
+      const gx = home.x + sin * (home.rz + 4.4);
+      const gz = home.z + cos * (home.rz + 4.4);
+      if (
+        distanceToDirtRoads(gx, gz) > 2.2 &&
+        !isNearSecondaryWater(gx, gz, getPiaveCenterZ, 5) &&
+        Math.abs(gz - getPiaveCenterZ(gx)) > 156
+      ) {
+        const gy = samplePoValleyVisualY(gx, gz);
+        pushBox(parts, 5.5, 0.16, 4.0, gx, gy + 0.08, gz, home.ry, ortoSoil);
+        for (const rowOff of [-1.15, 0, 1.15]) {
+          const lx = gx + sin * rowOff;
+          const lz = gz + cos * rowOff;
+          pushBox(parts, 4.8, 0.58, 0.54, lx, gy + 0.36, lz, home.ry, ortoLeaf);
+        }
+      }
+    }
+    const shrubCount = 4 + (rand() < 0.5 ? 1 : 0);
+    for (let k = 0; k < shrubCount; k += 1) {
+      const a = (k / shrubCount) * Math.PI * 2 + (rand() - 0.5) * 0.55;
+      const sx = home.x + Math.cos(a) * (home.rx + 1.2 + rand() * 1.5);
+      const sz = home.z + Math.sin(a) * (home.rz + 1.2 + rand() * 1.5);
+      if (distanceToDirtRoads(sx, sz) < 1.8) continue;
+      const sy = samplePoValleyVisualY(sx, sz);
+      const r = 1.0 + rand() * 0.55;
+      const shrub = new THREE.DodecahedronGeometry(r, 0);
+      shrub.scale(1.15, 0.85 + rand() * 0.25, 1.08);
+      shrub.rotateY(rand() * Math.PI);
+      shrub.translate(sx, sy + r * 0.62, sz);
+      parts.push(colorize(shrub, shrubCols[k % shrubCols.length]!));
     }
   }
 
@@ -433,14 +540,14 @@ function buildFloraVineyardsAndBanksMesh(): THREE.Mesh {
         if (Math.abs(px - railXAtZ(pz)) < 32) continue;
         if (isNearSecondaryWater(px, pz, getPiaveCenterZ, 6)) continue;
         const py = samplePoValleyVisualY(px, pz);
-        const s = 0.88 + rand() * 0.42;
-        const trunk = new THREE.CylinderGeometry(0.26 * s, 0.42 * s, 4.0 * s, 5);
-        trunk.translate(px, py + 1.8 * s, pz);
+        const s = 0.66 + rand() * 0.24;
+        const trunk = new THREE.CylinderGeometry(0.26 * s, 0.42 * s, 3.6 * s, 5, 1, true);
+        trunk.translate(px, py + 1.6 * s, pz);
         parts.push(colorize(trunk, trunkWood));
         const crown = new THREE.IcosahedronGeometry(2.8 * s, 0);
         crown.scale(0.85, 1.55, 0.85);
         crown.rotateY(rand() * Math.PI);
-        crown.translate(px, py + 6.4 * s, pz);
+        crown.translate(px, py + 5.8 * s, pz);
         parts.push(colorize(crown, poplarPalette[Math.floor(rand() * poplarPalette.length)]!));
       }
     }
@@ -580,7 +687,7 @@ export function createCountryside(placements?: WorldPropPlacements): THREE.Group
   const group = new THREE.Group();
   group.name = 'po_valley_countryside';
   group.add(buildFarmhousesMesh(placements));
-  group.add(buildFloraVineyardsAndBanksMesh());
+  group.add(buildFloraVineyardsAndBanksMesh(placements));
   group.add(buildRoadPropsMesh(placements));
   return group;
 }

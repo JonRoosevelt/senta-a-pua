@@ -4,13 +4,14 @@ import { LIVE_EVENTS_CONFIG, TARGETS_CONFIG } from '../combat/config.ts';
 import { railXAtZ } from '../combat/railPath.ts';
 import { WORLD_CONFIG } from '../core/config.ts';
 import type { InstancedAssetTransform } from '../render/assetLoader.ts';
-import { PALETTE } from '../render/palette.ts';
+import { getSunDirectionTuple, PALETTE } from '../render/palette.ts';
 import {
   distanceToCreeks,
   isNearSecondaryWater,
   sampleSecondaryWaterCarve,
 } from './waterways.ts';
 import { getPiaveCenterZ, samplePoValleyHeight } from './poValleyHeight.ts';
+import { applyValleyMist, SHARED_VALLEY_MIST } from './valleyMist.ts';
 
 export { getPiaveCenterZ, samplePoValleyHeight } from './poValleyHeight.ts';
 
@@ -138,7 +139,7 @@ export function createPoValleyTerrain(): THREE.Mesh {
     metalness: 0.0,
   });
 
-  const mistStrength = { value: 1.0 };
+  const mistStrength = SHARED_VALLEY_MIST;
   const cWheat = new THREE.Color(PALETTE.fieldWheat);
   const cOchre = new THREE.Color(PALETTE.fieldOchre);
   const cEarth = new THREE.Color(PALETTE.fieldEarth);
@@ -151,7 +152,7 @@ export function createPoValleyTerrain(): THREE.Mesh {
   const cLimestone = new THREE.Color(0x9a9282);
   const cMistSrgb = new THREE.Color(PALETTE.valleyMist).convertLinearToSRGB();
 
-  material.customProgramCacheKey = () => 'po-valley-veneto-relief-v10';
+  material.customProgramCacheKey = () => 'po-valley-veneto-relief-v13b';
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uWheat = { value: cWheat };
     shader.uniforms.uOchre = { value: cOchre };
@@ -324,8 +325,11 @@ diffuseColor.rgb = fieldCol;`,
       .replace(
         '#include <fog_fragment>',
         `float vMistDist = length(cameraPosition - vWorldPos);
-float vMist = exp(-max(0.0, vWorldPos.y) * 0.045) * smoothstep(380.0, 2600.0, vMistDist) * 0.38 * uMistStrength;
-gl_FragColor.rgb = mix(gl_FragColor.rgb, uValleyMistColor, clamp(vMist, 0.0, 0.6));
+float vMistRamp = smoothstep(35.0, 140.0, vMistDist) * 0.18
+                + smoothstep(110.0, 1050.0, vMistDist) * 0.76;
+float vMist = exp(-max(0.0, vWorldPos.y - 18.0) * 0.0085)
+            * vMistRamp * uMistStrength;
+gl_FragColor.rgb = mix(gl_FragColor.rgb, uValleyMistColor, clamp(vMist, 0.0, 0.92));
 #include <fog_fragment>`,
       );
   };
@@ -375,7 +379,7 @@ outgoingLight += diffuseColor.rgb * 0.28 * snowLift;
         '#include <fog_fragment>',
         `float hLow = smoothstep(-20.0, 220.0, vMountainY);
 float hHigh = smoothstep(220.0, 540.0, vMountainY);
-float hazeAmt = mix(mix(0.92, 0.28, hLow), 0.06, hHigh);
+float hazeAmt = mix(mix(0.98, 0.44, hLow), 0.12, hHigh);
 vec3 hazeCol = mix(uMistWarm, uMistCool, smoothstep(140.0, 480.0, vMountainY));
 gl_FragColor.rgb = mix(gl_FragColor.rgb, hazeCol, hazeAmt);`,
       );
@@ -383,7 +387,8 @@ gl_FragColor.rgb = mix(gl_FragColor.rgb, hazeCol, hazeAmt);`,
   return material;
 }
 
-const HORIZON_SUN_DIR = new THREE.Vector3(-0.67, 0.44, -0.6).normalize();
+const [HORIZON_SUN_X, HORIZON_SUN_Y, HORIZON_SUN_Z] = getSunDirectionTuple();
+const HORIZON_SUN_DIR = new THREE.Vector3(HORIZON_SUN_X, HORIZON_SUN_Y, HORIZON_SUN_Z).normalize();
 
 function pushOutwardTri(
   positions: number[],
@@ -553,7 +558,7 @@ function createFoothillsRingMesh(): THREE.Mesh {
   geometry.computeVertexNormals();
 
   const material = createHorizonHazeMaterial(
-    'dolomites-foothills-v7b',
+    'dolomites-foothills-v13',
     PALETTE.horizonFog,
     PALETTE.dolomitesHighHaze,
     0.0,
@@ -748,7 +753,7 @@ function createAlpineMassifsMesh(): THREE.Mesh {
   geometry.computeVertexNormals();
 
   const material = createHorizonHazeMaterial(
-    'dolomites-massifs-v7b',
+    'dolomites-massifs-v13',
     PALETTE.horizonFog,
     PALETTE.dolomitesHighHaze,
     1.0,
@@ -953,6 +958,9 @@ export function createItalianVillages(placements?: WorldPropPlacements): THREE.G
   trimsMesh.instanceMatrix.needsUpdate = true;
   if (trimsMesh.instanceColor) trimsMesh.instanceColor.needsUpdate = true;
 
+  applyValleyMist(wallMat);
+  applyValleyMist(roofMat);
+  applyValleyMist(trimMat);
   fallbackGroup.add(wallsMesh, roofsMesh, trimsMesh);
   group.add(fallbackGroup);
   return group;
@@ -966,10 +974,10 @@ interface RoadPathSpec {
   readonly points: ReadonlyArray<readonly [number, number]>;
 }
 
-const DIRT_PRIMARY_CENTER = 0x6a4e34;
-const DIRT_PRIMARY_SHOULDER = 0x9c815d;
-const DIRT_SECONDARY_CENTER = 0x765a3d;
-const DIRT_SECONDARY_SHOULDER = 0xa48966;
+const DIRT_PRIMARY_CENTER = 0x8a6e4e;
+const DIRT_PRIMARY_SHOULDER = 0xae9470;
+const DIRT_SECONDARY_CENTER = 0x866b4c;
+const DIRT_SECONDARY_SHOULDER = 0xa08a66;
 
 const VENETO_ROAD_PATHS: ReadonlyArray<RoadPathSpec> = [
   // Primary country dirt roads (13.6 m incl. dusty verges)
@@ -1168,8 +1176,8 @@ const VENETO_ROAD_PATHS: ReadonlyArray<RoadPathSpec> = [
   // Compacted dirt forward German scramble strip merged into road network (+0 DC).
   {
     halfWidth: 13.0,
-    centerHex: 0x7a5f40,
-    shoulderHex: 0x997f5c,
+    centerHex: 0x8c7250,
+    shoulderHex: 0xa8906b,
     isStrip: true,
     points: [
       [585 + Math.sin(-0.22) * -160, 3015 + Math.cos(-0.22) * -160],
@@ -1213,7 +1221,40 @@ function sampleRoadY(x: number, z: number): number {
   return base + lift;
 }
 
-export function createWindingRoads(): THREE.Mesh {
+function isRoadPointSafe(x: number, z: number): boolean {
+  if (Math.abs(x) < 44 && z > -760 && z < 140) return false;
+  if (Math.abs(z - getPiaveCenterZ(x)) <= 152) return false;
+  return true;
+}
+
+function findNearestTier1Point(x: number, z: number): { x: number; z: number; dist: number } | null {
+  let bestDist = Infinity;
+  let bestX = 0;
+  let bestZ = 0;
+  for (const road of VENETO_ROAD_PATHS) {
+    if (road.isStrip || road.halfWidth < 6.0) continue;
+    const pts = road.points;
+    for (let i = 0; i < pts.length - 1; i += 1) {
+      const [ax, az] = pts[i]!;
+      const [bx, bz] = pts[i + 1]!;
+      const dx = bx - ax;
+      const dz = bz - az;
+      const lenSq = dx * dx + dz * dz;
+      const t = lenSq > 0 ? THREE.MathUtils.clamp(((x - ax) * dx + (z - az) * dz) / lenSq, 0, 1) : 0;
+      const px = ax + dx * t;
+      const pz = az + dz * t;
+      const d = Math.hypot(x - px, z - pz);
+      if (d < bestDist) {
+        bestDist = d;
+        bestX = px;
+        bestZ = pz;
+      }
+    }
+  }
+  return bestDist < Infinity ? { x: bestX, z: bestZ, dist: bestDist } : null;
+}
+
+export function createWindingRoads(placements?: WorldPropPlacements): THREE.Mesh {
   const positions: number[] = [];
   const colors: number[] = [];
   const uvs: number[] = [];
@@ -1233,30 +1274,63 @@ export function createWindingRoads(): THREE.Mesh {
     uvs.push(u, v);
   };
 
-  for (const road of VENETO_ROAD_PATHS) {
-    centerCol.setHex(road.centerHex);
-    shoulderCol.setHex(road.shoulderHex);
-    const pts = road.points;
-    const dense: Array<{ x: number; z: number; dist: number }> = [];
+  // Guarantee upward +Y winding on every road, driveway, and yard triangle so flatShading never flips dark or back-face culls.
+  const pushUpwardTri = (
+    ax: number, ay: number, az: number, aCol: THREE.Color, aU: number, aV: number,
+    bx: number, by: number, bz: number, bCol: THREE.Color, bU: number, bV: number,
+    cx: number, cy: number, cz: number, cCol: THREE.Color, cU: number, cV: number,
+  ) => {
+    const ny = (bz - az) * (cx - ax) - (bx - ax) * (cz - az);
+    if (ny >= 0) {
+      pushTriVert(ax, ay, az, aCol, aU, aV);
+      pushTriVert(bx, by, bz, bCol, bU, bV);
+      pushTriVert(cx, cy, cz, cCol, cU, cV);
+    } else {
+      pushTriVert(ax, ay, az, aCol, aU, aV);
+      pushTriVert(cx, cy, cz, cCol, cU, cV);
+      pushTriVert(bx, by, bz, bCol, bU, bV);
+    }
+  };
+
+  const emitRibbon = (
+    pts: ReadonlyArray<readonly [number, number]>,
+    halfWidthAt: (t: number, idx: number) => number,
+    cHex: number,
+    sHex: number,
+    uvScaleU: number,
+    stepLen = 12,
+  ) => {
+    centerCol.setHex(cHex);
+    shoulderCol.setHex(sHex);
+    const dense: Array<{ x: number; z: number; dist: number; frac: number }> = [];
+    let totalLen = 0;
+    for (let i = 0; i < pts.length - 1; i += 1) {
+      const [x0, z0] = pts[i]!;
+      const [x1, z1] = pts[i + 1]!;
+      totalLen += Math.hypot(x1 - x0, z1 - z0);
+    }
+    if (totalLen < 1) return;
+
     let accumDist = 0;
     for (let i = 0; i < pts.length - 1; i += 1) {
       const [x0, z0] = pts[i]!;
       const [x1, z1] = pts[i + 1]!;
       const segLen = Math.hypot(x1 - x0, z1 - z0);
-      const steps = Math.max(2, Math.ceil(segLen / 12));
+      const steps = Math.max(2, Math.ceil(segLen / stepLen));
       const start = i === 0 ? 0 : 1;
       for (let s = start; s <= steps; s += 1) {
         const t = s / steps;
+        const d = accumDist + segLen * t;
         dense.push({
           x: THREE.MathUtils.lerp(x0, x1, t),
           z: THREE.MathUtils.lerp(z0, z1, t),
-          dist: accumDist + segLen * t,
+          dist: d,
+          frac: d / totalLen,
         });
       }
       accumDist += segLen;
     }
 
-    // 4 lateral stations across the road: outer-left (-1), roadbed-left (-0.7), roadbed-right (+0.7), outer-right (+1).
     const uOffsets = [-1.0, -0.7, 0.7, 1.0] as const;
     const ringX: number[][] = [];
     const ringZ: number[][] = [];
@@ -1268,8 +1342,9 @@ export function createWindingRoads(): THREE.Mesh {
       const dx = next.x - prev.x;
       const dz = next.z - prev.z;
       const len = Math.hypot(dx, dz) || 1;
-      const nx = (-dz / len) * road.halfWidth;
-      const nz = (dx / len) * road.halfWidth;
+      const hw = halfWidthAt(dense[i]!.frac, i);
+      const nx = (-dz / len) * hw;
+      const nz = (dx / len) * hw;
       const p = dense[i]!;
       const rowX: number[] = [];
       const rowZ: number[] = [];
@@ -1286,7 +1361,6 @@ export function createWindingRoads(): THREE.Mesh {
       ringY.push(rowY);
     }
 
-    const uvScaleU = road.isStrip ? 0.0 : 1.0;
     for (let i = 0; i < dense.length - 1; i += 1) {
       const v0 = dense[i]!.dist;
       const v1 = dense[i + 1]!.dist;
@@ -1309,14 +1383,205 @@ export function createWindingRoads(): THREE.Mesh {
         const by1 = ringY[i + 1]![b + 1]!;
         const bz1 = ringZ[i + 1]![b + 1]!;
 
-        pushTriVert(ax0, ay0, az0, colL, uL, v0);
-        pushTriVert(bx0, by0, bz0, colL, uL, v1);
-        pushTriVert(bx1, by1, bz1, colR, uR, v1);
-
-        pushTriVert(ax0, ay0, az0, colL, uL, v0);
-        pushTriVert(bx1, by1, bz1, colR, uR, v1);
-        pushTriVert(ax1, ay1, az1, colR, uR, v0);
+        pushUpwardTri(
+          ax0, ay0, az0, colL, uL, v0,
+          bx0, by0, bz0, colL, uL, v1,
+          bx1, by1, bz1, colR, uR, v1,
+        );
+        pushUpwardTri(
+          ax0, ay0, az0, colL, uL, v0,
+          bx1, by1, bz1, colR, uR, v1,
+          ax1, ay1, az1, colR, uR, v0,
+        );
       }
+    }
+  };
+
+  for (const road of VENETO_ROAD_PATHS) {
+    emitRibbon(
+      road.points,
+      () => road.halfWidth,
+      road.centerHex,
+      road.shoulderHex,
+      road.isStrip ? 0.0 : 1.0,
+      12,
+    );
+  }
+
+  let yardCount = 0;
+  let viottoliCount = 0;
+
+  // Pillar 1 (soft 16-sided warm beaten-earth aprons blending into grass) & Pillar 2 (crooked viottoli).
+  if (placements) {
+    const yardSpecs: Array<{
+      x: number;
+      z: number;
+      rx: number;
+      rz: number;
+      rotY: number;
+      innerHex: number;
+      connect: boolean;
+      seed: number;
+    }> = [];
+
+    const pushRole = (
+      list: ReadonlyArray<InstancedAssetTransform>,
+      baseRx: number,
+      baseRz: number,
+      innerHex: number,
+      connect: boolean,
+      seedBase: number,
+    ) => {
+      for (let i = 0; i < list.length; i += 1) {
+        const t = list[i]!;
+        const s = typeof t.scale === 'number' ? t.scale : (t.scale?.x ?? 1);
+        yardSpecs.push({
+          x: t.pos.x,
+          z: t.pos.z,
+          rx: baseRx * s,
+          rz: baseRz * s,
+          rotY: t.rotY,
+          innerHex,
+          connect,
+          seed: seedBase + i * 131,
+        });
+      }
+    };
+
+    pushRole(placements.house01, 5.2, 4.2, 0x9a805c, true, 1000);
+    pushRole(placements.village_building, 5.5, 5.6, 0x9a805c, true, 2000);
+    pushRole(placements.farmhouse, 7.2, 5.2, 0x9a805c, true, 3000);
+    pushRole(placements.church, 5.8, 6.8, 0xaba18e, true, 4000);
+    pushRole(placements.church01, 6.2, 5.4, 0xaba18e, true, 5000);
+    pushRole(placements.ammo_depot, 7.0, 6.0, 0x8e7655, true, 6000);
+
+    const innerCol = new THREE.Color();
+    const outerCol = new THREE.Color(0x7b7348);
+    const sides = 16;
+
+    for (const ySpec of yardSpecs) {
+      if (!isRoadPointSafe(ySpec.x, ySpec.z)) continue;
+      const rand = seededRand(ySpec.seed);
+      innerCol.setHex(ySpec.innerHex);
+      const cos = Math.cos(ySpec.rotY);
+      const sin = Math.sin(ySpec.rotY);
+      const phaseA = rand() * Math.PI * 2;
+      const phaseB = rand() * Math.PI * 2;
+
+      const innerRing: Array<[number, number, number]> = [];
+      const outerRing: Array<[number, number, number]> = [];
+      let allSafe = true;
+      for (let s = 0; s < sides; s += 1) {
+        const a = (s / sides) * Math.PI * 2;
+        const organic = 1 + Math.sin(a * 2 + phaseA) * 0.14 + Math.cos(a * 3 + phaseB) * 0.09;
+        const innerPad = 2.8 + rand() * 0.8;
+        const outerPad = 6.2 + rand() * 2.4;
+        const ilx = Math.cos(a) * (ySpec.rx + innerPad) * (0.94 + organic * 0.08);
+        const ilz = Math.sin(a) * (ySpec.rz + innerPad) * (0.94 + organic * 0.08);
+        const olx = Math.cos(a) * (ySpec.rx + outerPad) * organic;
+        const olz = Math.sin(a) * (ySpec.rz + outerPad) * organic;
+
+        const ix = ySpec.x + ilx * cos + ilz * sin;
+        const iz = ySpec.z - ilx * sin + ilz * cos;
+        const ox = ySpec.x + olx * cos + olz * sin;
+        const oz = ySpec.z - olx * sin + olz * cos;
+        if (!isRoadPointSafe(ix, iz) || !isRoadPointSafe(ox, oz)) {
+          allSafe = false;
+          break;
+        }
+        innerRing.push([ix, sampleRoadY(ix, iz), iz]);
+        outerRing.push([ox, sampleRoadY(ox, oz) - 0.02, oz]);
+      }
+
+      if (allSafe) {
+        yardCount += 1;
+        const cy = sampleRoadY(ySpec.x, ySpec.z);
+        for (let s = 0; s < sides; s += 1) {
+          const next = (s + 1) % sides;
+          const i0 = innerRing[s]!;
+          const i1 = innerRing[next]!;
+          const o0 = outerRing[s]!;
+          const o1 = outerRing[next]!;
+
+          pushUpwardTri(
+            ySpec.x, cy, ySpec.z, innerCol, 0, 0,
+            i0[0], i0[1], i0[2], innerCol, 0, 0,
+            i1[0], i1[1], i1[2], innerCol, 0, 0,
+          );
+          pushUpwardTri(
+            i0[0], i0[1], i0[2], innerCol, 0, 0,
+            i1[0], i1[1], i1[2], innerCol, 0, 0,
+            o1[0], o1[1], o1[2], outerCol, 0, 0,
+          );
+          pushUpwardTri(
+            i0[0], i0[1], i0[2], innerCol, 0, 0,
+            o1[0], o1[1], o1[2], outerCol, 0, 0,
+            o0[0], o0[1], o0[2], outerCol, 0, 0,
+          );
+        }
+      }
+
+      if (!ySpec.connect) continue;
+      const nearest = findNearestTier1Point(ySpec.x, ySpec.z);
+      if (!nearest || nearest.dist < 8 || nearest.dist > 360) continue;
+
+      const dx = ySpec.x - nearest.x;
+      const dz = ySpec.z - nearest.z;
+      const dist = nearest.dist;
+      const px = -dz / dist;
+      const pz = dx / dist;
+      const bends = dist > 70 ? 3 : 2;
+      const ctrl: Array<readonly [number, number]> = [[nearest.x, nearest.z]];
+      const sign0 = rand() < 0.5 ? -1 : 1;
+      for (let b = 1; b <= bends; b += 1) {
+        const frac = b / (bends + 1);
+        const amp = Math.min(9.0, Math.max(3.5, dist * 0.15)) * (0.75 + rand() * 0.45);
+        const side = b % 2 === 1 ? sign0 : -sign0;
+        ctrl.push([
+          nearest.x + dx * frac + px * amp * side,
+          nearest.z + dz * frac + pz * amp * side,
+        ]);
+      }
+      ctrl.push([ySpec.x, ySpec.z]);
+
+      const curvePts = new THREE.CatmullRomCurve3(
+        ctrl.map(([cx, cz]) => new THREE.Vector3(cx, 0, cz)),
+        false,
+        'centripetal',
+        0.5,
+      );
+      const samplesCount = Math.max(6, Math.ceil(dist / 9));
+      const sampled: Array<readonly [number, number]> = [];
+      let pathClear = true;
+      for (let k = 0; k <= samplesCount; k += 1) {
+        const p = curvePts.getPoint(k / samplesCount);
+        if (
+          !isRoadPointSafe(p.x, p.z) ||
+          distanceToCreeks(p.x, p.z, getPiaveCenterZ) < 12 ||
+          (p.z >= 1900 && Math.abs(p.x - railXAtZ(p.z)) < 24)
+        ) {
+          pathClear = false;
+          break;
+        }
+        sampled.push([p.x, p.z]);
+      }
+      if (!pathClear) continue;
+
+      viottoliCount += 1;
+      const baseHw = 2.55 + rand() * 0.55;
+      const jitterPhase = rand() * Math.PI * 2;
+      emitRibbon(
+        sampled,
+        (frac) => {
+          const taper = THREE.MathUtils.lerp(1.0, 0.85, frac);
+          const jitter = 1 + Math.sin(frac * 11 + jitterPhase) * 0.11;
+          return baseHw * taper * jitter;
+        },
+        DIRT_SECONDARY_CENTER,
+        DIRT_SECONDARY_SHOULDER,
+        0.78,
+        9,
+      );
     }
   }
 
@@ -1372,15 +1637,18 @@ float absU = abs(vRoadUv.x);
 float rutWobble = (rdNoise(vec2(vRoadUv.y * 0.035, 1.7)) - 0.5) * 0.08;
 float rutMask = exp(-pow((absU - (0.34 + rutWobble)) / 0.13, 2.0)) * step(0.01, absU);
 float crownLift = (1.0 - smoothstep(0.0, 0.18, absU)) * 0.08 * step(0.01, absU);
-float dirtPatch = (rdNoise(vRoadWorld.xz * 0.045) - 0.5) * 0.16;
+float dirtPatch = (rdNoise(vRoadWorld.xz * 0.045) - 0.5) * 0.14;
 float camDist = length(cameraPosition - vRoadWorld);
-float grain = (rdNoise(vRoadWorld.xz * 0.42) - 0.5) * 0.09 * (1.0 - smoothstep(250.0, 1100.0, camDist));
-diffuseColor.rgb *= (1.0 - rutMask * 0.24 + crownLift + dirtPatch + grain);`,
+float grain = (rdNoise(vRoadWorld.xz * 0.42) - 0.5) * 0.08 * (1.0 - smoothstep(250.0, 1100.0, camDist));
+diffuseColor.rgb *= (1.0 - rutMask * 0.22 + crownLift + dirtPatch + grain);`,
       );
   };
+  applyValleyMist(material);
 
   const mesh = new THREE.Mesh(geometry, material);
   mesh.name = 'veneto_road_network';
+  mesh.userData.yardCount = yardCount;
+  mesh.userData.viottoliCount = viottoliCount;
   mesh.receiveShadow = true;
   return mesh;
 }
@@ -1526,6 +1794,7 @@ export function createGermanScrambleStrip(placements?: WorldPropPlacements): THR
     metalness: 0.02,
     flatShading: true,
   });
+  applyValleyMist(mat);
   const mesh = new THREE.Mesh(merged, mat);
   mesh.name = 'scramble_procedural_fallback';
   mesh.castShadow = true;

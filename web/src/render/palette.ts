@@ -1,12 +1,12 @@
 export const PALETTE = {
   skyZenith: 0x6e96b8,
   skyMid: 0xb9c8d0,
-  horizonFog: 0xdfd5c2,
-  valleyMist: 0xe5dac4,
-  sunColor: 0xffe8c4,
-  ambientSky: 0x86b0d2,
-  ambientGround: 0x9c804a,
-  skyRimColor: 0xb4d2ec,
+  horizonFog: 0xe5dbc6,
+  valleyMist: 0xece3ce,
+  sunColor: 0xffe0a8,
+  ambientSky: 0x7b8fa6,
+  ambientGround: 0x8a724e,
+  skyRimColor: 0xb8cae0,
 
   foothillsLow: 0x8c846e,
   foothillsHigh: 0x847f8a,
@@ -69,13 +69,23 @@ export const PALETTE = {
 } as const;
 
 export const LIGHTING_CONFIG = {
-  sunIntensity: 2.65,
-  sunElevationDeg: 26,
-  sunAzimuthDeg: 228,
-  hemiIntensity: 0.95,
-  rimIntensity: 0.5,
-  fogNear: 750,
-  fogFar: 6800,
+  sunIntensity: 2.85,
+  sunElevationDeg: 11.5,
+  sunAzimuthDeg: 130.5,
+  hemiIntensity: 0.85,
+  rimIntensity: 0.45,
+  fogNear: 85,
+  fogFar: 1650,
   shadowMapSize: 2048,
-  shadowFrustumHalf: 85,
+  shadowFrustumHalf: 115,
 } as const;
+
+export function getSunDirectionTuple(): readonly [number, number, number] {
+  const elev = (LIGHTING_CONFIG.sunElevationDeg * Math.PI) / 180;
+  const azim = (LIGHTING_CONFIG.sunAzimuthDeg * Math.PI) / 180;
+  return [
+    Math.cos(elev) * Math.sin(azim),
+    Math.sin(elev),
+    Math.cos(elev) * Math.cos(azim),
+  ];
+}

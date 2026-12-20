@@ -20,6 +20,7 @@ import {
 } from './poValley.ts';
 import { createRunwayGroup } from './runway.ts';
 import { createSkyDome } from './sky.ts';
+import { applyValleyMist, SHARED_VALLEY_MIST } from './valleyMist.ts';
 
 export interface WorldSceneOptions {
   shadowMapSize?: number;
@@ -173,7 +174,6 @@ export class PoValleyWorldScene {
     this.scene.add(terrain);
     this.dolomitesRing = createDolomitesRing();
     this.scene.add(this.dolomitesRing);
-    this.scene.add(createWindingRoads());
     const villagesGroup = createItalianVillages(propPlacements);
     this.scene.add(villagesGroup);
     const scrambleFallback = createGermanScrambleStrip(propPlacements);
@@ -182,9 +182,11 @@ export class PoValleyWorldScene {
     const airfieldGroup = createAirfieldStructures(assetLoader, propPlacements);
     this.windsock = airfieldGroup.getObjectByName('airfield_windsock') ?? null;
     this.scene.add(airfieldGroup);
-    this.scene.add(createAutumnFoliage());
     const countrysideGroup = createCountryside(propPlacements);
     this.scene.add(countrysideGroup);
+    // Build roads + yards + crooked viottoli and foliage after all building placements are collected.
+    this.scene.add(createWindingRoads(propPlacements));
+    this.scene.add(createAutumnFoliage(propPlacements));
     this.piaveGroup = createPiaveRiverAndBridge(assetLoader, sunDir);
     this.scene.add(this.piaveGroup);
 
@@ -202,6 +204,9 @@ export class PoValleyWorldScene {
           receiveShadow: true,
           frustumCulled: false,
           matteClamp: true,
+          onLoaded: (mesh) => {
+            applyValleyMist(mesh.material);
+          },
         }),
       );
     }
@@ -234,8 +239,7 @@ export class PoValleyWorldScene {
 
     this.mobile = options?.mobile ?? false;
     this.atmosphere = createAtmosphere(sunDir);
-    const terrainMist = terrain.userData.mistUniform as { value: number } | undefined;
-    if (terrainMist) this.atmosphere.registerMistUniform(terrainMist);
+    this.atmosphere.registerMistUniform(SHARED_VALLEY_MIST);
     const riverUniforms = this.piaveGroup.userData.riverUniforms as
       | { uMistStrength?: { value: number } }
       | undefined;
@@ -304,6 +308,17 @@ export class PoValleyWorldScene {
 
   setAtmosphereEnabled(enabled: boolean): void {
     this.atmosphere.setEnabled(enabled);
+    const fogNear = enabled ? LIGHTING_CONFIG.fogNear : 1800;
+    const fogFar = enabled ? LIGHTING_CONFIG.fogFar : 12000;
+    if (this.scene.fog instanceof THREE.Fog) {
+      this.scene.fog.near = fogNear;
+      this.scene.fog.far = fogFar;
+    }
+    const riverUniforms = this.piaveGroup.userData.riverUniforms as
+      | { uFogNear?: { value: number }; uFogFar?: { value: number } }
+      | undefined;
+    if (riverUniforms?.uFogNear) riverUniforms.uFogNear.value = fogNear;
+    if (riverUniforms?.uFogFar) riverUniforms.uFogFar.value = fogFar;
   }
 
   syncCombat(
