@@ -94,8 +94,8 @@ import { getStateLabel, isMissionState } from './states.ts';
 export type SimEvent =
   | { type: 'volley' }
   | { type: 'bomb_drop' }
-  | { type: 'explosion'; kind: ExplosionKind }
-  | { type: 'radio'; id: string }
+  | { type: 'explosion'; kind: ExplosionKind; distance?: number }
+  | { type: 'radio'; id: string; serial?: number }
   | { type: 'player_crash' }
   | { type: 'mission_complete' }
   | { type: 'game_over' }
@@ -909,15 +909,17 @@ export class MissionSession {
       this.emit({ type: 'bomb_drop' });
       this.lastBombs = stats.bombsDropped;
     }
+    const playerPos = this.state.player.pos;
     for (const e of this.combat.explosions) {
       if (e.id >= eventIdBefore && e.id > this.lastExplosionId) {
         this.lastExplosionId = e.id;
-        this.emit({ type: 'explosion', kind: e.kind });
+        const distance = Math.hypot(e.pos.x - playerPos.x, e.pos.y - playerPos.y, e.pos.z - playerPos.z);
+        this.emit({ type: 'explosion', kind: e.kind, distance });
       }
     }
     if (this.flow.radioSerial > this.lastRadioSerial) {
       this.lastRadioSerial = this.flow.radioSerial;
-      this.emit({ type: 'radio', id: this.flow.radio?.id ?? '' });
+      this.emit({ type: 'radio', id: this.flow.radio?.id ?? '', serial: this.flow.radioSerial });
     }
   }
 

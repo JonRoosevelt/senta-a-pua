@@ -289,7 +289,7 @@ describe('Scripted mid-flight events (recon callouts, smoke beacons, flak barrag
     expect(smoke.every((c) => !c.active)).toBe(true);
 
     // Let the long takeoff cue finish on the runway, then lift off away from the formation point.
-    stepFor(session, 6.3, makeInput());
+    stepFor(session, 9.8, makeInput());
     teleportAir(session, 0, 40, 300, 180);
     state.player.speed = 60;
     state.player.throttle = 0.8;

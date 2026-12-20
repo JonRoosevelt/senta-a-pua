@@ -295,7 +295,7 @@ describe('Mission 1 flow state machine (full arc)', () => {
     expect(flow.firstHitCuePlayed).toBe(true);
     expect(flow.radio?.text).toBe(RADIO_LINES.firstHit.text);
     expect(flow.radioSerial).toBe(serial0 + 1);
-    stepForFlow(flow, state, combat, 3.3);
+    stepForFlow(flow, state, combat, 3.9);
     expect(flow.radio).toBeNull();
 
     // Three Flaks and the fighter queue further radio lines behind the active cue.

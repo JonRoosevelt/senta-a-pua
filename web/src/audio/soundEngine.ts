@@ -1,7 +1,17 @@
+import type { ExplosionKind } from '../combat/targets.ts';
+import { RADIO_LINES } from '../mission/missionFlow.ts';
 import type { SimEvent } from '../mission/session.ts';
+import {
+  RADIO_AUDIO_MANIFEST,
+  SFX_AUDIO_MANIFEST,
+  resolveAudioUrl,
+  type SfxKey,
+} from './radioManifest.ts';
+import { RADIO_STOP_FADE_SEC, RadioQueue, type RadioQueueClip } from './radioQueue.ts';
 
 interface EngineNodes {
   masterGain: GainNode;
+  duckGain: GainNode;
   propFilter: BiquadFilterNode;
   propGain: GainNode;
   propSource: AudioBufferSourceNode | null;
@@ -35,15 +45,22 @@ export interface VoiceoverCallbacks {
 const MASTER_GAIN = 0.6;
 // CC0 1.0 Public Domain prop loop: https://freesound.org/s/607776/ by TheRandomSoundByte2637.
 const PROP_LOOP_PATH = '/audio/engine/prop_loop.mp3';
-
-function resolvePublicUrl(path: string): string {
-  const base =
-    typeof import.meta !== 'undefined' && import.meta.env?.BASE_URL
-      ? import.meta.env.BASE_URL
-      : '/';
-  const normalized = base.endsWith('/') ? base : `${base}/`;
-  return `${normalized}${path.replace(/^\/+/, '')}`;
-}
+const RADIO_CLIPS: Readonly<Record<string, RadioQueueClip>> = Object.fromEntries(
+  Object.values(RADIO_LINES).map((line) => [
+    line.id,
+    {
+      id: line.id,
+      durationSec: line.durationSec,
+      priority: 'priority' in line && line.priority === true,
+    },
+  ]),
+);
+const DUCK_ATTACK_SEC = 0.12;
+const DUCK_RELEASE_SEC = 0.25;
+const RADIO_FADE_RELEASE_SEC = 0.045;
+const HOLD_WINDOW_SEC = 0.2;
+const BURST_RETRIGGER_SEC = 0.85;
+const BURST_OVERLAP_SEC = 0.04;
 
 function createWarmSaturationCurve(): Float32Array<ArrayBuffer> {
   const samples = 256;
@@ -63,6 +80,17 @@ export class SoundEngine {
   private pinkNoiseBuffer: AudioBuffer | null = null;
   private propBuffer: AudioBuffer | null = null;
   private propLoadStarted = false;
+  private samplesLoadStarted = false;
+  private sfxBuffers = new Map<SfxKey, AudioBuffer>();
+  private radioBuffers = new Map<string, AudioBuffer>();
+  private radioLoads = new Map<string, Promise<AudioBuffer | null>>();
+  private radioQueue = new RadioQueue();
+  private radioSource: { id: string; src: AudioBufferSourceNode; gain: GainNode } | null = null;
+  private gunBurst: { src: AudioBufferSourceNode; gain: GainNode; startedAt: number } | null = null;
+  private lastVolleyAt = -1;
+  private consecutiveVolleys = 0;
+  private lastAudioTime: number | null = null;
+  private rngState = 0x9e3779b9;
   private engine: EngineNodes | null = null;
   private voiceEl: HTMLAudioElement | null = null;
   private voiceGen = 0;
@@ -93,6 +121,9 @@ export class SoundEngine {
   setPaused(paused: boolean): void {
     if (this.paused === paused) return;
     this.paused = paused;
+    this.radioQueue.setPaused(paused);
+    this.flushRadioEvents();
+    if (paused) this.releaseGunBurst(RADIO_FADE_RELEASE_SEC);
     const ctx = this.ctx;
     if (!ctx) return;
     try {
@@ -112,6 +143,8 @@ export class SoundEngine {
     if (this.voiceEl) {
       this.voiceEl.muted = this.muted;
     }
+    this.radioQueue.setMuted(this.muted);
+    this.flushRadioEvents();
     return this.muted;
   }
 
@@ -235,9 +268,7 @@ export class SoundEngine {
       if (!this.paused && this.ctx.state === 'suspended') {
         void this.ctx.resume().catch(() => undefined);
       }
-      if (!this.propLoadStarted) {
-        void this.loadPropSample(this.ctx);
-      }
+      this.loadSamples(this.ctx);
       return;
     }
     const Ctor: typeof AudioContext | undefined =
@@ -268,7 +299,7 @@ export class SoundEngine {
       this.pinkNoiseBuffer = this.buildPinkNoiseBuffer(ctx);
       this.engine = this.buildEngine(ctx, master);
       this.applyEngine(0.05);
-      void this.loadPropSample(ctx);
+      this.loadSamples(ctx);
       if (this.paused) void ctx.suspend().catch(() => undefined);
       else if (ctx.state === 'suspended') void ctx.resume().catch(() => undefined);
     } catch {
@@ -277,11 +308,60 @@ export class SoundEngine {
     }
   }
 
+  private loadSamples(ctx: AudioContext): void {
+    void this.loadPropSample(ctx);
+    if (this.samplesLoadStarted || typeof fetch !== 'function') return;
+    this.samplesLoadStarted = true;
+    for (const key of Object.keys(SFX_AUDIO_MANIFEST) as SfxKey[]) {
+      void this.loadBuffer(ctx, resolveAudioUrl(SFX_AUDIO_MANIFEST[key]), this.sfxBuffers, key);
+    }
+    for (const [id, path] of Object.entries(RADIO_AUDIO_MANIFEST)) {
+      void this.loadRadioBuffer(id, path);
+    }
+  }
+
+  private async loadBuffer<K>(
+    ctx: AudioContext,
+    url: string,
+    cache: Map<K, AudioBuffer>,
+    key: K,
+  ): Promise<AudioBuffer | null> {
+    const cached = cache.get(key);
+    if (cached) return cached;
+    try {
+      const res = await fetch(url);
+      if (!res.ok) return null;
+      const bytes = await res.arrayBuffer();
+      if (this.ctx !== ctx) return null;
+      const decoded = await ctx.decodeAudioData(bytes);
+      if (this.ctx !== ctx) return null;
+      cache.set(key, decoded);
+      return decoded;
+    } catch {
+      return null;
+    }
+  }
+
+  private loadRadioBuffer(id: string, path?: string): Promise<AudioBuffer | null> {
+    const ctx = this.ctx;
+    const url = path ?? RADIO_AUDIO_MANIFEST[id];
+    if (!ctx || !url) return Promise.resolve(null);
+    const cached = this.radioBuffers.get(id);
+    if (cached) return Promise.resolve(cached);
+    const inflight = this.radioLoads.get(id);
+    if (inflight) return inflight;
+    const promise = this.loadBuffer(ctx, resolveAudioUrl(url), this.radioBuffers, id).finally(() => {
+      this.radioLoads.delete(id);
+    });
+    this.radioLoads.set(id, promise);
+    return promise;
+  }
+
   private async loadPropSample(ctx: AudioContext): Promise<void> {
     if (this.propLoadStarted || typeof fetch !== 'function') return;
     this.propLoadStarted = true;
     try {
-      const res = await fetch(resolvePublicUrl(PROP_LOOP_PATH));
+      const res = await fetch(resolveAudioUrl(PROP_LOOP_PATH));
       if (!res.ok) return;
       const bytes = await res.arrayBuffer();
       if (this.ctx !== ctx) return;
@@ -358,7 +438,10 @@ export class SoundEngine {
   private buildEngine(ctx: AudioContext, master: GainNode): EngineNodes {
     const masterGain = ctx.createGain();
     masterGain.gain.value = 0;
-    masterGain.connect(master);
+    const duckGain = ctx.createGain();
+    duckGain.gain.value = 1;
+    masterGain.connect(duckGain);
+    duckGain.connect(master);
 
     // Layer A: Real CC0 75 Hz propeller rumble loop through warm dynamic lowpass.
     const propFilter = ctx.createBiquadFilter();
@@ -441,6 +524,7 @@ export class SoundEngine {
 
     const nodes: EngineNodes = {
       masterGain,
+      duckGain,
       propFilter,
       propGain,
       propSource: null,
@@ -466,6 +550,23 @@ export class SoundEngine {
   updateEngine(state: EngineUpdate): void {
     this.engineState = { ...state };
     this.applyEngine(0.09);
+    this.tickAudio();
+  }
+
+  private tickAudio(): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const dt = this.lastAudioTime === null ? 0 : Math.max(0, Math.min(0.25, now - this.lastAudioTime));
+    this.lastAudioTime = now;
+    if (!this.paused && dt > 0) {
+      this.radioQueue.tick(dt);
+      this.flushRadioEvents();
+    }
+    if (this.gunBurst && (this.paused || now - this.lastVolleyAt > HOLD_WINDOW_SEC)) {
+      this.releaseGunBurst(RADIO_FADE_RELEASE_SEC);
+    }
+    if (now - this.lastVolleyAt > HOLD_WINDOW_SEC) this.consecutiveVolleys = 0;
   }
 
   private applyEngine(smooth: number): void {
@@ -524,16 +625,22 @@ export class SoundEngine {
         case 'bomb_drop':
           this.playBombWhistle();
           break;
-        case 'explosion':
-          if (event.kind === 'flak') this.playFlakBurst();
-          else if (event.kind === 'flak_hit') this.playFlakBurst(0.88);
-          else this.playExplosion(event.kind === 'truck' ? 0.72 : 1.05);
+        case 'explosion': {
+          const distance = event.distance ?? 0;
+          if (event.kind === 'flak') {
+            if (!this.playFlakSample(distance)) this.playFlakBurst();
+          } else if (event.kind === 'flak_hit') {
+            if (!this.playExplosionSample(event.kind, distance)) this.playFlakBurst(0.88);
+          } else if (!this.playExplosionSample(event.kind, distance)) {
+            this.playExplosion(event.kind === 'truck' ? 0.72 : 1.05);
+          }
           break;
+        }
         case 'radio':
-          this.playRadioChime();
+          this.submitRadio(event.id, event.serial);
           break;
         case 'player_crash':
-          this.playExplosion(1.25);
+          if (!this.playExplosionSample('player', 0)) this.playExplosion(1.25);
           break;
         case 'mission_complete':
           this.playFanfare();
@@ -551,8 +658,243 @@ export class SoundEngine {
     }
   }
 
-  // 8x .50 cal Browning M2 wing battery: chesty low-mid thump + warm muzzle roar + crisp supersonic air crack.
+  private nextRandom(min: number, max: number): number {
+    this.rngState = (this.rngState * 1664525 + 1013904223) >>> 0;
+    return min + (this.rngState / 0xffffffff) * (max - min);
+  }
+
+  private submitRadio(id: string, serial?: number): void {
+    const clip = RADIO_CLIPS[id];
+    if (!clip) return;
+    this.radioQueue.submit(clip, serial);
+    this.flushRadioEvents();
+  }
+
+  private flushRadioEvents(): void {
+    const events = this.radioQueue.drainEvents();
+    for (const event of events) {
+      if (event.type === 'play') this.startRadioSource(event.id);
+      else if (event.type === 'stop') this.stopRadioSource(RADIO_STOP_FADE_SEC);
+      else this.applyDuck(event.factor);
+    }
+  }
+
+  private applyDuck(factor: number): void {
+    const ctx = this.ctx;
+    const duck = this.engine?.duckGain;
+    if (!ctx || !duck) return;
+    try {
+      const t = ctx.currentTime;
+      const current = duck.gain.value;
+      const ramp = factor < current ? DUCK_ATTACK_SEC : DUCK_RELEASE_SEC;
+      duck.gain.cancelScheduledValues(t);
+      duck.gain.setValueAtTime(current, t);
+      duck.gain.linearRampToValueAtTime(factor, t + ramp);
+    } catch {
+      // ignore
+    }
+  }
+
+  private startRadioSource(id: string, offsetSec = 0): void {
+    const ctx = this.ctx;
+    const master = this.master;
+    if (!ctx || !master) return;
+    this.stopRadioSource(RADIO_STOP_FADE_SEC);
+    const buffer = this.radioBuffers.get(id);
+    if (!buffer) {
+      this.playRadioChime();
+      void this.loadRadioBuffer(id).then((loaded) => {
+        if (!loaded || this.paused || this.radioQueue.activeId !== id || this.radioSource) return;
+        const clip = RADIO_CLIPS[id];
+        const elapsed = clip ? Math.max(0, clip.durationSec - this.radioQueue.remainingSec) : 0;
+        if (elapsed > 0.6 || elapsed >= loaded.duration - 0.25) return;
+        this.startRadioSource(id, elapsed);
+      });
+      return;
+    }
+    try {
+      const t0 = ctx.currentTime;
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      const gain = ctx.createGain();
+      gain.gain.value = 1;
+      src.connect(gain);
+      gain.connect(master);
+      src.onended = () => {
+        if (this.radioSource?.src === src) this.radioSource = null;
+        this.radioQueue.notifyEnded(id);
+        this.flushRadioEvents();
+      };
+      src.start(t0, Math.max(0, Math.min(offsetSec, Math.max(0, buffer.duration - 0.05))));
+      this.radioSource = { id, src, gain };
+    } catch {
+      // ignore
+    }
+  }
+
+  private stopRadioSource(fadeSec: number): void {
+    const ctx = this.ctx;
+    const current = this.radioSource;
+    if (!current) return;
+    this.radioSource = null;
+    try {
+      current.src.onended = null;
+      if (ctx) {
+        const t = ctx.currentTime;
+        current.gain.gain.cancelScheduledValues(t);
+        current.gain.gain.setValueAtTime(Math.max(0.0002, current.gain.gain.value), t);
+        current.gain.gain.linearRampToValueAtTime(0.0001, t + fadeSec);
+        current.src.stop(t + fadeSec + 0.005);
+      } else {
+        current.src.stop();
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  private playSampleBuffer(
+    buffer: AudioBuffer,
+    gainPeak: number,
+    playbackRate: number,
+    lowpassHz: number | null = null,
+  ): void {
+    const ctx = this.ctx;
+    const master = this.master;
+    if (!ctx || !master) return;
+    try {
+      const t0 = ctx.currentTime;
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      src.playbackRate.value = playbackRate;
+      const gain = ctx.createGain();
+      gain.gain.value = gainPeak;
+      let node: AudioNode = src;
+      if (lowpassHz !== null) {
+        const filter = ctx.createBiquadFilter();
+        filter.type = 'lowpass';
+        filter.frequency.value = lowpassHz;
+        filter.Q.value = 0.7;
+        src.connect(filter);
+        node = filter;
+      }
+      node.connect(gain);
+      gain.connect(master);
+      src.start(t0);
+    } catch {
+      // ignore
+    }
+  }
+
+  private playExplosionSample(kind: ExplosionKind, distance: number): boolean {
+    const heavy = kind === 'bomb' || kind === 'pillar' || kind === 'player';
+    const buffer = this.sfxBuffers.get(heavy ? 'explosionHeavy' : 'explosionMedium');
+    if (!buffer) return false;
+    const attenuation = distance > 0 ? Math.max(heavy ? 0.5 : 0.55, 1 - distance / 5200) : 1;
+    const gain = (heavy ? this.nextRandom(0.65, 0.78) : this.nextRandom(0.52, 0.64)) * attenuation;
+    const rate = heavy ? this.nextRandom(0.92, 1.04) : this.nextRandom(0.94, 1.08);
+    this.playSampleBuffer(buffer, gain, rate);
+    return true;
+  }
+
+  private playFlakSample(distance: number): boolean {
+    const buffer = this.sfxBuffers.get('flakBurst');
+    if (!buffer) return false;
+    const proximity = distance > 0 ? Math.max(0, Math.min(1, 1 - distance / 1400)) : 1;
+    const gain = this.nextRandom(0.38, 0.44) + proximity * this.nextRandom(0.07, 0.12);
+    const rate = this.nextRandom(0.9, 1.1);
+    const lowpassHz = 3200 + proximity * 2600;
+    this.playSampleBuffer(buffer, gain, rate, lowpassHz);
+    return true;
+  }
+
+  private startGunBurst(buffer: AudioBuffer, overlapSec: number): void {
+    const ctx = this.ctx;
+    const master = this.master;
+    if (!ctx || !master) return;
+    const t = ctx.currentTime;
+    const previous = this.gunBurst;
+    this.gunBurst = null;
+    if (previous) {
+      try {
+        previous.src.onended = null;
+        previous.gain.gain.cancelScheduledValues(t);
+        previous.gain.gain.setValueAtTime(Math.max(0.0002, previous.gain.gain.value), t);
+        previous.gain.gain.linearRampToValueAtTime(0.0001, t + overlapSec);
+        previous.src.stop(t + overlapSec + 0.01);
+      } catch {
+        // ignore
+      }
+    }
+    try {
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      src.playbackRate.value = this.nextRandom(0.96, 1.04);
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(0.44, t + overlapSec);
+      src.connect(gain);
+      gain.connect(master);
+      src.onended = () => {
+        if (this.gunBurst?.src === src) this.gunBurst = null;
+      };
+      src.start(t);
+      this.gunBurst = { src, gain, startedAt: t };
+    } catch {
+      // ignore
+    }
+  }
+
+  private releaseGunBurst(fadeSec: number): void {
+    const ctx = this.ctx;
+    const burst = this.gunBurst;
+    if (!burst) return;
+    this.gunBurst = null;
+    try {
+      burst.src.onended = null;
+      if (ctx) {
+        const t = ctx.currentTime;
+        burst.gain.gain.cancelScheduledValues(t);
+        burst.gain.gain.setValueAtTime(Math.max(0.0002, burst.gain.gain.value), t);
+        burst.gain.gain.linearRampToValueAtTime(0.0001, t + fadeSec);
+        burst.src.stop(t + fadeSec + 0.01);
+      } else {
+        burst.src.stop();
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  // 8x .50 cal Browning M2 wing battery: sampled CC0 shot + held burst layer, instantaneous synth fallback.
   private playVolley(): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const shot = this.sfxBuffers.get('gunShot');
+    const burst = this.sfxBuffers.get('gunBurst');
+    if (!shot && !burst) {
+      this.playVolleySynth();
+      return;
+    }
+    const now = ctx.currentTime;
+    const holding = this.lastVolleyAt >= 0 && now - this.lastVolleyAt <= HOLD_WINDOW_SEC;
+    this.consecutiveVolleys = holding ? this.consecutiveVolleys + 1 : 1;
+    this.lastVolleyAt = now;
+    if (shot) {
+      this.playSampleBuffer(shot, this.nextRandom(0.42, 0.48), this.nextRandom(0.94, 1.06));
+    } else {
+      this.playVolleySynth();
+    }
+    if (burst && this.consecutiveVolleys >= 2) {
+      if (!this.gunBurst) this.startGunBurst(burst, BURST_OVERLAP_SEC);
+      else if (now - this.gunBurst.startedAt >= BURST_RETRIGGER_SEC) {
+        this.startGunBurst(burst, BURST_OVERLAP_SEC);
+      }
+    }
+  }
+
+  // 8x .50 cal Browning M2 wing battery: chesty low-mid thump + warm muzzle roar + crisp supersonic air crack.
+  private playVolleySynth(): void {
     const ctx = this.ctx;
     if (!ctx) return;
     for (let i = 0; i < 3; i += 1) {
@@ -687,6 +1029,10 @@ export class SoundEngine {
   dispose(): void {
     this.stopVoiceover();
     this.voiceEl = null;
+    this.radioQueue.clear();
+    this.radioQueue.drainEvents();
+    this.radioSource = null;
+    this.gunBurst = null;
     try {
       this.engine?.propSource?.stop();
       this.engine?.windSource?.stop();
@@ -699,5 +1045,12 @@ export class SoundEngine {
     this.engine = null;
     this.propBuffer = null;
     this.propLoadStarted = false;
+    this.samplesLoadStarted = false;
+    this.sfxBuffers.clear();
+    this.radioBuffers.clear();
+    this.radioLoads.clear();
+    this.lastAudioTime = null;
+    this.lastVolleyAt = -1;
+    this.consecutiveVolleys = 0;
   }
 }
