@@ -1,4 +1,4 @@
-[gd_scene format=3 uid="uid://kbnlt8vxpli6"]
+[gd_scene load_steps=5 format=3 uid="uid://kbnlt8vxpli6"]
 
 [ext_resource type="Script" uid="uid://b08cxv5ustwq2" path="res://scenes/hud/debug_hud.gd" id="1_fkk2l"]
 
@@ -8,20 +8,46 @@ font_names = PackedStringArray("Monospace")
 [sub_resource type="Theme" id="Theme_rsing"]
 default_font = SubResource("SystemFont_dupyi")
 
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_debughud"]
+content_margin_left = 10.0
+content_margin_top = 8.0
+content_margin_right = 10.0
+content_margin_bottom = 8.0
+bg_color = Color(0.0784314, 0.0862745, 0.0705882, 0.74509805)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.49019608, 0.45882353, 0.32156864, 1)
+corner_radius_top_left = 4
+corner_radius_top_right = 4
+corner_radius_bottom_right = 4
+corner_radius_bottom_left = 4
+corner_detail = 5
+shadow_color = Color(0, 0, 0, 0.3137255)
+shadow_size = 6
+shadow_offset = Vector2(2, 2)
+
 [node name="DebugHud" type="CanvasLayer" unique_id=1372691276]
 script = ExtResource("1_fkk2l")
 
 [node name="PanelContainer" type="PanelContainer" parent="." unique_id=790100850]
+custom_minimum_size = Vector2(240, 0)
 anchors_preset = 3
 anchor_left = 1.0
 anchor_top = 1.0
 anchor_right = 1.0
 anchor_bottom = 1.0
-offset_left = -40.0
-offset_top = -40.0
+offset_left = -280.0
+offset_top = -220.0
+offset_right = -20.0
+offset_bottom = -20.0
 grow_horizontal = 0
 grow_vertical = 0
+theme_override_styles/panel = SubResource("StyleBoxFlat_debughud")
 
 [node name="Label" type="Label" parent="PanelContainer" unique_id=609432920]
 layout_mode = 2
 theme = SubResource("Theme_rsing")
+theme_override_font_sizes/font_size = 14
+autowrap_mode = 3

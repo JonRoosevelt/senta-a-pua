@@ -4,8 +4,9 @@
 [ext_resource type="PackedScene" uid="uid://dthc4bhvcyup3" path="res://scenes/environment/ground.tscn" id="2_ground"]
 [ext_resource type="PackedScene" uid="uid://b7c10kg6tixbl" path="res://scenes/hud/hud.tscn" id="2_h7vad"]
 [ext_resource type="PackedScene" uid="uid://kbnlt8vxpli6" path="res://scenes/hud/debug_hud.tscn" id="3_dan6k"]
-[ext_resource type="Script" uid="uid://c5r3v1dpkboaj" path="res://scenes/missions/mission_piave.gd" id="3_script"]
+[ext_resource type="Script" uid="uid://c5r3v1dpkboaj" path="res://scenes/missions/MissionPiave/mission_piave.gd" id="3_script"]
 [ext_resource type="PackedScene" uid="uid://vjp31k5gyaqe" path="res://assets/meshy/tower.glb" id="4_d703k"]
+[ext_resource type="PackedScene" uid="uid://b6kjjkwxra4yp" path="res://scenes/hud/Checkpoints.tscn" id="4_rsing"]
 [ext_resource type="PackedScene" uid="uid://nrk7go4soqe3" path="res://assets/meshy/hangar01.glb" id="5_i10hc"]
 [ext_resource type="PackedScene" uid="uid://b7wewt0yj3uhf" path="res://assets/meshy/mini.glb" id="6_m3xq5"]
 [ext_resource type="PackedScene" uid="uid://imlks7rdr33i" path="res://assets/meshy/hangar02.glb" id="7_h7vad"]
@@ -45,6 +46,7 @@ size = Vector3(0.6536865, 1.7890625, 1)
 script = ExtResource("3_script")
 hud_scene = ExtResource("2_h7vad")
 debug_hud_scene = ExtResource("3_dan6k")
+checkpoints_scene = ExtResource("4_rsing")
 
 [node name="WorldEnvironment" type="WorldEnvironment" parent="." unique_id=1132859760]
 environment = SubResource("Environment_piave")

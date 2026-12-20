@@ -1,0 +1,858 @@
+import * as THREE from 'three';
+import {
+  BOMB_CONFIG,
+  ENEMY_CONFIG,
+  FLAK_CONFIG,
+  TARGETS_CONFIG,
+  TRAIN_CONFIG,
+  TRUCKS_CONFIG,
+  WEAPONS_CONFIG,
+} from '../combat/config.ts';
+import {
+  countDestroyedBoxcars,
+  countDestroyedFlaks,
+  countDestroyedPillars,
+  countDestroyedTrucks,
+  countKilledFighters,
+  getAimCandidates,
+  isBridgeDestroyed,
+  isLocomotiveDestroyed,
+  nearestBombAssistTarget,
+  type CombatState,
+} from '../combat/targets.ts';
+import {
+  bombReleaseState,
+  findAimAssistTarget,
+  predictBallisticImpact,
+  type AimCandidate,
+} from '../combat/weapons.ts';
+import { WORLD_CONFIG } from '../core/config.ts';
+import { getControlHints } from '../core/input.ts';
+import {
+  RECON_SUBTITLE,
+  type ActiveMicroTip,
+} from '../core/spotterGuidance.ts';
+import type { GameState, MissionState } from '../core/state.ts';
+import { FLIGHT_CONFIG, hudSpeedMph } from '../flight/config.ts';
+import {
+  DISCOVERY_GROUP_IDS,
+  DISCOVERY_NEW_BADGE_SEC,
+  MISSION_FLOW_CONFIG,
+  phaseOrdinal,
+  type DiscoveryGroupId,
+  type MissionFlowState,
+} from '../mission/missionFlow.ts';
+import { bearingDegTo } from '../mission/bounds.ts';
+import { SECONDARY_GROUPS, type SecondaryGroupId } from '../mission/rules.ts';
+
+export interface HudObjectiveRow {
+  id: string;
+  label: string;
+  done: boolean;
+  detail: string;
+}
+
+export interface HudTargetMarker {
+  x: number;
+  y: number;
+  onScreen: boolean;
+  angleRad: number;
+  distanceM: number;
+  locked: boolean;
+  labelHidden: boolean;
+}
+
+export interface HudWorldBracket {
+  id: string;
+  label: string;
+  kind: 'flak' | 'bridge';
+  x: number;
+  y: number;
+  onScreen: boolean;
+  distanceM: number;
+  locked: boolean;
+}
+
+export interface HudAimLock {
+  id: string;
+  label: string;
+  x: number;
+  y: number;
+  onScreen: boolean;
+  firing: boolean;
+}
+
+export interface HudSpotterOverlay {
+  active: boolean;
+  progress: number;
+  subtitle: string;
+  brackets: HudWorldBracket[];
+}
+
+export interface HudBombSight {
+  x: number;
+  y: number;
+  onScreen: boolean;
+  angleRad: number;
+  onTarget: boolean;
+  released: boolean;
+  timeSec: number;
+}
+
+export interface HudLabelRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+export const LABEL_OVERLAP_MARGIN_PX = 8;
+import { samplePoValleyHeight } from '../world/poValleyHeight.ts';
+
+const TARGET_LABEL_PROXIMITY_X_PX = 160;
+const TARGET_LABEL_PROXIMITY_Y_PX = 90;
+
+export function formatDistance(meters: number): string {
+  if (meters >= 1000) return `${(meters / 1000).toFixed(2)} km`;
+  return `${Math.max(0, Math.round(meters / 10) * 10)} m`;
+}
+
+export function targetLabelText(distanceM: number): string {
+  return `PONTE PIAVE · ${formatDistance(distanceM)}`;
+}
+
+export function bombSightLabelText(
+  sight: Pick<HudBombSight, 'onTarget' | 'released' | 'timeSec'>,
+): string {
+  if (sight.onTarget) return sight.released ? 'NO ALVO' : 'SOLTAR BOMBA!';
+  return `IMPACTO ${sight.timeSec.toFixed(1)}s`;
+}
+
+export function targetLabelRect(
+  target: Pick<HudTargetMarker, 'x' | 'y' | 'onScreen' | 'distanceM'>,
+): HudLabelRect {
+  const fontPx = target.onScreen ? 11 : 10;
+  const height = target.onScreen ? 13 : 12;
+  const topOffset = target.onScreen ? 14 : 12;
+  const width = targetLabelText(target.distanceM).length * fontPx * 0.66;
+  return {
+    left: target.x - width / 2,
+    right: target.x + width / 2,
+    top: target.y + topOffset,
+    bottom: target.y + topOffset + height,
+  };
+}
+
+export function bombSightLabelRect(
+  sight: Pick<HudBombSight, 'x' | 'y' | 'onTarget' | 'released' | 'timeSec'>,
+): HudLabelRect {
+  const width = bombSightLabelText(sight).length * 7.4;
+  return {
+    left: sight.x - width / 2,
+    right: sight.x + width / 2,
+    top: sight.y + 16,
+    bottom: sight.y + 28,
+  };
+}
+
+export function labelRectsOverlap(
+  a: HudLabelRect,
+  b: HudLabelRect,
+  margin = LABEL_OVERLAP_MARGIN_PX,
+): boolean {
+  return (
+    a.left - margin <= b.right &&
+    a.right + margin >= b.left &&
+    a.top - margin <= b.bottom &&
+    a.bottom + margin >= b.top
+  );
+}
+
+export function shouldSuppressTargetLabel(
+  target: Pick<HudTargetMarker, 'x' | 'y' | 'onScreen' | 'distanceM'>,
+  bombSight: Pick<HudBombSight, 'x' | 'y' | 'onTarget' | 'released' | 'timeSec'>,
+): boolean {
+  if (labelRectsOverlap(targetLabelRect(target), bombSightLabelRect(bombSight))) return true;
+  return (
+    Math.abs(target.x - bombSight.x) <= TARGET_LABEL_PROXIMITY_X_PX &&
+    Math.abs(target.y - bombSight.y) <= TARGET_LABEL_PROXIMITY_Y_PX
+  );
+}
+
+export interface HudWaypoint {
+  x: number;
+  y: number;
+  onScreen: boolean;
+  angleRad: number;
+  distanceM: number;
+  label: string;
+  bearingDeg: number;
+}
+
+export interface HudSecondaryMarker {
+  id: string;
+  kind: 'train' | 'convoy';
+  label: string;
+  x: number;
+  y: number;
+  onScreen: boolean;
+  distanceM: number;
+  locked: boolean;
+}
+
+export interface HudSecondaryGroup {
+  id: SecondaryGroupId;
+  label: string;
+  count: number;
+  total: number;
+  threshold: number;
+  done: boolean;
+  escaped: boolean;
+}
+
+export interface HudSecondaryReveal {
+  id: DiscoveryGroupId;
+  label: string;
+  countLabel: string;
+  done: boolean;
+  missed: boolean;
+  isNew: boolean;
+  discoverySeq: number;
+}
+
+export interface HudPilotLost {
+  name: string;
+  text: string;
+  seq: number;
+}
+
+export interface HudOverlayData {
+  state: MissionState;
+  stateLabel: string;
+  speedMph: number;
+  altitudeM: number;
+  throttle: number;
+  ammo: number;
+  maxAmmo: number;
+  bombs: number;
+  maxBombs: number;
+  health: number;
+  maxHealth: number;
+  radio: { text: string; remainingSec: number; durationSec: number } | null;
+  objectives: HudObjectiveRow[];
+  primaryObjectives: HudObjectiveRow[];
+  secondaryGroups: HudSecondaryGroup[];
+  secondaryReveals: HudSecondaryReveal[];
+  pilotsRemaining: number;
+  pilotsTotal: number;
+  deathsAtCheckpoint: number;
+  maxDeathsAtCheckpoint: number;
+  outOfBounds: boolean;
+  outOfBoundsCountdownSec: number;
+  returnHeadingDeg: number;
+  pilotLost: HudPilotLost | null;
+  target: HudTargetMarker | null;
+  flakMarkers: HudWorldBracket[];
+  aimLock: HudAimLock | null;
+  spotter: HudSpotterOverlay | null;
+  waypoint: HudWaypoint | null;
+  secondary: HudSecondaryMarker[];
+  tip: ActiveMicroTip | null;
+  bombSight: HudBombSight | null;
+  flakWarning: boolean;
+  hitMarker: boolean;
+  stall: boolean;
+  dead: boolean;
+  respawnSec: number;
+  banner: { title: string; text: string; seq: number } | null;
+  muted: boolean;
+  controlsHint: string;
+}
+
+export interface HudBuildExtras {
+  reconActive?: boolean;
+  reconProgress?: number;
+  tip?: ActiveMicroTip | null;
+  controlsHint?: string;
+}
+
+interface ProjectedPoint {
+  x: number;
+  y: number;
+  onScreen: boolean;
+  angleRad: number;
+}
+
+const MARKER_MARGIN_X_PX = 128;
+const MARKER_MARGIN_Y_PX = 84;
+const FLAK_WARN_LEAD_SEC = 1.2;
+const FLAK_BRACKET_ELEVATION_M = 9.5;
+const SECONDARY_MARKER_RANGE_M = 1500;
+
+const camSpace = new THREE.Vector3();
+const projected = new THREE.Vector3();
+const camForward = new THREE.Vector3();
+const aimCandidatePool: AimCandidate[] = [];
+
+function projectPoint(
+  pos: { x: number; y: number; z: number },
+  camera: THREE.PerspectiveCamera,
+  width: number,
+  height: number,
+  marginX = MARKER_MARGIN_X_PX,
+  marginY = MARKER_MARGIN_Y_PX,
+): ProjectedPoint {
+  camera.updateMatrixWorld();
+  camera.getWorldDirection(camForward);
+  const dot =
+    (pos.x - camera.position.x) * camForward.x +
+    (pos.y - camera.position.y) * camForward.y +
+    (pos.z - camera.position.z) * camForward.z;
+  const inFront = dot > 0;
+
+  camSpace.set(pos.x, pos.y, pos.z).applyMatrix4(camera.matrixWorldInverse);
+  projected.set(pos.x, pos.y, pos.z).project(camera);
+
+  const cx = width * 0.5;
+  const cy = height * 0.5;
+  const halfW = Math.max(1, cx - marginX);
+  const halfH = Math.max(1, cy - marginY);
+
+  let sx = (projected.x * 0.5 + 0.5) * width;
+  let sy = (-projected.y * 0.5 + 0.5) * height;
+  let dirX = sx - cx;
+  let dirY = sy - cy;
+  let onScreen = inFront && Math.abs(dirX) <= halfW && Math.abs(dirY) <= halfH;
+
+  if (!inFront) {
+    dirX = camSpace.x >= 0 ? 1 : -1;
+    dirY = 0.45;
+    onScreen = false;
+  }
+  if (!onScreen) {
+    if (Math.abs(dirX) < 1e-3 && Math.abs(dirY) < 1e-3) dirY = 1;
+    const t = Math.min(
+      Math.abs(dirX) > 1e-6 ? halfW / Math.abs(dirX) : Number.POSITIVE_INFINITY,
+      Math.abs(dirY) > 1e-6 ? halfH / Math.abs(dirY) : Number.POSITIVE_INFINITY,
+    );
+    sx = cx + dirX * t;
+    sy = cy + dirY * t;
+    dirX = sx - cx;
+    dirY = sy - cy;
+  }
+
+  return {
+    x: sx,
+    y: sy,
+    onScreen,
+    angleRad: Math.atan2(dirY, dirX),
+  };
+}
+
+function labelForLockedId(id: string): string {
+  if (id.startsWith('flak:')) return 'FLAK';
+  if (id.startsWith('pillar:')) return 'PONTE';
+  if (id.startsWith('train:')) return 'TREM';
+  if (id.startsWith('truck:')) return 'COMBOIO';
+  if (id === 'fighter') return 'BF-109';
+  return 'ALVO';
+}
+
+export function separateSecondaryLabels(
+  secondary: HudSecondaryMarker[],
+  flakMarkers: readonly HudWorldBracket[],
+  height: number,
+): void {
+  for (const marker of secondary) {
+    if (!marker.onScreen) continue;
+    for (const flak of flakMarkers) {
+      if (!flak.onScreen) continue;
+      if (Math.abs(marker.x - flak.x) <= 85 && Math.abs(marker.y - flak.y) <= 26) {
+        const dir = marker.y >= flak.y ? 1 : -1;
+        const targetY = flak.y + dir * 28;
+        marker.y = Math.max(32, Math.min(Math.max(32, height - 32), targetY));
+      }
+    }
+  }
+}
+
+export function buildHudOverlay(
+  state: GameState,
+  combat: CombatState,
+  flow: MissionFlowState,
+  camera: THREE.PerspectiveCamera,
+  width: number,
+  height: number,
+  respawnSec: number,
+  muted = false,
+  extras?: HudBuildExtras,
+): HudOverlayData {
+  const player = state.player;
+  const cfg = MISSION_FLOW_CONFIG;
+  const ord = phaseOrdinal(flow.state);
+
+  const pillars = countDestroyedPillars(combat);
+  const flaks = countDestroyedFlaks(combat);
+  const bridgeDown = isBridgeDestroyed(combat);
+  const locoDown = isLocomotiveDestroyed(combat);
+  const boxcars = countDestroyedBoxcars(combat);
+  const trucks = countDestroyedTrucks(combat);
+
+  const objectives: HudObjectiveRow[] = [
+    {
+      id: 'takeoff',
+      label: 'Decolar',
+      done: ord >= 1,
+      detail: flow.state === 'TAKEOFF' ? 'Shift acelera · S rotaciona' : '',
+    },
+    {
+      id: 'form_up',
+      label: 'Formação',
+      done: ord >= 2,
+      detail: '',
+    },
+    {
+      id: 'navigate',
+      label: 'Rumo ao Piave',
+      done: ord >= 3,
+      detail: '',
+    },
+    {
+      id: 'bridge',
+      label: 'Destruir a ponte',
+      done: bridgeDown,
+      detail: `${pillars}/${cfg.pillarTotal} pilares (mín. ${cfg.pillarNeeded})`,
+    },
+    {
+      id: 'flak',
+      label: 'Suprimir Flak',
+      done: flaks >= cfg.flakTotal,
+      detail: `${flaks}/${cfg.flakTotal}`,
+    },
+    {
+      id: 'train',
+      label: 'Trem / vagões',
+      done: locoDown,
+      detail: `Loco ${locoDown ? '✓' : '–'} · ${boxcars}/${TRAIN_CONFIG.boxcarCount}`,
+    },
+    {
+      id: 'trucks',
+      label: 'Comboio',
+      done: false,
+      detail: `${trucks}/${TRUCKS_CONFIG.count}`,
+    },
+    {
+      id: 'egress',
+      label: 'Romper contato / retornar',
+      done: ord >= 9,
+      detail: '',
+    },
+  ];
+
+  const primaryIds = new Set(['takeoff', 'form_up', 'navigate', 'bridge', 'egress']);
+  const primaryObjectives = objectives.filter((row) => primaryIds.has(row.id));
+
+  const fighters = countKilledFighters(combat);
+  const trainEscaped = combat.train.escaped;
+  const secondaryCounts: Record<SecondaryGroupId, number> = {
+    flak: flaks,
+    loco: locoDown ? 1 : 0,
+    boxcars,
+    trucks,
+    fighters,
+  };
+  const secondaryGroups: HudSecondaryGroup[] = SECONDARY_GROUPS.map((rule) => ({
+    id: rule.id,
+    label: rule.label,
+    count: secondaryCounts[rule.id],
+    total: rule.total,
+    threshold: rule.threshold,
+    done: secondaryCounts[rule.id] >= rule.threshold,
+    escaped: rule.id === 'loco' && trainEscaped && !locoDown,
+  }));
+  const liveTrucks = combat.trucks.filter((t) => t.active && !t.destroyed && !t.escaped).length;
+  const thresholdOf = (id: SecondaryGroupId): number =>
+    SECONDARY_GROUPS.find((g) => g.id === id)!.threshold;
+  const revealDefs: Record<
+    DiscoveryGroupId,
+    { label: string; countLabel: string; done: boolean; missed: boolean }
+  > = {
+    flak: {
+      label: 'Baterias Flak',
+      countLabel: `${flaks}/${TARGETS_CONFIG.flakPositions.length}`,
+      done: flaks >= thresholdOf('flak'),
+      missed: false,
+    },
+    train: {
+      label: 'Trem de suprimentos',
+      countLabel: trainEscaped
+        ? 'Escapou'
+        : `Loco ${locoDown ? '✓' : '–'} · ${boxcars}/${TRAIN_CONFIG.boxcarCount}`,
+      done: locoDown,
+      missed: trainEscaped && !locoDown,
+    },
+    trucks: {
+      label: 'Comboio de caminhões',
+      countLabel: `${trucks}/${TRUCKS_CONFIG.count}${liveTrucks > 0 ? ` · ${liveTrucks} fuga` : ''}`,
+      done: trucks >= thresholdOf('trucks'),
+      missed: combat.trucksStarted && liveTrucks === 0 && trucks < thresholdOf('trucks'),
+    },
+    fighters: {
+      label: 'Caça inimigo',
+      countLabel: `${fighters}/${ENEMY_CONFIG.fighterCount}`,
+      done: fighters >= thresholdOf('fighters'),
+      missed: false,
+    },
+  };
+  const secondaryReveals: HudSecondaryReveal[] = [];
+  for (const id of DISCOVERY_GROUP_IDS) {
+    if (!flow.discovered[id]) continue;
+    const atSec = flow.discoveryAtSec[id];
+    const isNew =
+      atSec !== null && flow.missionElapsedSec >= atSec && flow.missionElapsedSec - atSec <= DISCOVERY_NEW_BADGE_SEC;
+    const def = revealDefs[id];
+    secondaryReveals.push({
+      id,
+      label: def.label,
+      countLabel: def.countLabel,
+      done: def.done,
+      missed: def.missed,
+      isNew,
+      discoverySeq: flow.discoverySeq[id],
+    });
+  }
+
+  // Live aim-cone lock via Caio's findAimAssistTarget (14 deg touch / 5.5 deg desktop, <= 950 m).
+  const reconActive = Boolean(extras?.reconActive);
+  let aimLock: HudAimLock | null = null;
+  if (!player.isDead && !player.isOnGround && !reconActive) {
+    getAimCandidates(combat, player.pos, aimCandidatePool);
+    const coneDeg = state.mission.touchAssist
+      ? WEAPONS_CONFIG.touchAimAssistDeg
+      : WEAPONS_CONFIG.aimAssistDeg;
+    const maxDist = state.mission.touchAssist
+      ? WEAPONS_CONFIG.touchAimAssistMaxDist
+      : WEAPONS_CONFIG.aimAssistMaxDist;
+    const lock = findAimAssistTarget(player, aimCandidatePool, maxDist, coneDeg);
+    if (lock) {
+      const proj = projectPoint(lock.pos, camera, width, height, 108, 64);
+      aimLock = {
+        id: lock.id,
+        label: labelForLockedId(lock.id),
+        x: proj.x,
+        y: proj.y,
+        onScreen: proj.onScreen,
+        firing: combat.prevFire,
+      };
+    }
+  }
+  const activeLockId = aimLock?.id ?? combat.lockedTargetId;
+
+  let target: HudTargetMarker | null = null;
+  if (ord >= 3 && ord <= 6 && !player.isDead && !reconActive) {
+    const proj = projectPoint(cfg.bridgeMarkerPos, camera, width, height);
+    const dx = cfg.bridgeMarkerPos.x - player.pos.x;
+    const dy = cfg.bridgeMarkerPos.y - player.pos.y;
+    const dz = cfg.bridgeMarkerPos.z - player.pos.z;
+    target = {
+      ...proj,
+      distanceM: Math.hypot(dx, dy, dz),
+      locked: activeLockId.startsWith('pillar:') || activeLockId.startsWith('train:'),
+      labelHidden: false,
+    };
+  }
+
+  // Project up to 3 active non-hidden Flak towers once the flak group is discovered.
+  const flakMarkers: HudWorldBracket[] = [];
+  if (ord >= 3 && ord <= 6 && !player.isDead && !reconActive && flow.discovered.flak) {
+    const marginX = width < 960 ? 108 : 112;
+    const marginY = height < 500 ? 64 : 74;
+    for (let i = 0; i < combat.flaks.length && flakMarkers.length < 3; i += 1) {
+      const flak = combat.flaks[i]!;
+      if (flak.destroyed || flak.hidden) continue;
+      const worldPos = {
+        x: flak.pos.x,
+        y: flak.pos.y + FLAK_BRACKET_ELEVATION_M,
+        z: flak.pos.z,
+      };
+      const proj = projectPoint(worldPos, camera, width, height, marginX, marginY);
+      if (!proj.onScreen) continue;
+      const dist = Math.hypot(
+        worldPos.x - player.pos.x,
+        worldPos.y - player.pos.y,
+        worldPos.z - player.pos.z,
+      );
+      flakMarkers.push({
+        id: `flak:${flak.id}`,
+        label: `FLAK ${i + 1}`,
+        kind: 'flak',
+        x: proj.x,
+        y: proj.y,
+        onScreen: proj.onScreen,
+        distanceM: dist,
+        locked: activeLockId === `flak:${flak.id}`,
+      });
+    }
+  }
+
+  // Spotter Recon ("Olho do Ala") projected callout brackets for all 3 Flak towers + Piave bridge.
+  let spotter: HudSpotterOverlay | null = null;
+  if (reconActive) {
+    const marginX = width < 960 ? 84 : 108;
+    const marginY = height < 500 ? 58 : 74;
+    const brackets: HudWorldBracket[] = [];
+    for (let i = 0; i < combat.flaks.length && i < 3; i += 1) {
+      const flak = combat.flaks[i]!;
+      if (flak.destroyed) continue;
+      const worldPos = {
+        x: flak.pos.x,
+        y: flak.pos.y + FLAK_BRACKET_ELEVATION_M,
+        z: flak.pos.z,
+      };
+      const proj = projectPoint(worldPos, camera, width, height, marginX, marginY);
+      brackets.push({
+        id: `spotter:flak_${i + 1}`,
+        label: `FLAK ${i + 1}`,
+        kind: 'flak',
+        x: proj.x,
+        y: proj.y,
+        onScreen: proj.onScreen,
+        distanceM: Math.hypot(
+          worldPos.x - player.pos.x,
+          worldPos.y - player.pos.y,
+          worldPos.z - player.pos.z,
+        ),
+        locked: false,
+      });
+    }
+    const bridgeProj = projectPoint(cfg.bridgeMarkerPos, camera, width, height, marginX, marginY);
+    brackets.push({
+      id: 'spotter:bridge',
+      label: 'PONTE',
+      kind: 'bridge',
+      x: bridgeProj.x,
+      y: bridgeProj.y,
+      onScreen: bridgeProj.onScreen,
+      distanceM: Math.hypot(
+        cfg.bridgeMarkerPos.x - player.pos.x,
+        cfg.bridgeMarkerPos.y - player.pos.y,
+        cfg.bridgeMarkerPos.z - player.pos.z,
+      ),
+      locked: false,
+    });
+    spotter = {
+      active: true,
+      progress: extras?.reconProgress ?? 0,
+      subtitle: RECON_SUBTITLE,
+      brackets,
+    };
+  }
+
+  let waypoint: HudWaypoint | null = null;
+  if ((flow.state === 'FORM_UP' || flow.state === 'NAVIGATE') && !player.isDead && !reconActive) {
+    const wp = flow.state === 'FORM_UP' ? cfg.formationPoint : cfg.ipPoint;
+    const proj = projectPoint(wp, camera, width, height);
+    waypoint = {
+      ...proj,
+      distanceM: Math.hypot(wp.x - player.pos.x, wp.y - player.pos.y, wp.z - player.pos.z),
+      label: flow.state === 'FORM_UP' ? 'PIAVE · FORMAÇÃO' : 'PIAVE · APROXIMAÇÃO',
+      bearingDeg: bearingDegTo(player.pos, wp),
+    };
+  } else if (flow.state === 'EGRESS' && !player.isDead && !reconActive) {
+    const wp = cfg.egressSouthPoint;
+    const proj = projectPoint(wp, camera, width, height);
+    waypoint = {
+      ...proj,
+      distanceM: Math.hypot(wp.x - player.pos.x, wp.y - player.pos.y, wp.z - player.pos.z),
+      label: 'ROMPER CONTATO — VOE PARA O SUL',
+      bearingDeg: bearingDegTo(player.pos, wp),
+    };
+  }
+
+  const secondary: HudSecondaryMarker[] = [];
+  if (!player.isDead && !reconActive) {
+    const secMarginX = width < 960 ? 96 : 108;
+    const secMarginY = height < 500 ? 54 : 66;
+    const train = combat.train;
+    if (flow.discovered.train && !train.escaped) {
+      const car = !train.loco.destroyed
+        ? train.loco
+        : train.boxcars.find((c) => !c.destroyed) ?? null;
+      if (car) {
+        const worldPos = { x: car.pos.x, y: car.pos.y + 7, z: car.pos.z };
+        const dist = Math.hypot(
+          worldPos.x - player.pos.x,
+          worldPos.y - player.pos.y,
+          worldPos.z - player.pos.z,
+        );
+        if (dist <= SECONDARY_MARKER_RANGE_M) {
+          const proj = projectPoint(worldPos, camera, width, height, secMarginX, secMarginY);
+          if (proj.onScreen) {
+            secondary.push({
+              id: 'secondary:train',
+              kind: 'train',
+              label: 'TREM',
+              x: proj.x,
+              y: proj.y,
+              onScreen: proj.onScreen,
+              distanceM: dist,
+              locked: activeLockId.startsWith('train:'),
+            });
+          }
+        }
+      }
+    }
+    if (flow.discovered.trucks && combat.trucksStarted) {
+      let bestPos: { x: number; y: number; z: number } | null = null;
+      let bestDist = SECONDARY_MARKER_RANGE_M;
+      for (const truck of combat.trucks) {
+        if (!truck.active || truck.destroyed || truck.escaped) continue;
+        const worldPos = {
+          x: truck.pos.x,
+          y: truck.pos.y + TRUCKS_CONFIG.hitOffsetY + 2,
+          z: truck.pos.z,
+        };
+        const dist = Math.hypot(
+          worldPos.x - player.pos.x,
+          worldPos.y - player.pos.y,
+          worldPos.z - player.pos.z,
+        );
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestPos = worldPos;
+        }
+      }
+      if (bestPos) {
+        const proj = projectPoint(bestPos, camera, width, height, secMarginX, secMarginY);
+        if (proj.onScreen) {
+          secondary.push({
+            id: 'secondary:convoy',
+            kind: 'convoy',
+            label: 'COMBOIO',
+            x: proj.x,
+            y: proj.y,
+            onScreen: proj.onScreen,
+            distanceM: bestDist,
+            locked: activeLockId.startsWith('truck:'),
+          });
+        }
+      }
+    }
+  }
+
+  separateSecondaryLabels(secondary, flakMarkers, height);
+
+  let bombSight: HudBombSight | null = null;
+  const activeBomb = combat.bombs.items.find((b) => b.active);
+  if (!player.isDead && !player.isOnGround && !reconActive && (combat.bombsRemaining > 0 || activeBomb)) {
+    const src = activeBomb ? { pos: activeBomb.pos, vel: activeBomb.vel } : bombReleaseState(player);
+    const impact = predictBallisticImpact(
+      src.pos,
+      src.vel,
+      TARGETS_CONFIG.pillarCenterY,
+      BOMB_CONFIG.ttlSec,
+      samplePoValleyHeight,
+    );
+    const proj = projectPoint(impact.pos, camera, width, height);
+    const assist = state.mission.touchAssist;
+    let nearest = Number.POSITIVE_INFINITY;
+    if (assist) {
+      const targetHit = nearestBombAssistTarget(combat, impact.pos);
+      nearest = targetHit ? targetHit.dist : Number.POSITIVE_INFINITY;
+    } else {
+      for (const pillar of combat.pillars) {
+        if (pillar.destroyed) continue;
+        nearest = Math.min(nearest, Math.hypot(impact.pos.x - pillar.pos.x, impact.pos.z - pillar.pos.z));
+      }
+    }
+    bombSight = {
+      ...proj,
+      onTarget: nearest <= (assist ? BOMB_CONFIG.touchAssistRadius : BOMB_CONFIG.blastRadius),
+      released: Boolean(activeBomb),
+      timeSec: impact.timeSec,
+    };
+  }
+
+  if (target && bombSight && shouldSuppressTargetLabel(target, bombSight)) {
+    target.labelHidden = true;
+  }
+
+  let flakWarning = false;
+  if (!player.isDead && !reconActive) {
+    for (const shell of combat.flakShells) {
+      if (!shell.active || shell.fuseRemaining > FLAK_WARN_LEAD_SEC) continue;
+      const dx = shell.burstPos.x - player.pos.x;
+      const dy = shell.burstPos.y - player.pos.y;
+      const dz = shell.burstPos.z - player.pos.z;
+      if (dx * dx + dy * dy + dz * dz <= FLAK_CONFIG.hudWarningRange * FLAK_CONFIG.hudWarningRange) {
+        flakWarning = true;
+        break;
+      }
+    }
+  }
+
+  const radio = flow.radio
+    ? {
+        text: flow.radio.text,
+        remainingSec: Math.max(0, flow.radio.remainingSec),
+        durationSec: flow.radio.durationSec,
+      }
+    : null;
+
+  const pilotLostData: HudPilotLost | null =
+    flow.pilotLost && flow.pilotLost.remainingSec > 0 && !reconActive
+      ? {
+          name: flow.pilotLost.name,
+          text: `PILOTO PERDIDO — ${flow.pilotLost.name}`,
+          seq: flow.pilotLost.seq,
+        }
+      : null;
+  const banner = pilotLostData
+    ? { title: 'PILOTO PERDIDO', text: pilotLostData.name, seq: 100000 + pilotLostData.seq }
+    : flow.banner && flow.banner.remainingSec > 0 && !reconActive
+      ? { title: flow.banner.title, text: flow.banner.text, seq: flow.banner.seq }
+      : null;
+
+  return {
+    state: flow.state,
+    stateLabel: state.mission.stateLabel,
+    speedMph: Math.round(hudSpeedMph(player.speed)),
+    altitudeM: Math.round(Math.max(0, player.altitudeAgl)),
+    throttle: player.throttle,
+    ammo: player.ammo,
+    maxAmmo: player.maxAmmo,
+    bombs: combat.bombsRemaining,
+    maxBombs: BOMB_CONFIG.count,
+    health: player.health,
+    maxHealth: player.maxHealth,
+    radio,
+    objectives,
+    primaryObjectives,
+    secondaryGroups,
+    secondaryReveals,
+    pilotsRemaining: state.mission.pilotsRemaining,
+    pilotsTotal: WORLD_CONFIG.mission.totalPilots,
+    deathsAtCheckpoint: state.mission.deathsAtCheckpoint,
+    maxDeathsAtCheckpoint: state.mission.maxDeathsAtCheckpoint,
+    outOfBounds: state.mission.outOfBounds,
+    outOfBoundsCountdownSec: state.mission.outOfBoundsCountdownSec,
+    returnHeadingDeg: state.mission.returnHeadingDeg,
+    pilotLost: pilotLostData,
+    target,
+    flakMarkers,
+    aimLock,
+    spotter,
+    waypoint,
+    secondary,
+    tip: extras?.tip ?? null,
+    bombSight,
+    flakWarning,
+    hitMarker: combat.hitMarkerSec > 0 && !player.isDead && !reconActive,
+    stall: !player.isOnGround && !player.isDead && player.speed < FLIGHT_CONFIG.liftFullSpeed - 6,
+    dead: player.isDead,
+    respawnSec: Math.max(0, respawnSec),
+    banner,
+    muted,
+    controlsHint: extras?.controlsHint ?? getControlHints('keyboard').footer,
+  };
+}

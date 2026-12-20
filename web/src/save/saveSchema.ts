@@ -1,0 +1,465 @@
+import { WORLD_CONFIG } from '../core/config.ts';
+import { MISSIONS, findMissionIndex } from '../mission/catalog.ts';
+import { CheckpointRegistry } from '../mission/checkpoints.ts';
+import { isMissionState, stateFromIndex, type MissionState } from '../mission/states.ts';
+
+export const SAVE_VERSION = 1;
+export const SAVE_TMP_SUFFIX = '.tmp';
+export const MAX_SAVE_BYTES = 1_000_000;
+
+export interface SavePlayerV1 {
+  position: [number, number, number];
+  rotation: [number, number, number];
+  speed: number;
+  health: number;
+}
+
+export interface SaveObjectivesV1 {
+  progress: Record<string, number>;
+  completed: string[];
+}
+
+export interface SaveCampaignV1 {
+  mission_index: number;
+  pilot_index: number;
+  dead_pilots: string[];
+  score: number;
+  pilots_lost_this_mission?: number;
+  completed?: boolean;
+}
+
+export interface SaveProgressDestroyedV1 {
+  pillars: string[];
+  flaks: string[];
+  train: string[];
+  trucks: string[];
+  fighter: boolean;
+}
+
+export interface SaveProgressV1 {
+  phase: MissionState;
+  destroyed: SaveProgressDestroyedV1;
+  train_started?: boolean;
+  trucks_started?: boolean;
+}
+
+export interface SaveSnapshotV1 {
+  version: 1;
+  mission_id: string;
+  checkpoint_id: string;
+  state: number;
+  player: SavePlayerV1;
+  objectives: SaveObjectivesV1;
+  campaign: SaveCampaignV1;
+  deaths_at_checkpoint: number;
+  flags: Record<string, unknown>;
+  saved_at: number;
+  progress?: SaveProgressV1;
+}
+
+export interface SaveValidationResult {
+  ok: boolean;
+  snapshot: SaveSnapshotV1 | null;
+  errors: string[];
+}
+
+export function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function hasOwn(obj: Record<string, unknown>, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function isInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value);
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function nonNegIntField(obj: Record<string, unknown>, key: string, errors: string[]): void {
+  const value = obj[key];
+  if (!isInt(value) || value < 0) errors.push(`${key}: inteiro >= 0 esperado`);
+}
+
+function validateProgressSchema(raw: unknown, errors: string[]): void {
+  if (!isPlainObject(raw)) {
+    errors.push('progress: objeto esperado');
+    return;
+  }
+  if (!isMissionState(raw.phase)) errors.push('progress.phase: estado de missão inválido');
+  const destroyed = raw.destroyed;
+  if (!isPlainObject(destroyed)) {
+    errors.push('progress.destroyed: objeto esperado');
+  } else {
+    for (const key of ['pillars', 'flaks', 'train', 'trucks']) {
+      const list = destroyed[key];
+      if (!Array.isArray(list) || !list.every((v) => typeof v === 'string')) {
+        errors.push(`progress.destroyed.${key}: string[] esperado`);
+      }
+    }
+    if (typeof destroyed.fighter !== 'boolean') {
+      errors.push('progress.destroyed.fighter: booleano esperado');
+    }
+  }
+  for (const key of ['train_started', 'trucks_started']) {
+    if (hasOwn(raw, key) && typeof raw[key] !== 'boolean') {
+      errors.push(`progress.${key}: booleano esperado`);
+    }
+  }
+}
+
+function normalizeProgress(raw: unknown, errors: string[]): SaveProgressV1 | null {
+  const before = errors.length;
+  validateProgressSchema(raw, errors);
+  if (errors.length > before) return null;
+  const obj = raw as Record<string, unknown>;
+  const destroyed = obj.destroyed as Record<string, unknown>;
+  const progress: SaveProgressV1 = {
+    phase: obj.phase as MissionState,
+    destroyed: {
+      pillars: [...(destroyed.pillars as string[])],
+      flaks: [...(destroyed.flaks as string[])],
+      train: [...(destroyed.train as string[])],
+      trucks: [...(destroyed.trucks as string[])],
+      fighter: destroyed.fighter as boolean,
+    },
+  };
+  if (hasOwn(obj, 'train_started')) progress.train_started = obj.train_started as boolean;
+  if (hasOwn(obj, 'trucks_started')) progress.trucks_started = obj.trucks_started as boolean;
+  return progress;
+}
+
+export function cloneProgress(progress: SaveProgressV1): SaveProgressV1 {
+  const out: SaveProgressV1 = {
+    phase: progress.phase,
+    destroyed: {
+      pillars: [...progress.destroyed.pillars],
+      flaks: [...progress.destroyed.flaks],
+      train: [...progress.destroyed.train],
+      trucks: [...progress.destroyed.trucks],
+      fighter: progress.destroyed.fighter,
+    },
+  };
+  if (progress.train_started !== undefined) out.train_started = progress.train_started;
+  if (progress.trucks_started !== undefined) out.trucks_started = progress.trucks_started;
+  return out;
+}
+
+/** Structural validation only (mirrors save_schema.gd validate()); disabled checkpoints stay writable. */
+export function validateSaveSchema(data: unknown): string[] {
+  const errors: string[] = [];
+  if (!isPlainObject(data)) {
+    errors.push('raiz: objeto esperado');
+    return errors;
+  }
+  if (data.version !== SAVE_VERSION || !isInt(data.version)) errors.push('version: esperado 1');
+  if (!isNonEmptyString(data.mission_id)) errors.push('mission_id: string não vazia esperada');
+  if (!isNonEmptyString(data.checkpoint_id)) errors.push('checkpoint_id: string não vazia esperada');
+  nonNegIntField(data, 'state', errors);
+  nonNegIntField(data, 'deaths_at_checkpoint', errors);
+  nonNegIntField(data, 'saved_at', errors);
+
+  const player = data.player;
+  if (!isPlainObject(player)) {
+    errors.push('player: objeto esperado');
+  } else {
+    const pos = player.position;
+    if (!Array.isArray(pos) || pos.length !== 3 || !pos.every(isFiniteNumber)) {
+      errors.push('player.position: [x, y, z] esperado');
+    }
+    const rot = player.rotation;
+    if (!Array.isArray(rot) || rot.length !== 3 || !rot.every(isFiniteNumber)) {
+      errors.push('player.rotation: [x, y, z] esperado');
+    }
+    if (!isFiniteNumber(player.speed)) errors.push('player.speed: número esperado');
+    if (!isFiniteNumber(player.health)) errors.push('player.health: número esperado');
+  }
+
+  const objectives = data.objectives;
+  if (!isPlainObject(objectives)) {
+    errors.push('objectives: objeto esperado');
+  } else {
+    if (!isPlainObject(objectives.progress)) {
+      errors.push('objectives.progress: objeto esperado');
+    } else {
+      for (const key of Object.keys(objectives.progress)) {
+        if (!isFiniteNumber(objectives.progress[key])) {
+          errors.push(`objectives.progress.${key}: número esperado`);
+        }
+      }
+    }
+    if (!Array.isArray(objectives.completed) || !objectives.completed.every((v) => typeof v === 'string')) {
+      errors.push('objectives.completed: string[] esperado');
+    }
+  }
+
+  const campaign = data.campaign;
+  if (!isPlainObject(campaign)) {
+    errors.push('campaign: objeto esperado');
+  } else {
+    if (!isInt(campaign.mission_index)) errors.push('campaign.mission_index: inteiro esperado');
+    if (!isInt(campaign.pilot_index)) errors.push('campaign.pilot_index: inteiro esperado');
+    if (!isInt(campaign.score)) errors.push('campaign.score: inteiro esperado');
+    if (!Array.isArray(campaign.dead_pilots) || !campaign.dead_pilots.every((v) => typeof v === 'string')) {
+      errors.push('campaign.dead_pilots: string[] esperado');
+    }
+    if (hasOwn(campaign, 'pilots_lost_this_mission')) {
+      const pl = campaign.pilots_lost_this_mission;
+      if (!isInt(pl) || pl < 0) errors.push('campaign.pilots_lost_this_mission: inteiro >= 0 esperado');
+    }
+    if (hasOwn(campaign, 'completed') && typeof campaign.completed !== 'boolean') {
+      errors.push('campaign.completed: booleano esperado');
+    }
+  }
+
+  if (!isPlainObject(data.flags)) errors.push('flags: objeto esperado');
+  if (hasOwn(data, 'progress')) validateProgressSchema(data.progress, errors);
+  return errors;
+}
+
+/** Strict integer normalization: rejects fractional/string/boolean numbers instead of coercing. */
+export function normalizeSave(data: unknown): SaveValidationResult {
+  const errors: string[] = [];
+  if (!isPlainObject(data)) return { ok: false, snapshot: null, errors: ['raiz: objeto esperado'] };
+
+  const intField = (obj: Record<string, unknown>, key: string, nonNeg: boolean): number | null => {
+    const value = obj[key];
+    if (!isInt(value)) {
+      errors.push(`${key}: inteiro esperado`);
+      return null;
+    }
+    if (nonNeg && value < 0) {
+      errors.push(`${key}: inteiro >= 0 esperado`);
+      return null;
+    }
+    return value;
+  };
+
+  const version = data.version === SAVE_VERSION ? SAVE_VERSION : null;
+  if (version === null) errors.push('version: esperado 1');
+  const missionId = isNonEmptyString(data.mission_id) ? data.mission_id.trim() : null;
+  if (missionId === null) errors.push('mission_id: string não vazia esperada');
+  const checkpointId = isNonEmptyString(data.checkpoint_id) ? data.checkpoint_id.trim() : null;
+  if (checkpointId === null) errors.push('checkpoint_id: string não vazia esperada');
+  const state = intField(data, 'state', true);
+  const deaths = intField(data, 'deaths_at_checkpoint', true);
+  const savedAt = intField(data, 'saved_at', false);
+
+  let player: SavePlayerV1 | null = null;
+  const rawPlayer = data.player;
+  if (!isPlainObject(rawPlayer)) {
+    errors.push('player: objeto esperado');
+  } else {
+    const rawPos = rawPlayer.position;
+    const rawRot = rawPlayer.rotation;
+    const posOk = Array.isArray(rawPos) && rawPos.length === 3 && rawPos.every(isFiniteNumber);
+    const rotOk = Array.isArray(rawRot) && rawRot.length === 3 && rawRot.every(isFiniteNumber);
+    const speed = isFiniteNumber(rawPlayer.speed) ? rawPlayer.speed : null;
+    const health = isFiniteNumber(rawPlayer.health) ? rawPlayer.health : null;
+    if (!posOk) errors.push('player.position: [x, y, z] esperado');
+    if (!rotOk) errors.push('player.rotation: [x, y, z] esperado');
+    if (speed === null) errors.push('player.speed: número esperado');
+    if (health === null) errors.push('player.health: número esperado');
+    if (posOk && rotOk && speed !== null && health !== null) {
+      const p = rawPos as number[];
+      const r = rawRot as number[];
+      player = {
+        position: [p[0]!, p[1]!, p[2]!],
+        rotation: [r[0]!, r[1]!, r[2]!],
+        speed,
+        health,
+      };
+    }
+  }
+
+  let objectives: SaveObjectivesV1 | null = null;
+  const rawObj = data.objectives;
+  if (!isPlainObject(rawObj)) {
+    errors.push('objectives: objeto esperado');
+  } else {
+    const rawProgress = rawObj.progress;
+    const progress: Record<string, number> = {};
+    let progressOk = isPlainObject(rawProgress);
+    if (!progressOk) {
+      errors.push('objectives.progress: objeto esperado');
+    } else if (isPlainObject(rawProgress)) {
+      for (const key of Object.keys(rawProgress)) {
+        const value = rawProgress[key];
+        if (!isInt(value) || value < 0) {
+          errors.push(`objectives.progress.${key}: inteiro >= 0 esperado`);
+          progressOk = false;
+          continue;
+        }
+        Object.defineProperty(progress, key, {
+          value,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      }
+    }
+    const rawCompleted = rawObj.completed;
+    let completedOk = Array.isArray(rawCompleted) && rawCompleted.every((v) => typeof v === 'string');
+    if (!completedOk) errors.push('objectives.completed: string[] esperado');
+    if (progressOk && completedOk) {
+      objectives = { progress, completed: [...(rawCompleted as string[])] };
+    }
+  }
+
+  let campaign: SaveCampaignV1 | null = null;
+  const rawCampaign = data.campaign;
+  if (!isPlainObject(rawCampaign)) {
+    errors.push('campaign: objeto esperado');
+  } else {
+    const missionIndex = intField(rawCampaign, 'mission_index', false);
+    const pilotIndex = intField(rawCampaign, 'pilot_index', true);
+    const score = intField(rawCampaign, 'score', false);
+    const rawDead = rawCampaign.dead_pilots;
+    const deadOk = Array.isArray(rawDead) && rawDead.every((v) => typeof v === 'string');
+    if (!deadOk) errors.push('campaign.dead_pilots: string[] esperado');
+    let pilotsLost: number | undefined;
+    if (hasOwn(rawCampaign, 'pilots_lost_this_mission')) {
+      const pl = rawCampaign.pilots_lost_this_mission;
+      if (!isInt(pl) || pl < 0) errors.push('campaign.pilots_lost_this_mission: inteiro >= 0 esperado');
+      else pilotsLost = pl;
+    }
+    let completed: boolean | undefined;
+    if (hasOwn(rawCampaign, 'completed')) {
+      if (typeof rawCampaign.completed !== 'boolean') {
+        errors.push('campaign.completed: booleano esperado');
+      } else {
+        completed = rawCampaign.completed;
+      }
+    }
+    if (
+      missionIndex !== null &&
+      pilotIndex !== null &&
+      score !== null &&
+      deadOk &&
+      !errors.some((e) => e.startsWith('campaign.pilots') || e.startsWith('campaign.completed'))
+    ) {
+      campaign = {
+        mission_index: missionIndex,
+        pilot_index: pilotIndex,
+        dead_pilots: [...(rawDead as string[])],
+        score,
+        ...(pilotsLost !== undefined ? { pilots_lost_this_mission: pilotsLost } : {}),
+        ...(completed !== undefined ? { completed } : {}),
+      };
+    }
+  }
+  if (campaign && campaign.completed === undefined && campaign.mission_index === MISSIONS.length) {
+    campaign.completed = true;
+  }
+
+  if (!isPlainObject(data.flags)) errors.push('flags: objeto esperado');
+
+  let progress: SaveProgressV1 | null = null;
+  if (hasOwn(data, 'progress')) {
+    progress = normalizeProgress(data.progress, errors);
+  }
+
+  if (
+    errors.length > 0 ||
+    version === null ||
+    missionId === null ||
+    checkpointId === null ||
+    state === null ||
+    deaths === null ||
+    savedAt === null ||
+    player === null ||
+    objectives === null ||
+    campaign === null
+  ) {
+    return { ok: false, snapshot: null, errors };
+  }
+
+  const flags: Record<string, unknown> = {};
+  if (isPlainObject(data.flags)) {
+    for (const key of Object.keys(data.flags)) {
+      Object.defineProperty(flags, key, {
+        value: data.flags[key],
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+  }
+
+  return {
+    ok: true,
+    snapshot: {
+      version: SAVE_VERSION,
+      mission_id: missionId,
+      checkpoint_id: checkpointId,
+      state,
+      player,
+      objectives,
+      campaign,
+      deaths_at_checkpoint: deaths,
+      flags,
+      saved_at: savedAt,
+      ...(progress !== null ? { progress } : {}),
+    },
+    errors: [],
+  };
+}
+
+/** Semantic rules from game_manager.gd load_save(): known mission, enabled checkpoint, live campaign. */
+export function validateSaveSemantics(snapshot: SaveSnapshotV1): string[] {
+  const errors: string[] = [];
+  if (findMissionIndex(snapshot.mission_id) < 0) errors.push(`mission_id desconhecida: ${snapshot.mission_id}`);
+  const completed = snapshot.campaign.completed === true;
+  if (completed) {
+    if (snapshot.campaign.mission_index < MISSIONS.length) errors.push('campanha concluída incompleta');
+  } else if (snapshot.campaign.mission_index < 0 || snapshot.campaign.mission_index >= MISSIONS.length) {
+    errors.push('campanha encerrada');
+  }
+  const def = CheckpointRegistry.getById(snapshot.checkpoint_id);
+  if (!def) {
+    errors.push(`checkpoint desconhecido: ${snapshot.checkpoint_id}`);
+  } else {
+    if (!def.enabled) errors.push(`checkpoint desabilitado: ${snapshot.checkpoint_id}`);
+    const legacyTerminalState = completed && stateFromIndex(snapshot.state) === 'DEBRIEFING';
+    if (!legacyTerminalState && (snapshot.state !== def.stateIndex || stateFromIndex(snapshot.state) !== def.state)) {
+      errors.push('state divergente do checkpoint');
+    }
+  }
+  const maxDeaths = WORLD_CONFIG.mission.maxDeathsAtCheckpoint;
+  if (snapshot.deaths_at_checkpoint < 0 || snapshot.deaths_at_checkpoint >= maxDeaths) {
+    errors.push('deaths_at_checkpoint fora do intervalo');
+  }
+  const totalPilots = WORLD_CONFIG.mission.totalPilots;
+  if (snapshot.campaign.pilot_index < 0 || snapshot.campaign.pilot_index >= totalPilots) {
+    errors.push('pilotos esgotados');
+  }
+  if (snapshot.campaign.dead_pilots.length > totalPilots) errors.push('dead_pilots excede o efetivo');
+  if (snapshot.player.health < 0) errors.push('player.health negativo');
+  if (snapshot.player.speed < 0) errors.push('player.speed negativo');
+  for (const key of Object.keys(snapshot.objectives.progress)) {
+    const value = snapshot.objectives.progress[key];
+    if (!isInt(value) || (value as number) < 0) errors.push(`objectives.progress.${key}: inteiro >= 0 esperado`);
+  }
+  return errors;
+}
+
+export function validateAndNormalize(raw: unknown): SaveValidationResult {
+  const normalized = normalizeSave(raw);
+  if (!normalized.ok || normalized.snapshot === null) return normalized;
+  const semanticErrors = validateSaveSemantics(normalized.snapshot);
+  if (semanticErrors.length > 0) {
+    return { ok: false, snapshot: null, errors: semanticErrors };
+  }
+  return normalized;
+}
+
+export function snapshotStateKey(snapshot: SaveSnapshotV1): MissionState | null {
+  return stateFromIndex(snapshot.state);
+}

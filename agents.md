@@ -96,6 +96,50 @@ addons/           # Plugins Godot (godot-neovim, terrain_3d, terrabrush)
 
 ---
 
+## 💾 Checkpoints & Save
+
+**Arquivos-chave**
+
+- `scenes/missions/MissionPiave/mission_flow.gd` — fluxo único de estados (`enter_state(state, opts)`; `skip_transition`).
+- `scenes/missions/MissionPiave/checkpoint_def.gd` — definição do checkpoint (campos planos `spawn_position`, `spawn_rotation_degrees`, `spawn_speed`, `spawn_airborne`, `enabled`, `savable`).
+- `scenes/missions/MissionPiave/checkpoint_registry.gd` — registro; use `CheckpointRegistry.get_enabled()`, nunca `MissionState.keys()`.
+- `scripts/save_manager.gd` — autoload de persistência atômica (`has_save`, `save_snapshot`, `load_save`, `delete_save`, `get_last_checkpoint`).
+- `scripts/systems/save_schema.gd` — schema v1 e validação do snapshot.
+
+**Regras**
+
+- Autosave **somente** em checkpoints com `enabled && savable` e em transição natural de estado. Rodar a cena direto no editor (**F6**) não altera o save em **nenhum** caminho: spawn inicial, transições naturais (`_persist_checkpoint`), morte (`persist_death_state`) e chamada direta de `GameManager.save_checkpoint`; a guarda `campaign_started` atua em defesa em profundidade.
+- `mission_piave.jump_to_checkpoint(id)` e o restore usam `skip_transition` e **não** gravam save nem alteram `deaths_at_checkpoint`.
+- Limite de **3 mortes por checkpoint** antes de perder o piloto; no restore pós-morte, a vida volta cheia e a campanha **viva** (piloto/score/`dead_pilots`) é preservada — a campanha do snapshot só é aplicada no **Continuar** (`apply_save`). `restore_flags` condiciona a restauração de objetivos e é exercitado em ambos os ramos (`{"objectives": false}` não restaura; `true` restaura); `restore_flags["campaign"]` é informativo.
+- **Persistência de morte/campanha:** a cada morte, `GameManager.persist_death_state()` atualiza `campaign.{mission_index,pilot_index,dead_pilots,score,pilots_lost_this_mission}` e `deaths_at_checkpoint` no save, preservando checkpoint/estado/player/objetivos. “Continuar” após perder piloto mantém a perda; game over não é desfeito.
+- **Campanha encerrada:** game over/vitória preservam o arquivo (CP-4.7), mas `load_save`/`has_save` rejeitam `pilot_index >= pilots.size()`; “Continuar” fica oculto e o menu avisa “Save inválido — use Novo Jogo.”. **Novo Jogo** (`start_new_game`) é o único fluxo que apaga o save; `continue_campaign` retoma.
+- **Validação estrita e atomicidade:** rejeita inteiros fracionários (aceita `1.0`, rejeita `1.9`), enum/`state` × checkpoint, índices de missão/piloto, mortes no intervalo, saúde/velocidade negativas e `objectives.progress` fracionário/negativo; o `.tmp` é relido, parseado e validado antes do rename (falha preserva o save anterior).
+- **Atribuição dos testes:** `save_manager_check` cobre save inválido/campanha encerrada (`has_save` false, Continuar oculto, label “Save inválido — use Novo Jogo.” e `start_new_game` como único fluxo que apaga) e F6 em todos os caminhos (17 checks) + guarda direta (7 checks); `menu_flow_check` cobre a navegação real Continuar → briefing → missão NAVIGATE, Novo Jogo → TAKEOFF e o botão “Reorganizar” do game over preservando o arquivo; `restore_check` exercita `restore_flags` nos dois ramos.
+- Save único em `user://senta_a_pua_save.json` (JSON versionado, escrita `.tmp` + rename).
+- HUDs de debug (seletor de checkpoints e `DebugHUD`) só existem em `OS.is_debug_build()`; **F9** alterna o seletor e o DebugHUD mostra o estado em pt-BR (`State: Decolagem/Formação/Navegação/Corrida ao Alvo`) e o overlay `state=<pt-BR> (<ENUM>)`.
+
+**Verificação** (todas devem terminar com exit 0)
+
+```bash
+# Total: 576 checks em 8 suítes (todas exit 0)
+godot --headless --path . res://tests/death_reload_check.tscn    # 25 checks
+godot --headless --path . res://tests/flow_runtime_check.tscn    # 10 checks
+godot --headless --path . res://tests/restore_check.tscn         # 91 checks
+godot --headless --path . res://tests/save_manager_check.tscn    # 221 checks
+godot --headless --path . res://tests/death_check.tscn           # 70 checks
+godot --headless --path . res://tests/debug_ui_check.tscn        # 48 checks
+godot --headless --path . res://tests/menu_flow_check.tscn       # 30 checks
+godot --headless --path . --script res://tests/run_tests.gd      # 81 checks
+godot --headless --path . --editor --quit                        # parse/import
+
+# Capturas de evidência (Xvfb + Mesa llvmpipe)
+xvfb-run -a -s "-screen 0 1280x720x24" godot --path . \
+  --rendering-method gl_compatibility --resolution 1280x720 \
+  --audio-driver Dummy res://tests/capture_checkpoints.tscn
+```
+
+---
+
 ## 📖 Documentos de Referência
 
 | Documento | Conteúdo |
@@ -105,6 +149,9 @@ addons/           # Plugins Godot (godot-neovim, terrain_3d, terrabrush)
 | [`docs/PLANO_VISUAL.md`](./docs/PLANO_VISUAL.md) | Referências visuais e plano de refinamento artístico |
 | [`docs/MESHY_PROMPTS.md`](./docs/MESHY_PROMPTS.md) | Prompts usados para gerar modelos 3D no Meshy AI |
 | [`docs/MISSAO1_DESIGN.md`](./docs/MISSAO1_DESIGN.md) | Design canônico da Missão 1 — 8 estados, objetivos, filosofia |
+| [`docs/PLANO_CHECKPOINTS.md`](./docs/PLANO_CHECKPOINTS.md) | Arquitetura de checkpoints, save e seleção de estado |
+| [`docs/TASKS_CHECKPOINTS.md`](./docs/TASKS_CHECKPOINTS.md) | Tasks executáveis CP-0.1 a CP-7.4 |
+| [`docs/EVIDENCIA_CHECKPOINTS.md`](./docs/EVIDENCIA_CHECKPOINTS.md) | Testes, screenshots e limitações da v1 de checkpoints |
 | [`docs/pista_decolagem_referencia.png`](./docs/pista_decolagem_referencia.png) | Screenshot de referência da pista de decolagem |
 
 ---

@@ -21,6 +21,7 @@ graph TD
     M --> N["✅ Fase 12: Sistema de Objetivos & Checkpoints"]
     N --> O["✅ Fase 13: Horizonte & Cenário do Pó"]
     O --> P["🔄 Fase 14: Integração Final da Missão 1"]
+    P -.-> P2["✅ Checkpoints & Save (Fase 14)"]
     P --> Q["⏳ Fase 15: Áudio & Polimento"]
     Q --> R["⏳ Fase 16: Build & Distribuição"]
 ```
@@ -286,6 +287,19 @@ graph TD
 - [ ] **Ambientação:** hangares, torre, vegetação ao redor da pista
 - [ ] **Ajuste fino:** velocidades, física, sensação de peso
 
+### Sistema de Estados, Checkpoints & Save ✅ (v1)
+*Retomada de missão por checkpoint e salto de debug, sem duplicar lógica de transição, spawn ou objetivos.*
+
+Documentação: [`docs/PLANO_CHECKPOINTS.md`](./docs/PLANO_CHECKPOINTS.md) (arquitetura e escopo) e [`docs/TASKS_CHECKPOINTS.md`](./docs/TASKS_CHECKPOINTS.md) (tasks CP-0.1 a CP-7.4).
+
+- [x] **Fase 0 — Estabilização:** caminho da cena, início da missão/objetivos, remoção do WIP de `State`, prints e correção de `clear_generated`.
+- [x] **Fase 1 — Registro de checkpoints:** `CheckpointDef` + `CheckpointRegistry` com ids estáveis, nomes pt-BR e ordem.
+- [x] **Fase 2 — MissionFlow e spawn:** fluxo único de estados, injeção de dependências e `reset_for_spawn` no player.
+- [x] **Fase 3 — Restore em memória/debug:** restauração de checkpoint e salto de debug sem persistir.
+- [x] **Fases 4–7 — Persistência, autosave, UI e testes:** `SaveManager`, morte com 3 tentativas, seletor e roteiro manual.
+
+> A v1 expõe 4 checkpoints habilitados (`takeoff`, `form_up`, `navigate`, `target_run`); `target_identified`, `attack_target`, `egress` e `return_to_base` ficam no backlog.
+
 ### Estados 2–8
 - [ ] Ver design completo em `docs/MISSAO1_DESIGN.md`
 
@@ -345,8 +359,8 @@ A direção de arte do projeto segue o estilo **low-poly de alto contraste**:
 ---
 
 > [!NOTE]
-> **Progresso atual:** Fase 14 em andamento — Estado 1 (Decolagem) implementado. Missão 1 tem design document dedicado em `docs/MISSAO1_DESIGN.md` com 8 estados sequenciais.
+> **Progresso atual:** Fase 14 em andamento — Estado 1 (Decolagem) implementado. Missão 1 tem design document dedicado em `docs/MISSAO1_DESIGN.md` com 8 estados sequenciais. Checkpoints & Save v1 concluído e auditado — 4 checkpoints, save em disco, Continuar, **576 checks em 8 suítes** e correções pós-auditoria (persistência de morte/campanha, campanha encerrada, validação estrita/read-back, F6 em todos os caminhos, `restore_flags` testado), evidências em `docs/EVIDENCIA_CHECKPOINTS.md`. A segunda auditoria fechou N1–N4. Docs de arquitetura/tasks em `docs/PLANO_CHECKPOINTS.md` e `docs/TASKS_CHECKPOINTS.md`.
 >
-> **Próximo passo:** Testar decolagem no editor Godot, ajustar parâmetros, depois implementar Estado 2 (Navegação).
+> **Próximo passo:** implementar os Estados 2–8 da missão.
 >
-> **Commits mais recentes:** `83f8c16` (limpeza profunda), `34b4c11` (unificação cenas Piave).
+> **Commits mais recentes da branch:** `e9fea17` (piave checkpoint), `74b039b` (reorganização) e `bba624b` (checkpoints para debug). Nenhum commit novo foi feito nesta entrega.

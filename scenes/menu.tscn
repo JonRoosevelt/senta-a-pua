@@ -51,15 +51,29 @@ horizontal_alignment = 1
 custom_minimum_size = Vector2(0, 10)
 layout_mode = 2
 
+[node name="ContinueButton" type="Button" parent="CenterContainer/VBoxContainer" unique_id=1226841043]
+custom_minimum_size = Vector2(220, 50)
+layout_mode = 2
+text = "CONTINUAR"
+
 [node name="StartButton" type="Button" parent="CenterContainer/VBoxContainer" unique_id=1226841042]
 custom_minimum_size = Vector2(220, 50)
 layout_mode = 2
-text = "DECOLAR (INICIAR MISSÃO)"
+text = "NOVO JOGO"
+
+[node name="InvalidSaveLabel" type="Label" parent="CenterContainer/VBoxContainer"]
+visible = false
+layout_mode = 2
+theme_override_colors/font_color = Color(0.95, 0.45, 0.35, 1)
+theme_override_font_sizes/font_size = 16
+text = "Save inválido — use Novo Jogo."
+horizontal_alignment = 1
 
 [node name="QuitButton" type="Button" parent="CenterContainer/VBoxContainer" unique_id=945329921]
 custom_minimum_size = Vector2(220, 50)
 layout_mode = 2
 text = "SAIR DO JOGO"
 
-[connection signal="pressed" from="CenterContainer/VBoxContainer/StartButton" to="." method="_on_start_button_pressed"]
+[connection signal="pressed" from="CenterContainer/VBoxContainer/ContinueButton" to="." method="_on_continue_button_pressed"]
+[connection signal="pressed" from="CenterContainer/VBoxContainer/StartButton" to="." method="_on_new_game_button_pressed"]
 [connection signal="pressed" from="CenterContainer/VBoxContainer/QuitButton" to="." method="_on_quit_button_pressed"]

@@ -1,0 +1,15 @@
+extends Node
+class_name PiaveConsts
+
+enum MissionState {
+	TAKEOFF,
+	FORM_UP,
+	NAVIGATE,
+	TARGET_RUN,
+	TARGET_RUN_ANALYSIS,
+	TARGET_IDENTIFIED,
+	ATTACK_TARGET,
+	EGRESS,
+	RETURN_TO_BASE,
+	DEBRIEFING,
+}

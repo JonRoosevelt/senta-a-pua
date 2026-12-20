@@ -1,0 +1,7 @@
+node_modules/
+dist/
+dist-qa/
+*.tsbuildinfo
+.vercel/
+.vercel
+.env*
