@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { TARGETS_CONFIG } from '../combat/config.ts';
 import { railXAtZ } from '../combat/railPath.ts';
 import {
+  distanceToDirtRoads,
   getPiaveCenterZ,
   sampleGroundedY,
   samplePoValleyHeight,
@@ -238,11 +239,11 @@ function buildFloraVineyardsAndBanksMesh(): THREE.Mesh {
     }
   };
 
-  // 2-tier stacked conifer pine (r1=3.2 m, r2=2.2 m, 35% overlap) for Montello & Conegliano hillsides.
+  // 2-tier stacked conifer pine (r1=3.2 m, r2=2.2 m, 35% overlap) for Montello, Spurs & Conegliano hillsides.
   const pushHillsidePine = (x: number, z: number, scale: number) => {
     const gy = samplePoValleyVisualY(x, z);
     const trunkH = 3.4 * scale;
-    const trunk = new THREE.CylinderGeometry(0.28 * scale, 0.44 * scale, trunkH, 5);
+    const trunk = new THREE.CylinderGeometry(0.28 * scale, 0.44 * scale, trunkH, 5, 1, true);
     trunk.translate(x, gy + trunkH * 0.5 - 0.35, z);
     parts.push(colorize(trunk, pineTrunk));
 
@@ -251,37 +252,46 @@ function buildFloraVineyardsAndBanksMesh(): THREE.Mesh {
     const yaw = rand() * Math.PI * 2;
 
     const lowerH = 6.8 * scale;
-    const lowerCone = new THREE.ConeGeometry(3.2 * scale, lowerH, 6);
+    const lowerCone = new THREE.ConeGeometry(3.2 * scale, lowerH, 5);
     lowerCone.rotateY(yaw);
     lowerCone.translate(x, gy + 2.6 * scale + lowerH * 0.5, z);
     parts.push(colorize(lowerCone, colLower));
 
     const upperH = 5.6 * scale;
-    const upperCone = new THREE.ConeGeometry(2.2 * scale, upperH, 6);
+    const upperCone = new THREE.ConeGeometry(2.2 * scale, upperH, 5);
     upperCone.rotateY(yaw + 0.52);
     upperCone.translate(x, gy + 6.9 * scale + upperH * 0.5, z);
     parts.push(colorize(upperCone, colUpper));
   };
 
-  // 1) Hillside conifer pine groves on Montello, East Colline Spurs & Conegliano Foothills (y > 22 m).
-  const pineZones: Array<{ xMin: number; xMax: number; zMin: number; zMax: number; clusters: number }> = [
-    { xMin: -1680, xMax: -560, zMin: 680, zMax: 2020, clusters: 22 },
-    { xMin: 640, xMax: 1620, zMin: 560, zMax: 2000, clusters: 14 },
-    { xMin: -1580, xMax: 1580, zMin: 2880, zMax: 3860, clusters: 24 },
+  // 1) Dense hillside conifer pine forests on Montello, East Colline Spurs, Conegliano Foothills & South Folds.
+  const pineZones: Array<{
+    xMin: number;
+    xMax: number;
+    zMin: number;
+    zMax: number;
+    clusters: number;
+    minH: number;
+  }> = [
+    { xMin: -1700, xMax: -520, zMin: 600, zMax: 2080, clusters: 46, minH: 18 },
+    { xMin: 560, xMax: 1660, zMin: 520, zMax: 2060, clusters: 34, minH: 18 },
+    { xMin: -1640, xMax: 1640, zMin: 2840, zMax: 3880, clusters: 58, minH: 20 },
+    { xMin: -1580, xMax: -440, zMin: -1240, zMax: -360, clusters: 14, minH: 8 },
+    { xMin: 440, xMax: 1580, zMin: -1240, zMax: -360, clusters: 14, minH: 8 },
   ];
   for (const zone of pineZones) {
     for (let c = 0; c < zone.clusters; c += 1) {
       const cx = zone.xMin + rand() * (zone.xMax - zone.xMin);
       const cz = zone.zMin + rand() * (zone.zMax - zone.zMin);
-      if (samplePoValleyHeight(cx, cz) < 22) continue;
-      if (!isClearPlacement(cx, cz, 18)) continue;
-      const count = 2 + Math.floor(rand() * 3);
+      if (samplePoValleyHeight(cx, cz) < zone.minH) continue;
+      if (!isClearPlacement(cx, cz, 16) || distanceToDirtRoads(cx, cz) < 5) continue;
+      const count = 3 + Math.floor(rand() * 4);
       for (let i = 0; i < count; i += 1) {
-        const px = cx + (rand() - 0.5) * 48;
-        const pz = cz + (rand() - 0.5) * 48;
-        if (samplePoValleyHeight(px, pz) < 20) continue;
-        if (!isClearPlacement(px, pz, 14)) continue;
-        pushHillsidePine(px, pz, 0.88 + rand() * 0.42);
+        const px = cx + (rand() - 0.5) * 62;
+        const pz = cz + (rand() - 0.5) * 62;
+        if (samplePoValleyHeight(px, pz) < zone.minH - 2) continue;
+        if (!isClearPlacement(px, pz, 12) || distanceToDirtRoads(px, pz) < 4.5) continue;
+        pushHillsidePine(px, pz, 0.88 + rand() * 0.48);
       }
     }
   }

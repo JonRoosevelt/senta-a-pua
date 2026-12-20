@@ -281,12 +281,15 @@ describe('Wave 8 dynamic hidden -> discovered secondary objectives', () => {
       expect(session.flow.discovered).toEqual(none);
     }
 
-    // target_run jump starts hidden, then reconFlak discovers flak naturally at +1 s.
+    // target_run jump spawns 850 m south of the bridge: the rolling train is inside the 950 m
+    // sighting radius immediately, then reconFlak discovers flak naturally at +1 s.
     expect(session.jumpToCheckpoint('target_run')).toBe(true);
     clearRadio(session.flow);
     expect(session.flow.discovered).toEqual(none);
     for (let i = 0; i < Math.round(0.5 / FIXED_DT); i += 1) session.step(FIXED_DT, makeInput());
-    expect(session.flow.discovered).toEqual(none);
+    expect(session.flow.discovered).toEqual({ flak: false, train: true, trucks: false, fighters: false });
+    expect(session.flow.radio?.text).toBe(RADIO_LINES.discoverTrain.text);
+    clearRadio(session.flow);
     for (let i = 0; i < Math.round(0.6 / FIXED_DT); i += 1) session.step(FIXED_DT, makeInput());
     expect(session.flow.discovered.flak).toBe(true);
     expect(session.flow.discoveryAtSec.flak).not.toBeNull();

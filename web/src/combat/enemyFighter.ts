@@ -186,6 +186,10 @@ export function stepEnemyFighter(
 
   const { firedShot } = stepEnemyFighterAI(f, playerPos, dt);
   if (firedShot) {
+    combat.stats.enemyShotsFired += 1;
+    combat.lastEnemyShotPos.x = f.pos.x;
+    combat.lastEnemyShotPos.y = f.pos.y;
+    combat.lastEnemyShotPos.z = f.pos.z;
     const fwd = forwardOf(orientationOf(f));
     spawnEnemyBullet(combat.enemyBullets, {
       x: f.pos.x + fwd.x * 4.5,

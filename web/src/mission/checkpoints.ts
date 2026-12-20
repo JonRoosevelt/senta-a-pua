@@ -50,12 +50,12 @@ function makeDefs(): CheckpointDef[] {
   return [
     def('takeoff', 'TAKEOFF', 'Decolagem', 0, { x: 0, y: 1.6, z: -690 }, { x: 0, y: 180, z: 0 }, 0, false, true, true),
     def('form_up', 'FORM_UP', 'Formação', 1, { x: 0, y: 100, z: 600 }, { x: 0, y: 180, z: 0 }, 60, true, true, true),
-    def('navigate', 'NAVIGATE', 'Navegação', 2, { x: 0, y: 100, z: 2500 }, { x: 0, y: 180, z: 0 }, 60, true, true, true),
-    // Faces -Z (yaw 0) toward the bridge (80, 2450): ~850 m out, outside the 750 m suppress gate.
-    def('target_run', 'TARGET_RUN', 'Corrida ao Alvo', 3, { x: 80, y: 100, z: 3300 }, { x: 0, y: 0, z: 0 }, 60, true, true, true),
-    def('target_identified', 'TARGET_IDENTIFIED', 'Alvo Identificado', 4, { x: 0, y: 100, z: 4000 }, { x: 0, y: 180, z: 0 }, 60, true, false, false),
-    def('attack_target', 'ATTACK_TARGET', 'Ataque ao Alvo', 5, { x: 0, y: 100, z: 4200 }, { x: 0, y: 180, z: 0 }, 60, true, false, false),
-    def('egress', 'EGRESS', 'Romper Contato', 6, { x: 0, y: 100, z: 4200 }, { x: 0, y: 0, z: 0 }, 60, true, false, false),
+    def('navigate', 'NAVIGATE', 'Navegação', 2, { x: 0, y: 100, z: 1150 }, { x: 0, y: 180, z: 0 }, 60, true, true, true),
+    // Faces +Z (yaw 180) toward the bridge (80, 2450): 850 m south, outside the 750 m suppress gate.
+    def('target_run', 'TARGET_RUN', 'Corrida ao Alvo', 3, { x: 80, y: 100, z: 1600 }, { x: 0, y: 180, z: 0 }, 60, true, true, true),
+    def('target_identified', 'TARGET_IDENTIFIED', 'Alvo Identificado', 4, { x: 80, y: 100, z: 1500 }, { x: 0, y: 180, z: 0 }, 60, true, false, false),
+    def('attack_target', 'ATTACK_TARGET', 'Ataque ao Alvo', 5, { x: 80, y: 100, z: 1800 }, { x: 0, y: 180, z: 0 }, 60, true, false, false),
+    def('egress', 'EGRESS', 'Romper Contato', 6, { x: 80, y: 145, z: 2050 }, { x: 0, y: 0, z: 0 }, 60, true, false, false),
     def('return_to_base', 'RETURN_TO_BASE', 'Retorno à Base', 7, { x: 0, y: 100, z: 1500 }, { x: 0, y: 0, z: 0 }, 60, true, false, false),
   ];
 }
@@ -83,12 +83,12 @@ export interface PhaseRespawnPose {
 const PHASE_RESPAWN: Record<MissionState, PhaseRespawnPose> = {
   TAKEOFF: { position: { x: 0, y: 1.6, z: -690 }, rotationDeg: { x: 0, y: 180, z: 0 }, speed: 0, airborne: false },
   FORM_UP: { position: { x: 0, y: 100, z: 600 }, rotationDeg: { x: 0, y: 180, z: 0 }, speed: 60, airborne: true },
-  NAVIGATE: { position: { x: 0, y: 100, z: 2500 }, rotationDeg: { x: 0, y: 180, z: 0 }, speed: 60, airborne: true },
-  TARGET_RUN: { position: { x: 80, y: 100, z: 3300 }, rotationDeg: { x: 0, y: 0, z: 0 }, speed: 60, airborne: true },
-  TARGET_RUN_ANALYSIS: { position: { x: 80, y: 120, z: 3150 }, rotationDeg: { x: 0, y: 0, z: 0 }, speed: 62, airborne: true },
-  TARGET_IDENTIFIED: { position: { x: 80, y: 130, z: 3450 }, rotationDeg: { x: 0, y: 0, z: 0 }, speed: 64, airborne: true },
-  SUPPRESS_DEFENSES: { position: { x: 80, y: 140, z: 3400 }, rotationDeg: { x: 0, y: 0, z: 0 }, speed: 64, airborne: true },
-  ATTACK_TARGET: { position: { x: 80, y: 140, z: 3350 }, rotationDeg: { x: 0, y: 0, z: 0 }, speed: 64, airborne: true },
+  NAVIGATE: { position: { x: 0, y: 100, z: 1150 }, rotationDeg: { x: 0, y: 180, z: 0 }, speed: 60, airborne: true },
+  TARGET_RUN: { position: { x: 80, y: 100, z: 1600 }, rotationDeg: { x: 0, y: 180, z: 0 }, speed: 60, airborne: true },
+  TARGET_RUN_ANALYSIS: { position: { x: 80, y: 120, z: 1500 }, rotationDeg: { x: 0, y: 180, z: 0 }, speed: 62, airborne: true },
+  TARGET_IDENTIFIED: { position: { x: 80, y: 130, z: 1600 }, rotationDeg: { x: 0, y: 180, z: 0 }, speed: 64, airborne: true },
+  SUPPRESS_DEFENSES: { position: { x: 80, y: 140, z: 1500 }, rotationDeg: { x: 0, y: 180, z: 0 }, speed: 64, airborne: true },
+  ATTACK_TARGET: { position: { x: 80, y: 140, z: 1550 }, rotationDeg: { x: 0, y: 180, z: 0 }, speed: 64, airborne: true },
   GERMAN_RESPONSE: { position: { x: 80, y: 150, z: 3300 }, rotationDeg: { x: 0, y: 0, z: 0 }, speed: 64, airborne: true },
   EGRESS: { position: { x: 80, y: 145, z: 2050 }, rotationDeg: { x: 0, y: 0, z: 0 }, speed: 64, airborne: true },
   RETURN_TO_BASE: { position: { x: 0, y: 140, z: 600 }, rotationDeg: { x: 0, y: 0, z: 0 }, speed: 60, airborne: true },

@@ -960,22 +960,30 @@ export function createItalianVillages(placements?: WorldPropPlacements): THREE.G
 
 interface RoadPathSpec {
   readonly halfWidth: number;
-  readonly hex: number;
+  readonly centerHex: number;
+  readonly shoulderHex: number;
+  readonly isStrip?: boolean;
   readonly points: ReadonlyArray<readonly [number, number]>;
 }
 
+const DIRT_PRIMARY_CENTER = 0x6a4e34;
+const DIRT_PRIMARY_SHOULDER = 0x9c815d;
+const DIRT_SECONDARY_CENTER = 0x765a3d;
+const DIRT_SECONDARY_SHOULDER = 0xa48966;
+
 const VENETO_ROAD_PATHS: ReadonlyArray<RoadPathSpec> = [
-  // Tier 1: Provincial roads (Strade Provinciali, 10.5 m, #9E937D)
+  // Primary country dirt roads (13.6 m incl. dusty verges)
   {
-    halfWidth: 5.25,
-    hex: 0x9e937d,
+    halfWidth: 6.8,
+    centerHex: DIRT_PRIMARY_CENTER,
+    shoulderHex: DIRT_PRIMARY_SHOULDER,
     points: [
-      [75, -590],
-      [115, -420],
-      [90, -140],
-      [72, 165],
-      [-45, 220],
-      [-160, 560],
+      [75, -620],
+      [105, -420],
+      [94, -140],
+      [82, 165],
+      [-35, 240],
+      [-150, 560],
       [-210, 940],
       [-235, 1340],
       [-215, 1740],
@@ -985,8 +993,41 @@ const VENETO_ROAD_PATHS: ReadonlyArray<RoadPathSpec> = [
     ],
   },
   {
-    halfWidth: 5.25,
-    hex: 0x9e937d,
+    halfWidth: 6.8,
+    centerHex: DIRT_PRIMARY_CENTER,
+    shoulderHex: DIRT_PRIMARY_SHOULDER,
+    points: [
+      [-84, -600],
+      [-105, -280],
+      [-115, 165],
+      [-115, 360],
+      [-255, 620],
+      [-340, 710],
+      [-390, 1240],
+      [-355, 1690],
+      [-455, 2020],
+      [-165, 2155],
+    ],
+  },
+  {
+    halfWidth: 6.5,
+    centerHex: DIRT_PRIMARY_CENTER,
+    shoulderHex: DIRT_PRIMARY_SHOULDER,
+    points: [
+      [94, -140],
+      [175, 190],
+      [245, 460],
+      [210, 890],
+      [310, 1360],
+      [330, 1950],
+      [210, 2165],
+      [102, 2068],
+    ],
+  },
+  {
+    halfWidth: 6.8,
+    centerHex: DIRT_PRIMARY_CENTER,
+    shoulderHex: DIRT_PRIMARY_SHOULDER,
     points: [
       [-165, 2155],
       [-440, 2110],
@@ -995,8 +1036,9 @@ const VENETO_ROAD_PATHS: ReadonlyArray<RoadPathSpec> = [
     ],
   },
   {
-    halfWidth: 5.25,
-    hex: 0x9e937d,
+    halfWidth: 6.8,
+    centerHex: DIRT_PRIMARY_CENTER,
+    shoulderHex: DIRT_PRIMARY_SHOULDER,
     points: [
       [98, 2816],
       [165, 2785],
@@ -1007,8 +1049,9 @@ const VENETO_ROAD_PATHS: ReadonlyArray<RoadPathSpec> = [
     ],
   },
   {
-    halfWidth: 5.25,
-    hex: 0x9e937d,
+    halfWidth: 6.8,
+    centerHex: DIRT_PRIMARY_CENTER,
+    shoulderHex: DIRT_PRIMARY_SHOULDER,
     points: [
       [62, 2816],
       [-110, 2730],
@@ -1016,10 +1059,79 @@ const VENETO_ROAD_PATHS: ReadonlyArray<RoadPathSpec> = [
       [-680, 2710],
     ],
   },
-  // Tier 2: Farm lanes & military spurs (Strade Bianche, 5.8 m, #B8AC92)
+  // Secondary farm dirt tracks & military spurs (9.2 m incl. dusty shoulders)
   {
-    halfWidth: 2.9,
-    hex: 0xb8ac92,
+    halfWidth: 4.6,
+    centerHex: DIRT_SECONDARY_CENTER,
+    shoulderHex: DIRT_SECONDARY_SHOULDER,
+    points: [
+      [-150, 560],
+      [45, 515],
+      [245, 460],
+    ],
+  },
+  {
+    halfWidth: 4.6,
+    centerHex: DIRT_SECONDARY_CENTER,
+    shoulderHex: DIRT_SECONDARY_SHOULDER,
+    points: [
+      [-210, 940],
+      [10, 910],
+      [210, 890],
+    ],
+  },
+  {
+    halfWidth: 4.6,
+    centerHex: DIRT_SECONDARY_CENTER,
+    shoulderHex: DIRT_SECONDARY_SHOULDER,
+    points: [
+      [-215, 1740],
+      [40, 1735],
+      [265, 1730],
+      [330, 1950],
+    ],
+  },
+  {
+    halfWidth: 4.6,
+    centerHex: DIRT_SECONDARY_CENTER,
+    shoulderHex: DIRT_SECONDARY_SHOULDER,
+    points: [
+      [-340, 710],
+      [-455, 640],
+    ],
+  },
+  {
+    halfWidth: 4.6,
+    centerHex: DIRT_SECONDARY_CENTER,
+    shoulderHex: DIRT_SECONDARY_SHOULDER,
+    points: [
+      [310, 1360],
+      [425, 1380],
+    ],
+  },
+  {
+    halfWidth: 4.6,
+    centerHex: DIRT_SECONDARY_CENTER,
+    shoulderHex: DIRT_SECONDARY_SHOULDER,
+    points: [
+      [-360, 2660],
+      [-455, 2815],
+    ],
+  },
+  {
+    halfWidth: 4.6,
+    centerHex: DIRT_SECONDARY_CENTER,
+    shoulderHex: DIRT_SECONDARY_SHOULDER,
+    points: [
+      [-235, 1340],
+      [-230, 1620],
+      [-215, 1740],
+    ],
+  },
+  {
+    halfWidth: 4.6,
+    centerHex: DIRT_SECONDARY_CENTER,
+    shoulderHex: DIRT_SECONDARY_SHOULDER,
     points: [
       [-165, 2155],
       [-45, 2195],
@@ -1027,37 +1139,27 @@ const VENETO_ROAD_PATHS: ReadonlyArray<RoadPathSpec> = [
     ],
   },
   {
-    halfWidth: 2.9,
-    hex: 0xb8ac92,
+    halfWidth: 4.6,
+    centerHex: DIRT_SECONDARY_CENTER,
+    shoulderHex: DIRT_SECONDARY_SHOULDER,
     points: [
       [270, 2745],
       [238, 2712],
     ],
   },
   {
-    halfWidth: 2.9,
-    hex: 0xb8ac92,
+    halfWidth: 4.6,
+    centerHex: DIRT_SECONDARY_CENTER,
+    shoulderHex: DIRT_SECONDARY_SHOULDER,
     points: [
-      [102, 2068],
       [210, 2165],
       [292, 2182],
     ],
   },
   {
-    halfWidth: 2.9,
-    hex: 0xb8ac92,
-    points: [
-      [90, -140],
-      [175, 190],
-      [245, 460],
-      [310, 1360],
-      [330, 1950],
-      [210, 2165],
-    ],
-  },
-  {
-    halfWidth: 2.9,
-    hex: 0xb8ac92,
+    halfWidth: 4.6,
+    centerHex: DIRT_SECONDARY_CENTER,
+    shoulderHex: DIRT_SECONDARY_SHOULDER,
     points: [
       [480, 2790],
       [560, 2960],
@@ -1066,7 +1168,9 @@ const VENETO_ROAD_PATHS: ReadonlyArray<RoadPathSpec> = [
   // Compacted dirt forward German scramble strip merged into road network (+0 DC).
   {
     halfWidth: 13.0,
-    hex: 0x8d7652,
+    centerHex: 0x7a5f40,
+    shoulderHex: 0x997f5c,
+    isStrip: true,
     points: [
       [585 + Math.sin(-0.22) * -160, 3015 + Math.cos(-0.22) * -160],
       [585 + Math.sin(-0.22) * 160, 3015 + Math.cos(-0.22) * 160],
@@ -1074,9 +1178,27 @@ const VENETO_ROAD_PATHS: ReadonlyArray<RoadPathSpec> = [
   },
 ];
 
+export function distanceToDirtRoads(x: number, z: number): number {
+  let best = Infinity;
+  for (const road of VENETO_ROAD_PATHS) {
+    const pts = road.points;
+    for (let i = 0; i < pts.length - 1; i += 1) {
+      const [ax, az] = pts[i]!;
+      const [bx, bz] = pts[i + 1]!;
+      const dx = bx - ax;
+      const dz = bz - az;
+      const lenSq = dx * dx + dz * dz;
+      const t = lenSq > 0 ? THREE.MathUtils.clamp(((x - ax) * dx + (z - az) * dz) / lenSq, 0, 1) : 0;
+      const dist = Math.hypot(x - (ax + dx * t), z - (az + dz * t)) - road.halfWidth;
+      if (dist < best) best = dist;
+    }
+  }
+  return best;
+}
+
 function sampleRoadY(x: number, z: number): number {
   const base = Math.max(samplePoValleyVisualY(x, z), samplePoValleyHeight(x, z));
-  let lift = 0.18;
+  let lift = 0.22;
   // Level-crossing grade over plain railway (z < 1900) so track and road never clip.
   if (z < 1900) {
     const railDist = Math.abs(x - railXAtZ(z));
@@ -1094,31 +1216,52 @@ function sampleRoadY(x: number, z: number): number {
 export function createWindingRoads(): THREE.Mesh {
   const positions: number[] = [];
   const colors: number[] = [];
-  const tmpCol = new THREE.Color();
+  const uvs: number[] = [];
+  const centerCol = new THREE.Color();
+  const shoulderCol = new THREE.Color();
+
+  const pushTriVert = (
+    x: number,
+    y: number,
+    z: number,
+    col: THREE.Color,
+    u: number,
+    v: number,
+  ) => {
+    positions.push(x, y, z);
+    colors.push(col.r, col.g, col.b);
+    uvs.push(u, v);
+  };
 
   for (const road of VENETO_ROAD_PATHS) {
-    tmpCol.setHex(road.hex);
+    centerCol.setHex(road.centerHex);
+    shoulderCol.setHex(road.shoulderHex);
     const pts = road.points;
-    const dense: Array<{ x: number; z: number }> = [];
+    const dense: Array<{ x: number; z: number; dist: number }> = [];
+    let accumDist = 0;
     for (let i = 0; i < pts.length - 1; i += 1) {
       const [x0, z0] = pts[i]!;
       const [x1, z1] = pts[i + 1]!;
       const segLen = Math.hypot(x1 - x0, z1 - z0);
-      const steps = Math.max(2, Math.ceil(segLen / 11));
+      const steps = Math.max(2, Math.ceil(segLen / 12));
       const start = i === 0 ? 0 : 1;
       for (let s = start; s <= steps; s += 1) {
         const t = s / steps;
         dense.push({
           x: THREE.MathUtils.lerp(x0, x1, t),
           z: THREE.MathUtils.lerp(z0, z1, t),
+          dist: accumDist + segLen * t,
         });
       }
+      accumDist += segLen;
     }
 
-    const leftX: number[] = [];
-    const leftZ: number[] = [];
-    const rightX: number[] = [];
-    const rightZ: number[] = [];
+    // 4 lateral stations across the road: outer-left (-1), roadbed-left (-0.7), roadbed-right (+0.7), outer-right (+1).
+    const uOffsets = [-1.0, -0.7, 0.7, 1.0] as const;
+    const ringX: number[][] = [];
+    const ringZ: number[][] = [];
+    const ringY: number[][] = [];
+
     for (let i = 0; i < dense.length; i += 1) {
       const prev = dense[Math.max(0, i - 1)]!;
       const next = dense[Math.min(dense.length - 1, i + 1)]!;
@@ -1128,37 +1271,51 @@ export function createWindingRoads(): THREE.Mesh {
       const nx = (-dz / len) * road.halfWidth;
       const nz = (dx / len) * road.halfWidth;
       const p = dense[i]!;
-      leftX.push(p.x - nx);
-      leftZ.push(p.z - nz);
-      rightX.push(p.x + nx);
-      rightZ.push(p.z + nz);
+      const rowX: number[] = [];
+      const rowZ: number[] = [];
+      const rowY: number[] = [];
+      for (const u of uOffsets) {
+        const vx = p.x + nx * u;
+        const vz = p.z + nz * u;
+        rowX.push(vx);
+        rowZ.push(vz);
+        rowY.push(sampleRoadY(vx, vz));
+      }
+      ringX.push(rowX);
+      ringZ.push(rowZ);
+      ringY.push(rowY);
     }
 
+    const uvScaleU = road.isStrip ? 0.0 : 1.0;
     for (let i = 0; i < dense.length - 1; i += 1) {
-      const alx = leftX[i]!;
-      const alz = leftZ[i]!;
-      const arx = rightX[i]!;
-      const arz = rightZ[i]!;
-      const blx = leftX[i + 1]!;
-      const blz = leftZ[i + 1]!;
-      const brx = rightX[i + 1]!;
-      const brz = rightZ[i + 1]!;
+      const v0 = dense[i]!.dist;
+      const v1 = dense[i + 1]!.dist;
+      for (let b = 0; b < 3; b += 1) {
+        const colL = b === 0 ? shoulderCol : centerCol;
+        const colR = b === 2 ? shoulderCol : centerCol;
+        const uL = uOffsets[b]! * uvScaleU;
+        const uR = uOffsets[b + 1]! * uvScaleU;
 
-      const yAL = sampleRoadY(alx, alz);
-      const yAR = sampleRoadY(arx, arz);
-      const yBL = sampleRoadY(blx, blz);
-      const yBR = sampleRoadY(brx, brz);
+        const ax0 = ringX[i]![b]!;
+        const ay0 = ringY[i]![b]!;
+        const az0 = ringZ[i]![b]!;
+        const ax1 = ringX[i]![b + 1]!;
+        const ay1 = ringY[i]![b + 1]!;
+        const az1 = ringZ[i]![b + 1]!;
+        const bx0 = ringX[i + 1]![b]!;
+        const by0 = ringY[i + 1]![b]!;
+        const bz0 = ringZ[i + 1]![b]!;
+        const bx1 = ringX[i + 1]![b + 1]!;
+        const by1 = ringY[i + 1]![b + 1]!;
+        const bz1 = ringZ[i + 1]![b + 1]!;
 
-      positions.push(
-        alx, yAL, alz,
-        blx, yBL, blz,
-        brx, yBR, brz,
-        alx, yAL, alz,
-        brx, yBR, brz,
-        arx, yAR, arz,
-      );
-      for (let k = 0; k < 6; k += 1) {
-        colors.push(tmpCol.r, tmpCol.g, tmpCol.b);
+        pushTriVert(ax0, ay0, az0, colL, uL, v0);
+        pushTriVert(bx0, by0, bz0, colL, uL, v1);
+        pushTriVert(bx1, by1, bz1, colR, uR, v1);
+
+        pushTriVert(ax0, ay0, az0, colL, uL, v0);
+        pushTriVert(bx1, by1, bz1, colR, uR, v1);
+        pushTriVert(ax1, ay1, az1, colR, uR, v0);
       }
     }
   }
@@ -1166,17 +1323,61 @@ export function createWindingRoads(): THREE.Mesh {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geometry.computeVertexNormals();
 
   const material = new THREE.MeshStandardMaterial({
     vertexColors: true,
-    roughness: 0.95,
+    roughness: 0.96,
     metalness: 0.0,
     flatShading: true,
     polygonOffset: true,
     polygonOffsetFactor: -1.5,
     polygonOffsetUnits: -1.5,
   });
+  material.customProgramCacheKey = () => 'veneto-dirt-road-v12';
+  material.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec2 vRoadUv;\nvarying vec3 vRoadWorld;')
+      .replace(
+        '#include <project_vertex>',
+        '#include <project_vertex>\nvRoadUv = uv;\nvRoadWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;',
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+varying vec2 vRoadUv;
+varying vec3 vRoadWorld;
+float rdHash(vec2 p) {
+  p = fract(p * vec2(127.1, 311.7));
+  p += dot(p, p + 34.5);
+  return fract(p.x * p.y);
+}
+float rdNoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(rdHash(i), rdHash(i + vec2(1.0, 0.0)), u.x),
+    mix(rdHash(i + vec2(0.0, 1.0)), rdHash(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+float absU = abs(vRoadUv.x);
+float rutWobble = (rdNoise(vec2(vRoadUv.y * 0.035, 1.7)) - 0.5) * 0.08;
+float rutMask = exp(-pow((absU - (0.34 + rutWobble)) / 0.13, 2.0)) * step(0.01, absU);
+float crownLift = (1.0 - smoothstep(0.0, 0.18, absU)) * 0.08 * step(0.01, absU);
+float dirtPatch = (rdNoise(vRoadWorld.xz * 0.045) - 0.5) * 0.16;
+float camDist = length(cameraPosition - vRoadWorld);
+float grain = (rdNoise(vRoadWorld.xz * 0.42) - 0.5) * 0.09 * (1.0 - smoothstep(250.0, 1100.0, camDist));
+diffuseColor.rgb *= (1.0 - rutMask * 0.24 + crownLift + dirtPatch + grain);`,
+      );
+  };
 
   const mesh = new THREE.Mesh(geometry, material);
   mesh.name = 'veneto_road_network';

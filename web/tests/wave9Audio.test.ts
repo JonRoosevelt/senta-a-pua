@@ -30,26 +30,26 @@ interface NodeChildProcessSubset {
 
 // Luz's ffprobe table (wave9-audio-luz.md) used only if ffprobe is unavailable on the host.
 const MANIFEST_RADIO_DURATIONS: Readonly<Record<string, number>> = {
-  takeoff: 9.38,
-  form_up: 2.55,
-  navigate: 4.31,
-  target_run: 2.52,
-  suppress: 4.33,
-  attack: 3.69,
-  first_hit: 3.59,
-  german_response: 8.32,
-  egress: 4.24,
-  return_to_base: 3.98,
-  flak_cleared: 2.89,
-  fighter_down: 2.12,
-  trucks_fleeing: 3.07,
-  recon_smoke: 3.15,
-  recon_flak: 3.51,
-  wing_target: 2.36,
-  wing_flak: 3.93,
-  discover_train: 2.79,
-  discover_fighter: 3.13,
-  out_of_bounds: 6.36,
+  takeoff: 8.31,
+  form_up: 2.89,
+  navigate: 3.54,
+  target_run: 2.73,
+  suppress: 3.79,
+  attack: 2.69,
+  first_hit: 3.37,
+  german_response: 6.75,
+  egress: 3.92,
+  return_to_base: 3.24,
+  flak_cleared: 3.02,
+  fighter_down: 2.35,
+  trucks_fleeing: 3.45,
+  recon_smoke: 3.48,
+  recon_flak: 4.01,
+  wing_target: 2.63,
+  wing_flak: 4.14,
+  discover_train: 3.07,
+  discover_fighter: 3.40,
+  out_of_bounds: 4.55,
 };
 
 async function loadNodeModules(): Promise<{ fs: NodeFsSubset; cp: NodeChildProcessSubset | null }> {
@@ -105,14 +105,14 @@ describe('Wave 9 radio VO and SFX assets', () => {
       expect(line.durationSec).toBeGreaterThanOrEqual(actual);
       expect(line.durationSec).toBeLessThanOrEqual(actual + 0.5);
     }
-    expect(totalBytes).toBe(493_044);
+    expect(totalBytes).toBe(463_812);
     expect(new Set(Object.values(RADIO_AUDIO_MANIFEST)).size).toBe(20);
   });
 
-  it('ships the 5 CC0 combat SFX MP3s under web/public/audio/sfx/ within the 350 KB budget', async () => {
+  it('ships the 8 CC0 combat/spatial SFX MP3s under web/public/audio/sfx/ within the 350 KB budget', async () => {
     const { fs } = await loadNodeModules();
     const entries = Object.entries(SFX_AUDIO_MANIFEST);
-    expect(entries).toHaveLength(5);
+    expect(entries).toHaveLength(8);
     let totalBytes = 0;
     for (const [, path] of entries) {
       expect(path.startsWith('/audio/sfx/')).toBe(true);
@@ -123,10 +123,13 @@ describe('Wave 9 radio VO and SFX assets', () => {
       expect(bytes).toBeGreaterThan(4_000);
       totalBytes += bytes;
     }
-    expect(totalBytes).toBe(78_903);
+    expect(totalBytes).toBe(168_689);
     expect(totalBytes).toBeLessThanOrEqual(350_000);
     const files = fs.readdirSync(new URL('../public/audio/sfx/', import.meta.url)).filter((f) => f.endsWith('.mp3'));
     expect(files.sort()).toEqual([
+      'bf109_engine.mp3',
+      'bomb_whistle.mp3',
+      'enemy_cannon.mp3',
       'explosion_heavy.mp3',
       'explosion_medium.mp3',
       'flak_burst.mp3',

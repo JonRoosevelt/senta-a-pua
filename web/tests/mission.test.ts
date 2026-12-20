@@ -25,6 +25,7 @@ import {
   type AimCandidate,
 } from '../src/combat/weapons.ts';
 import { FIXED_DT } from '../src/core/clock.ts';
+import { WORLD_CONFIG } from '../src/core/config.ts';
 import { createFlightInput, type FlightInput } from '../src/core/input.ts';
 import { createRng } from '../src/core/rng.ts';
 import { createInitialGameState, type GameState } from '../src/core/state.ts';
@@ -117,7 +118,7 @@ function flyToNavigate(session: MissionSession): void {
 }
 
 function flyToTargetRun(session: MissionSession): void {
-  teleportAir(session, 0, 100, 3500, 180);
+  teleportAir(session, 0, 100, 1600, 180);
   stepFor(session, 0.1, makeInput());
 }
 
@@ -163,36 +164,39 @@ describe('Mission 1 flow state machine (full arc)', () => {
     expect(flow.radio?.text).toBe(RADIO_LINES.navigate.text);
     clearRadio(flow);
 
-    // NAVIGATE: radius 200 around IP (0, 80, 3500).
-    player.pos = { x: 0, y: 80, z: 3500 - 200.4 };
+    // NAVIGATE: radius 200 around IP (0, 80, 1600), south of the bridge.
+    player.pos = { x: 0, y: 80, z: 1600 - 200.4 };
     expect(transition()).toBeNull();
-    player.pos = { x: 0, y: 80, z: 3500 - 200 };
+    player.pos = { x: 0, y: 80, z: 1600 - 200 };
     expect(transition()).toBe('TARGET_RUN');
     expect(state.mission.stateLabel).toBe('Corrida ao Alvo');
-    expect(flow.radio?.text).toBe(RADIO_LINES.targetRun.text);
+    // Entering the IP radius also brings the rolling train inside the 950 m sighting radius, so its
+    // callout takes the radio slot and the target-run cue queues right behind it.
+    expect(flow.radio?.text).toBe(RADIO_LINES.discoverTrain.text);
+    expect(flow.queuedRadio.some((q) => q.id === RADIO_LINES.targetRun.id)).toBe(true);
     clearRadio(flow);
 
-    // TARGET_RUN: a point 1352 m from the bridge stays put, as does the natural entry
-    // point (~854 m from the bridge) and the spawn (80,100,3300) at 850 m.
-    player.pos = { x: 0, y: 100, z: 3800 };
+    // TARGET_RUN: natural northbound entry (z = 1400, ~1053 m south of the bridge) stays put, as does
+    // the restored spawn (80, 100, 1600) at 850 m; crossing the 750 m southern gate suppresses.
+    player.pos = { x: 0, y: 100, z: 1400 };
     expect(transition()).toBeNull();
     expect(transition()).toBeNull();
-    player.pos = { x: 0, y: 100, z: 3300 };
+    player.pos = { x: 80, y: 100, z: 1600 };
     expect(transition()).toBeNull();
-    player.pos = { x: 80, y: 100, z: 2450 + 751 };
+    player.pos = { x: 80, y: 100, z: 2450 - 751 };
     expect(transition()).toBeNull();
-    player.pos = { x: 80, y: 100, z: 2450 + 750 };
+    player.pos = { x: 80, y: 100, z: 2450 - 750 };
     expect(transition()).toBe('SUPPRESS_DEFENSES');
     expect(state.mission.stateLabel).toBe('Supressão das Defesas');
     expect(flow.radio?.text).toBe(RADIO_LINES.suppress.text);
     clearRadio(flow);
 
     // SUPPRESS_DEFENSES: far from bridge with 0 Flak down stays; 651 m stays; 650 commits.
-    player.pos = { x: 80, y: 100, z: 2450 + 2000 };
+    player.pos = { x: 80, y: 100, z: 2450 - 2000 };
     expect(transition()).toBeNull();
-    player.pos = { x: 80, y: 100, z: 2450 + 651 };
+    player.pos = { x: 80, y: 100, z: 2450 - 651 };
     expect(transition()).toBeNull();
-    player.pos = { x: 80, y: 100, z: 2450 + 650 };
+    player.pos = { x: 80, y: 100, z: 2450 - 650 };
     expect(transition()).toBe('ATTACK_TARGET');
     expect(state.mission.stateLabel).toBe('Ataque ao Alvo');
     expect(flow.radio?.text).toBe(RADIO_LINES.attack.text);
@@ -338,6 +342,89 @@ function stepForFlow(flow: MissionFlowState, state: GameState, combat: ReturnTyp
   for (let i = 0; i < steps; i += 1) stepMissionFlow(flow, state, combat, FIXED_DT);
 }
 
+describe('Wave 12 Piave approach geometry (south-to-north IP)', () => {
+  it('orders formation, IP, and bridge strictly south to north inside the operations area', () => {
+    const { formationPoint, ipPoint, piaveBridgePos } = WORLD_CONFIG.landmarks;
+    expect(formationPoint.z).toBeLessThan(ipPoint.z);
+    expect(ipPoint.z).toBeLessThan(piaveBridgePos.z);
+    expect(ipPoint).toEqual({ x: 0, y: 80, z: 1600 });
+    expect(ipPoint.z).toBeLessThanOrEqual(WORLD_CONFIG.operationsArea.maxZ - 2000);
+  });
+
+  it('reaches TARGET_RUN, SUPPRESS_DEFENSES and ATTACK_TARGET on natural northbound flight without overshooting the bridge', () => {
+    const { state, session } = makeSession();
+    session.newGame();
+    session.launchMission();
+    state.mission.invincible = true;
+    const player = state.player;
+    const bridge = WORLD_CONFIG.landmarks.piaveBridgePos;
+    const maxZ = WORLD_CONFIG.operationsArea.maxZ;
+
+    teleportAir(session, 0, 40, 300, 180);
+    stepFor(session, 0.1, makeInput());
+    expect(session.flow.state).toBe('FORM_UP');
+
+    teleportAir(session, 0, 100, WORLD_CONFIG.landmarks.formationPoint.z, 180);
+    stepFor(session, 0.1, makeInput());
+    expect(session.flow.state).toBe('NAVIGATE');
+
+    let z = 1100;
+    for (let i = 0; i < 900 && session.flow.state === 'NAVIGATE'; i += 1) {
+      z += 60 * FIXED_DT;
+      teleportAir(session, 0, 100, z, 180);
+      session.step(FIXED_DT, makeInput());
+    }
+    expect(session.flow.state).toBe('TARGET_RUN');
+    expect(session.flow.reconSmokeCuePlayed).toBe(true);
+    expect(player.pos.z).toBeGreaterThan(WORLD_CONFIG.landmarks.formationPoint.z);
+    expect(player.pos.z).toBeLessThan(bridge.z);
+    expect(player.pos.z).toBeLessThan(maxZ);
+
+    const targetRunZ = player.pos.z;
+    for (let i = 0; i < 900 && session.flow.state === 'TARGET_RUN'; i += 1) {
+      z += 60 * FIXED_DT;
+      teleportAir(session, 0, 100, z, 180);
+      session.step(FIXED_DT, makeInput());
+    }
+    expect(session.flow.state).toBe('SUPPRESS_DEFENSES');
+    expect(player.pos.z).toBeGreaterThan(targetRunZ);
+    expect(player.pos.z).toBeLessThan(bridge.z);
+    expect(player.pos.z).toBeLessThan(maxZ);
+
+    damageFlak(session.combat, session.combat.flaks[0]!, 999);
+    damageFlak(session.combat, session.combat.flaks[1]!, 999);
+    z += 60 * FIXED_DT;
+    teleportAir(session, 0, 100, z, 180);
+    session.step(FIXED_DT, makeInput());
+    expect(session.flow.state).toBe('ATTACK_TARGET');
+    expect(player.pos.z).toBeLessThan(bridge.z);
+    expect(player.pos.z).toBeLessThan(maxZ);
+  });
+
+  it('keeps a restored target_run checkpoint in TARGET_RUN facing the bridge from 850 m south', () => {
+    const { state, session } = makeSession();
+    session.newGame();
+    session.launchMission();
+    state.mission.invincible = true;
+    expect(session.jumpToCheckpoint('target_run')).toBe(true);
+    const bridge = WORLD_CONFIG.landmarks.piaveBridgePos;
+    expect(state.player.pos.x).toBe(80);
+    expect(state.player.pos.z).toBe(1600);
+    expect(state.player.rotationDeg.y).toBe(180);
+    expect(2450 - state.player.pos.z).toBe(850);
+    expect(
+      Math.hypot(state.player.pos.x - bridge.x, state.player.pos.z - bridge.z),
+    ).toBeGreaterThan(750);
+
+    session.step(FIXED_DT, makeInput());
+    expect(session.flow.state).toBe('TARGET_RUN');
+    for (let i = 0; i < Math.round(0.9 / FIXED_DT); i += 1) session.step(FIXED_DT, makeInput());
+    expect(session.flow.state).toBe('TARGET_RUN');
+    expect(state.player.pos.z).toBeGreaterThan(1600);
+    expect(state.player.pos.z).toBeLessThan(bridge.z);
+  });
+});
+
 describe('MissionSession full-loop playthrough with timed train & truck events', () => {
   it('flies takeoff -> debrief with real controls, autosaves and timed dynamic events', () => {
     const { state, session, storage, mgr } = makeSession();
@@ -402,7 +489,12 @@ describe('MissionSession full-loop playthrough with timed train & truck events',
     recordState();
     expect(state.mission.state).toBe('TARGET_RUN');
     expect(state.mission.stateLabel).toBe('Corrida ao Alvo');
-    expect(session.flow.radio?.text).toBe(RADIO_LINES.targetRun.text);
+    let sawTargetRunCue = session.flow.radio?.text === RADIO_LINES.targetRun.text;
+    for (let i = 0; i < Math.round(4 / FIXED_DT) && !sawTargetRunCue; i += 1) {
+      session.step(FIXED_DT, flightBot());
+      if (session.flow.radio?.text === RADIO_LINES.targetRun.text) sawTargetRunCue = true;
+    }
+    expect(sawTargetRunCue).toBe(true);
     // Autosaves happened for each natural transition.
     expect(mgr.getLastCheckpoint()).toBe('target_run');
     expect(storage.keys()).toEqual(['senta_a_pua_save.v1']);
@@ -1116,8 +1208,8 @@ describe('F9 debug jump invariants (jumpToCheckpoint)', () => {
 
     const cases: Array<{ id: string; state: string; label: string; pos: [number, number, number]; ground: boolean }> = [
       { id: 'form_up', state: 'FORM_UP', label: 'Formação', pos: [0, 100, 600], ground: false },
-      { id: 'navigate', state: 'NAVIGATE', label: 'Navegação', pos: [0, 100, 2500], ground: false },
-      { id: 'target_run', state: 'TARGET_RUN', label: 'Corrida ao Alvo', pos: [80, 100, 3300], ground: false },
+      { id: 'navigate', state: 'NAVIGATE', label: 'Navegação', pos: [0, 100, 1150], ground: false },
+      { id: 'target_run', state: 'TARGET_RUN', label: 'Corrida ao Alvo', pos: [80, 100, 1600], ground: false },
       { id: 'takeoff', state: 'TAKEOFF', label: 'Decolagem', pos: [0, 1.6, -690], ground: true },
       { id: 'form_up', state: 'FORM_UP', label: 'Formação', pos: [0, 100, 600], ground: false },
       { id: 'form_up', state: 'FORM_UP', label: 'Formação', pos: [0, 100, 600], ground: false },
@@ -1164,12 +1256,12 @@ describe('F9 debug jump invariants (jumpToCheckpoint)', () => {
     expect(session.combat.train.started).toBe(true);
     expect(session.combat.train.loco.pos.z).toBeGreaterThan(TRAIN_CONFIG.startLocoZ);
     expect(jump('target_run')).toBe(true);
-    // Spawn faces -Z toward the bridge (80, 2450), ~850 m out and closing.
-    expect(state.player.rotationDeg.y).toBeCloseTo(0, 3);
-    expect(state.player.pos.z).toBeCloseTo(3300, 3);
+    // Spawn faces +Z toward the bridge (80, 2450), 850 m south and closing.
+    expect(state.player.rotationDeg.y).toBeCloseTo(180, 3);
+    expect(state.player.pos.z).toBeCloseTo(1600, 3);
     session.step(FIXED_DT, makeInput());
     expect(session.flow.state).toBe('TARGET_RUN');
-    expect(state.player.pos.z).toBeLessThan(3300);
+    expect(state.player.pos.z).toBeGreaterThan(1600);
     expect(session.combat.train.started).toBe(true);
     expect(session.combat.train.loco.pos.z).toBeGreaterThan(TRAIN_CONFIG.startLocoZ);
     expect(session.combat.train.escaped).toBe(false);

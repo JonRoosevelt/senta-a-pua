@@ -103,7 +103,7 @@ function flyToNavigate(session: MissionSession): void {
 }
 
 function flyToTargetRun(session: MissionSession): void {
-  teleportAir(session, 0, 100, 3500, 180);
+  teleportAir(session, 0, 100, 1600, 180);
   stepFor(session, 0.1, makeInput());
 }
 
@@ -393,12 +393,12 @@ describe('Mission progress persistence (Wave 4a)', () => {
       expect(Number.isFinite(pose.rotationDeg.y)).toBe(true);
       expect(Number.isFinite(pose.rotationDeg.z)).toBe(true);
     }
-    // Northbound phases fly +Z (yaw 180); attack and egress phases fly -Z (yaw 0).
+    // South-to-north approach phases fly +Z (yaw 180); egress/return phases fly -Z (yaw 0).
     expect(getPhaseRespawn('FORM_UP').rotationDeg.y).toBe(180);
     expect(getPhaseRespawn('NAVIGATE').rotationDeg.y).toBe(180);
-    expect(getPhaseRespawn('TARGET_RUN').rotationDeg.y).toBe(0);
-    expect(getPhaseRespawn('SUPPRESS_DEFENSES').rotationDeg.y).toBe(0);
-    expect(getPhaseRespawn('ATTACK_TARGET').rotationDeg.y).toBe(0);
+    expect(getPhaseRespawn('TARGET_RUN').rotationDeg.y).toBe(180);
+    expect(getPhaseRespawn('SUPPRESS_DEFENSES').rotationDeg.y).toBe(180);
+    expect(getPhaseRespawn('ATTACK_TARGET').rotationDeg.y).toBe(180);
     expect(getPhaseRespawn('GERMAN_RESPONSE').rotationDeg.y).toBe(0);
     expect(getPhaseRespawn('EGRESS').rotationDeg.y).toBe(0);
     expect(getPhaseRespawn('RETURN_TO_BASE').rotationDeg.y).toBe(0);
@@ -441,7 +441,7 @@ describe('Mission progress persistence (Wave 4a)', () => {
     expect(state.player.pos.x).toBeCloseTo(pose.position.x, 3);
     expect(state.player.pos.y).toBeCloseTo(pose.position.y, 3);
     expect(state.player.pos.z).toBeCloseTo(pose.position.z, 3);
-    expect(state.player.rotationDeg.y).toBeCloseTo(0, 3);
+    expect(state.player.rotationDeg.y).toBeCloseTo(pose.rotationDeg.y, 3);
     expect(state.player.speed).toBeCloseTo(pose.speed, 3);
     expect(state.player.isOnGround).toBe(false);
     expect(session.combat.pillars[0]!.destroyed).toBe(true);

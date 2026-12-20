@@ -72,7 +72,7 @@ function completeMissionOne(session: MissionSession, state: GameState): void {
   expect(session.flow.state).toBe('FORM_UP');
   holdStep(session, 0, 80, 975.778, 180, 0.2);
   expect(session.flow.state).toBe('NAVIGATE');
-  holdStep(session, 0, 80, 3500, 180, 0.2);
+  holdStep(session, 0, 80, 1600, 180, 0.2);
   expect(session.flow.state).toBe('TARGET_RUN');
 
   damagePillar(session.combat, session.combat.pillars[0]!, 999, 'bomb');

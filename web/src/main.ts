@@ -689,6 +689,14 @@ function boot(): void {
       dead: state.player.isDead,
       running: state.mission.screen === 'mission' && !paused,
     });
+    sound.updateSpatialEngines(
+      state.player.pos,
+      state.player.rotationDeg,
+      state.player.velocity,
+      session.combat.wingmen,
+      session.combat.fighter,
+      state.mission.screen === 'mission' && !paused && !state.player.isDead,
+    );
 
     if (!contextLost) {
       renderer.render(world.scene, camera);

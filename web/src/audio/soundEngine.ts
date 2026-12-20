@@ -1,4 +1,5 @@
 import type { ExplosionKind } from '../combat/targets.ts';
+import type { Vec3 } from '../core/state.ts';
 import { RADIO_LINES } from '../mission/missionFlow.ts';
 import type { SimEvent } from '../mission/session.ts';
 import {
@@ -8,6 +9,19 @@ import {
   type SfxKey,
 } from './radioManifest.ts';
 import { RADIO_STOP_FADE_SEC, RadioQueue, type RadioQueueClip } from './radioQueue.ts';
+import {
+  BOMB_WHISTLE_GAIN,
+  BOMB_WHISTLE_RATE_MAX,
+  BOMB_WHISTLE_RATE_MIN,
+  WINGMAN_BASE_RATES,
+  distanceBetween,
+  enemyCannonGain,
+  fighterDopplerPlaybackRate,
+  listenerFrameFromEulerDeg,
+  stereoPan,
+  wingmanPropGain,
+  type ListenerFrame,
+} from './spatial.ts';
 
 interface EngineNodes {
   masterGain: GainNode;
@@ -36,6 +50,38 @@ export interface EngineUpdate {
   running: boolean;
 }
 
+export interface SpatialWingmanInput {
+  id: string;
+  pos: Vec3;
+  active: boolean;
+}
+
+export interface SpatialFighterInput {
+  active: boolean;
+  alive: boolean;
+  pos: Vec3;
+  velocity: Vec3;
+  speed: number;
+}
+
+interface FighterAudioNodes {
+  source: AudioBufferSourceNode;
+  panner: PannerNode;
+  gain: GainNode;
+}
+
+interface WingmanAudioNodes {
+  source: AudioBufferSourceNode;
+  panner: StereoPannerNode | null;
+  gain: GainNode;
+  slotIndex: number;
+}
+
+interface BombWhistleState {
+  src: AudioBufferSourceNode;
+  gain: GainNode;
+}
+
 export interface VoiceoverCallbacks {
   onEnded?: () => void;
   onBlocked?: () => void;
@@ -61,6 +107,10 @@ const RADIO_FADE_RELEASE_SEC = 0.045;
 const HOLD_WINDOW_SEC = 0.2;
 const BURST_RETRIGGER_SEC = 0.85;
 const BURST_OVERLAP_SEC = 0.04;
+const FIGHTER_PANNER_REF_DISTANCE = 55;
+const FIGHTER_PANNER_MAX_DISTANCE = 1200;
+const FIGHTER_PANNER_ROLLOFF = 1.15;
+const SPATIAL_SMOOTH_SEC = 0.08;
 
 function createWarmSaturationCurve(): Float32Array<ArrayBuffer> {
   const samples = 256;
@@ -87,6 +137,17 @@ export class SoundEngine {
   private radioQueue = new RadioQueue();
   private radioSource: { id: string; src: AudioBufferSourceNode; gain: GainNode } | null = null;
   private gunBurst: { src: AudioBufferSourceNode; gain: GainNode; startedAt: number } | null = null;
+  private bombWhistle: BombWhistleState | null = null;
+  private listener: ListenerFrame | null = null;
+  private spatialRunning = false;
+  private fighterAudio: FighterAudioNodes | null = null;
+  private fighterState: { active: boolean; pos: Vec3; rate: number } = {
+    active: false,
+    pos: { x: 0, y: 0, z: 0 },
+    rate: 1,
+  };
+  private wingmanAudio = new Map<string, WingmanAudioNodes>();
+  private wingmanState = new Map<string, { active: boolean; pos: Vec3 }>();
   private lastVolleyAt = -1;
   private consecutiveVolleys = 0;
   private lastAudioTime: number | null = null;
@@ -123,7 +184,10 @@ export class SoundEngine {
     this.paused = paused;
     this.radioQueue.setPaused(paused);
     this.flushRadioEvents();
-    if (paused) this.releaseGunBurst(RADIO_FADE_RELEASE_SEC);
+    if (paused) {
+      this.releaseGunBurst(RADIO_FADE_RELEASE_SEC);
+      this.stopBombWhistle(RADIO_FADE_RELEASE_SEC);
+    }
     const ctx = this.ctx;
     if (!ctx) return;
     try {
@@ -133,6 +197,7 @@ export class SoundEngine {
       // ignore
     }
     this.applyEngine(0.05);
+    this.applySpatial(0.05);
   }
 
   toggleMute(): boolean {
@@ -299,6 +364,8 @@ export class SoundEngine {
       this.pinkNoiseBuffer = this.buildPinkNoiseBuffer(ctx);
       this.engine = this.buildEngine(ctx, master);
       this.applyEngine(0.05);
+      if (this.listener) this.applyListener(this.listener);
+      this.applySpatial(0.05);
       this.loadSamples(ctx);
       if (this.paused) void ctx.suspend().catch(() => undefined);
       else if (ctx.state === 'suspended') void ctx.resume().catch(() => undefined);
@@ -313,7 +380,11 @@ export class SoundEngine {
     if (this.samplesLoadStarted || typeof fetch !== 'function') return;
     this.samplesLoadStarted = true;
     for (const key of Object.keys(SFX_AUDIO_MANIFEST) as SfxKey[]) {
-      void this.loadBuffer(ctx, resolveAudioUrl(SFX_AUDIO_MANIFEST[key]), this.sfxBuffers, key);
+      void this.loadBuffer(ctx, resolveAudioUrl(SFX_AUDIO_MANIFEST[key]), this.sfxBuffers, key).then(
+        (buffer) => {
+          if (buffer && key === 'bf109Engine') this.attachFighterEngine(ctx, buffer);
+        },
+      );
     }
     for (const [id, path] of Object.entries(RADIO_AUDIO_MANIFEST)) {
       void this.loadRadioBuffer(id, path);
@@ -369,6 +440,7 @@ export class SoundEngine {
       if (this.ctx !== ctx || !this.engine) return;
       this.propBuffer = decoded;
       this.attachPropLoop(ctx, this.engine, decoded);
+      this.attachWingmanEngines(ctx, decoded);
       this.applyEngine(0.14);
     } catch {
       // Warm synthesized radial + pink-noise wash layers continue seamlessly on decode/network error.
@@ -543,6 +615,7 @@ export class SoundEngine {
 
     if (this.propBuffer) {
       this.attachPropLoop(ctx, nodes, this.propBuffer);
+      this.attachWingmanEngines(ctx, this.propBuffer, nodes.duckGain);
     }
     return nodes;
   }
@@ -551,6 +624,196 @@ export class SoundEngine {
     this.engineState = { ...state };
     this.applyEngine(0.09);
     this.tickAudio();
+  }
+
+  updateSpatialEngines(
+    playerPos: Vec3,
+    playerRotationDeg: Vec3,
+    playerVelocity: Vec3,
+    wingmen: readonly SpatialWingmanInput[],
+    fighter: SpatialFighterInput | null,
+    running = true,
+  ): void {
+    this.spatialRunning = running;
+    const listener = listenerFrameFromEulerDeg(playerPos, playerRotationDeg, playerVelocity);
+    this.listener = listener;
+    const fighterActive = Boolean(fighter && fighter.active && fighter.alive);
+    let rate = 1;
+    if (fighterActive && fighter) {
+      rate = fighterDopplerPlaybackRate(listener, fighter.pos, fighter.velocity, fighter.speed);
+    }
+    this.fighterState = {
+      active: fighterActive,
+      pos: fighter ? { x: fighter.pos.x, y: fighter.pos.y, z: fighter.pos.z } : { x: 0, y: 0, z: 0 },
+      rate,
+    };
+    this.wingmanState.clear();
+    for (const w of wingmen) {
+      this.wingmanState.set(w.id, {
+        active: w.active,
+        pos: { x: w.pos.x, y: w.pos.y, z: w.pos.z },
+      });
+    }
+    this.applyListener(listener);
+    this.applySpatial();
+  }
+
+  private attachFighterEngine(ctx: AudioContext, buffer: AudioBuffer): void {
+    if (this.ctx !== ctx || this.fighterAudio) return;
+    const master = this.master;
+    if (!master || typeof ctx.createPanner !== 'function') return;
+    try {
+      const panner = ctx.createPanner();
+      try {
+        panner.panningModel = 'HRTF';
+      } catch {
+        panner.panningModel = 'equalpower';
+      }
+      panner.distanceModel = 'inverse';
+      panner.refDistance = FIGHTER_PANNER_REF_DISTANCE;
+      panner.maxDistance = FIGHTER_PANNER_MAX_DISTANCE;
+      panner.rolloffFactor = FIGHTER_PANNER_ROLLOFF;
+      if (panner.positionX) {
+        panner.positionX.value = 0;
+        panner.positionY.value = 0;
+        panner.positionZ.value = 0;
+      } else if (typeof panner.setPosition === 'function') {
+        panner.setPosition(0, 0, 0);
+      }
+      const gain = ctx.createGain();
+      gain.gain.value = 0;
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      src.loop = true;
+      src.playbackRate.value = this.fighterState.rate;
+      src.connect(panner);
+      panner.connect(gain);
+      gain.connect(this.engine?.duckGain ?? master);
+      src.start();
+      this.fighterAudio = { source: src, panner, gain };
+      this.applySpatial(0.02);
+    } catch {
+      // ignore
+    }
+  }
+
+  private attachWingmanEngines(ctx: AudioContext, buffer: AudioBuffer, bus?: AudioNode): void {
+    if (this.ctx !== ctx) return;
+    const output = bus ?? this.engine?.duckGain ?? this.master;
+    if (!output) return;
+    const ids = ['wing2', 'wing3'];
+    for (let i = 0; i < ids.length; i += 1) {
+      const id = ids[i]!;
+      if (this.wingmanAudio.has(id)) continue;
+      try {
+        const src = ctx.createBufferSource();
+        src.buffer = buffer;
+        src.loop = true;
+        src.playbackRate.value = WINGMAN_BASE_RATES[i] ?? 1;
+        const gain = ctx.createGain();
+        gain.gain.value = 0;
+        let panner: StereoPannerNode | null = null;
+        if (typeof ctx.createStereoPanner === 'function') {
+          panner = ctx.createStereoPanner();
+          panner.pan.value = 0;
+          src.connect(panner);
+          panner.connect(gain);
+        } else {
+          src.connect(gain);
+        }
+        gain.connect(output);
+        src.start();
+        this.wingmanAudio.set(id, { source: src, panner, gain, slotIndex: i });
+      } catch {
+        // ignore
+      }
+    }
+    this.applySpatial(0.02);
+  }
+
+  private applyListener(listener: ListenerFrame): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    try {
+      const l = ctx.listener;
+      const t = ctx.currentTime;
+      if (l.positionX) {
+        l.positionX.setTargetAtTime(listener.pos.x, t, 0.02);
+        l.positionY.setTargetAtTime(listener.pos.y, t, 0.02);
+        l.positionZ.setTargetAtTime(listener.pos.z, t, 0.02);
+        l.forwardX.setTargetAtTime(listener.forward.x, t, 0.02);
+        l.forwardY.setTargetAtTime(listener.forward.y, t, 0.02);
+        l.forwardZ.setTargetAtTime(listener.forward.z, t, 0.02);
+        l.upX.setTargetAtTime(listener.up.x, t, 0.02);
+        l.upY.setTargetAtTime(listener.up.y, t, 0.02);
+        l.upZ.setTargetAtTime(listener.up.z, t, 0.02);
+      } else if (typeof l.setPosition === 'function' && typeof l.setOrientation === 'function') {
+        l.setPosition(listener.pos.x, listener.pos.y, listener.pos.z);
+        l.setOrientation(
+          listener.forward.x,
+          listener.forward.y,
+          listener.forward.z,
+          listener.up.x,
+          listener.up.y,
+          listener.up.z,
+        );
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  private setPannerPosition(panner: PannerNode, pos: Vec3, t: number): void {
+    try {
+      if (panner.positionX) {
+        panner.positionX.setTargetAtTime(pos.x, t, 0.03);
+        panner.positionY.setTargetAtTime(pos.y, t, 0.03);
+        panner.positionZ.setTargetAtTime(pos.z, t, 0.03);
+      } else if (typeof panner.setPosition === 'function') {
+        panner.setPosition(pos.x, pos.y, pos.z);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  private applySpatial(smooth = SPATIAL_SMOOTH_SEC): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    const active = this.spatialRunning && !this.paused;
+    const fighter = this.fighterAudio;
+    if (fighter) {
+      try {
+        const target = active && this.fighterState.active ? 1 : 0;
+        fighter.gain.gain.setTargetAtTime(target, t, target > 0 ? 0.08 : 0.2);
+        fighter.source.playbackRate.setTargetAtTime(this.fighterState.rate, t, 0.08);
+        this.setPannerPosition(fighter.panner, this.fighterState.pos, t);
+      } catch {
+        // ignore
+      }
+    }
+    for (const [id, nodes] of this.wingmanAudio) {
+      const state = this.wingmanState.get(id);
+      const on = active && Boolean(state?.active);
+      let gain = 0;
+      let pan = 0;
+      if (on && state && this.listener) {
+        const dist = distanceBetween(this.listener.pos, state.pos);
+        gain = wingmanPropGain(dist, nodes.slotIndex);
+        pan = stereoPan(this.listener, state.pos);
+      }
+      try {
+        nodes.gain.gain.setTargetAtTime(gain, t, on ? smooth : 0.2);
+        if (nodes.panner) nodes.panner.pan.setTargetAtTime(pan, t, 0.06);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  private panFor(pos: Vec3): number {
+    return this.listener ? stereoPan(this.listener, pos) : 0;
   }
 
   private tickAudio(): void {
@@ -622,17 +885,22 @@ export class SoundEngine {
         case 'volley':
           this.playVolley();
           break;
+        case 'enemy_fire':
+          this.playEnemyCannon(event.pos, event.distance ?? 0);
+          break;
         case 'bomb_drop':
           this.playBombWhistle();
           break;
         case 'explosion': {
           const distance = event.distance ?? 0;
+          const pan = event.pos ? this.panFor(event.pos) : 0;
+          if (event.kind === 'bomb' || event.kind === 'pillar') this.stopBombWhistle(0.14);
           if (event.kind === 'flak') {
-            if (!this.playFlakSample(distance)) this.playFlakBurst();
+            if (!this.playFlakSample(distance, pan)) this.playFlakBurst(0.62, pan);
           } else if (event.kind === 'flak_hit') {
-            if (!this.playExplosionSample(event.kind, distance)) this.playFlakBurst(0.88);
-          } else if (!this.playExplosionSample(event.kind, distance)) {
-            this.playExplosion(event.kind === 'truck' ? 0.72 : 1.05);
+            if (!this.playExplosionSample(event.kind, distance, pan)) this.playFlakBurst(0.88, pan);
+          } else if (!this.playExplosionSample(event.kind, distance, pan)) {
+            this.playExplosion(event.kind === 'truck' ? 0.72 : 1.05, pan);
           }
           break;
         }
@@ -640,12 +908,15 @@ export class SoundEngine {
           this.submitRadio(event.id, event.serial);
           break;
         case 'player_crash':
+          this.stopBombWhistle(0.1);
           if (!this.playExplosionSample('player', 0)) this.playExplosion(1.25);
           break;
         case 'mission_complete':
+          this.stopBombWhistle(0.15);
           this.playFanfare();
           break;
         case 'game_over':
+          this.stopBombWhistle(0.1);
           this.playTone('triangle', 220, 110, 0.9, 0.16, 0);
           break;
         case 'ui_confirm':
@@ -758,6 +1029,7 @@ export class SoundEngine {
     gainPeak: number,
     playbackRate: number,
     lowpassHz: number | null = null,
+    pan = 0,
   ): void {
     const ctx = this.ctx;
     const master = this.master;
@@ -778,6 +1050,12 @@ export class SoundEngine {
         src.connect(filter);
         node = filter;
       }
+      if (pan !== 0 && typeof ctx.createStereoPanner === 'function') {
+        const panner = ctx.createStereoPanner();
+        panner.pan.value = Math.max(-1, Math.min(1, pan));
+        node.connect(panner);
+        node = panner;
+      }
       node.connect(gain);
       gain.connect(master);
       src.start(t0);
@@ -786,26 +1064,49 @@ export class SoundEngine {
     }
   }
 
-  private playExplosionSample(kind: ExplosionKind, distance: number): boolean {
+  private playExplosionSample(kind: ExplosionKind, distance: number, pan = 0): boolean {
     const heavy = kind === 'bomb' || kind === 'pillar' || kind === 'player';
     const buffer = this.sfxBuffers.get(heavy ? 'explosionHeavy' : 'explosionMedium');
     if (!buffer) return false;
     const attenuation = distance > 0 ? Math.max(heavy ? 0.5 : 0.55, 1 - distance / 5200) : 1;
     const gain = (heavy ? this.nextRandom(0.65, 0.78) : this.nextRandom(0.52, 0.64)) * attenuation;
     const rate = heavy ? this.nextRandom(0.92, 1.04) : this.nextRandom(0.94, 1.08);
-    this.playSampleBuffer(buffer, gain, rate);
+    this.playSampleBuffer(buffer, gain, rate, null, pan);
     return true;
   }
 
-  private playFlakSample(distance: number): boolean {
+  private playFlakSample(distance: number, pan = 0): boolean {
     const buffer = this.sfxBuffers.get('flakBurst');
     if (!buffer) return false;
     const proximity = distance > 0 ? Math.max(0, Math.min(1, 1 - distance / 1400)) : 1;
     const gain = this.nextRandom(0.38, 0.44) + proximity * this.nextRandom(0.07, 0.12);
     const rate = this.nextRandom(0.9, 1.1);
     const lowpassHz = 3200 + proximity * 2600;
-    this.playSampleBuffer(buffer, gain, rate, lowpassHz);
+    this.playSampleBuffer(buffer, gain, rate, lowpassHz, pan);
     return true;
+  }
+
+  private playEnemyCannon(pos: Vec3, fallbackDistance = 0): void {
+    const ctx = this.ctx;
+    const master = this.master;
+    if (!ctx || !master) return;
+    const distance = this.listener ? distanceBetween(this.listener.pos, pos) : fallbackDistance;
+    const pan = this.panFor(pos);
+    const gain = enemyCannonGain(distance) * this.nextRandom(0.94, 1.04);
+    const rate = this.nextRandom(0.94, 1.05);
+    const buffer = this.sfxBuffers.get('enemyCannon');
+    if (!buffer) {
+      this.playEnemyCannonSynth(gain, pan);
+      return;
+    }
+    this.playSampleBuffer(buffer, gain, rate, null, pan);
+  }
+
+  private playEnemyCannonSynth(gainScale: number, pan: number): void {
+    const g = Math.max(0.2, Math.min(1, gainScale));
+    this.playTone('triangle', 150, 54, 0.12, 0.46 * g, 0, 0.004, pan);
+    this.playNoiseBurst(0, 0.09, 'bandpass', 520, 180, 0.58 * g, 0.9, false, pan);
+    this.playTone('triangle', 132, 48, 0.1, 0.3 * g, 0.045, 0.004, pan);
   }
 
   private startGunBurst(buffer: AudioBuffer, overlapSec: number): void {
@@ -924,24 +1225,87 @@ export class SoundEngine {
   }
 
   private playBombWhistle(): void {
-    this.playTone('sine', 1280, 380, 2.8, 0.09, 0, 0.35);
+    const ctx = this.ctx;
+    const master = this.master;
+    const buffer = ctx && master ? this.sfxBuffers.get('bombWhistle') : undefined;
+    if (!ctx || !master || !buffer) {
+      this.playTone('sine', 1280, 380, 2.8, 0.09, 0, 0.35);
+      return;
+    }
+    this.stopBombWhistle(0.02);
+    try {
+      const t0 = ctx.currentTime;
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      src.playbackRate.value = this.nextRandom(BOMB_WHISTLE_RATE_MIN, BOMB_WHISTLE_RATE_MAX);
+      const gain = ctx.createGain();
+      gain.gain.value = BOMB_WHISTLE_GAIN;
+      src.connect(gain);
+      gain.connect(master);
+      src.onended = () => {
+        if (this.bombWhistle?.src === src) this.bombWhistle = null;
+      };
+      src.start(t0);
+      this.bombWhistle = { src, gain };
+    } catch {
+      // ignore
+    }
+  }
+
+  private stopBombWhistle(fadeSec: number): void {
+    const ctx = this.ctx;
+    const whistle = this.bombWhistle;
+    if (!whistle) return;
+    this.bombWhistle = null;
+    try {
+      whistle.src.onended = null;
+      if (ctx) {
+        const t = ctx.currentTime;
+        whistle.gain.gain.cancelScheduledValues(t);
+        whistle.gain.gain.setValueAtTime(Math.max(0.0002, whistle.gain.gain.value), t);
+        whistle.gain.gain.linearRampToValueAtTime(0.0001, t + fadeSec);
+        whistle.src.stop(t + fadeSec + 0.01);
+      } else {
+        whistle.src.stop();
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  private connectToMaster(node: AudioNode, pan = 0): void {
+    const ctx = this.ctx;
+    const master = this.master;
+    if (!ctx || !master) return;
+    if (pan !== 0 && typeof ctx.createStereoPanner === 'function') {
+      try {
+        const panner = ctx.createStereoPanner();
+        panner.pan.value = Math.max(-1, Math.min(1, pan));
+        node.connect(panner);
+        panner.connect(master);
+        return;
+      } catch {
+        // fall through to mono
+      }
+    }
+    node.connect(master);
   }
 
   // Deep shockwave boom + warm rolling pink-noise fireball roar + sharp blast crackle.
-  private playExplosion(intensity: number): void {
+  private playExplosion(intensity: number, pan = 0): void {
     const g = Math.min(1.2, 0.82 * intensity);
-    this.playTone('sine', 62, 24, 0.72, 0.72 * intensity, 0, 0.008);
-    this.playTone('triangle', 110, 36, 0.34, 0.36 * intensity, 0, 0.006);
-    this.playNoiseBurst(0, 1.05, 'lowpass', 640, 85, g, 0.75, true);
-    this.playNoiseBurst(0, 0.16, 'bandpass', 1650, 380, 0.52 * intensity, 0.9, false);
-    this.playNoiseBurst(0.08, 0.42, 'bandpass', 920, 220, 0.34 * intensity, 1.0, true);
+    this.playTone('sine', 62, 24, 0.72, 0.72 * intensity, 0, 0.008, pan);
+    this.playTone('triangle', 110, 36, 0.34, 0.36 * intensity, 0, 0.006, pan);
+    this.playNoiseBurst(0, 1.05, 'lowpass', 640, 85, g, 0.75, true, pan);
+    this.playNoiseBurst(0, 0.16, 'bandpass', 1650, 380, 0.52 * intensity, 0.9, false, pan);
+    this.playNoiseBurst(0.08, 0.42, 'bandpass', 920, 220, 0.34 * intensity, 1.0, true, pan);
   }
 
   // Crisp 88mm Flak sky-burst: hollow thump + sharp air-burst crack.
-  private playFlakBurst(intensity = 0.62): void {
-    this.playTone('sine', 76, 30, 0.34, 0.42 * intensity, 0, 0.006);
-    this.playNoiseBurst(0, 0.14, 'bandpass', 1050, 280, 0.55 * intensity, 0.95, false);
-    this.playNoiseBurst(0.02, 0.44, 'lowpass', 420, 95, 0.64 * intensity, 0.8, true);
+  private playFlakBurst(intensity = 0.62, pan = 0): void {
+    this.playTone('sine', 76, 30, 0.34, 0.42 * intensity, 0, 0.006, pan);
+    this.playNoiseBurst(0, 0.14, 'bandpass', 1050, 280, 0.55 * intensity, 0.95, false, pan);
+    this.playNoiseBurst(0.02, 0.44, 'lowpass', 420, 95, 0.64 * intensity, 0.8, true, pan);
   }
 
   private playRadioChime(): void {
@@ -964,6 +1328,7 @@ export class SoundEngine {
     gainPeak: number,
     delay: number,
     attackSec = 0.008,
+    pan = 0,
   ): void {
     const ctx = this.ctx;
     const master = this.master;
@@ -981,7 +1346,7 @@ export class SoundEngine {
       gain.gain.exponentialRampToValueAtTime(Math.max(0.0002, gainPeak), t0 + attackSec);
       gain.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
       osc.connect(gain);
-      gain.connect(master);
+      this.connectToMaster(gain, pan);
       osc.start(t0);
       osc.stop(t0 + duration + 0.03);
     } catch {
@@ -998,6 +1363,7 @@ export class SoundEngine {
     gainPeak: number,
     q: number,
     usePink = true,
+    pan = 0,
   ): void {
     const ctx = this.ctx;
     const master = this.master;
@@ -1018,7 +1384,7 @@ export class SoundEngine {
       gain.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
       src.connect(filter);
       filter.connect(gain);
-      gain.connect(master);
+      this.connectToMaster(gain, pan);
       src.start(t0);
       src.stop(t0 + duration + 0.03);
     } catch {
@@ -1034,6 +1400,9 @@ export class SoundEngine {
     this.radioSource = null;
     this.gunBurst = null;
     try {
+      this.stopBombWhistle(0.01);
+      this.fighterAudio?.source.stop();
+      for (const nodes of this.wingmanAudio.values()) nodes.source.stop();
       this.engine?.propSource?.stop();
       this.engine?.windSource?.stop();
       this.ctx?.close();
@@ -1043,6 +1412,12 @@ export class SoundEngine {
     this.ctx = null;
     this.master = null;
     this.engine = null;
+    this.fighterAudio = null;
+    this.wingmanAudio.clear();
+    this.wingmanState.clear();
+    this.listener = null;
+    this.spatialRunning = false;
+    this.bombWhistle = null;
     this.propBuffer = null;
     this.propLoadStarted = false;
     this.samplesLoadStarted = false;
