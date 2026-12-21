@@ -1,0 +1,422 @@
+// @vitest-environment happy-dom
+import * as THREE from 'three';
+import { describe, expect, it, vi } from 'vitest';
+import { buildWorldRenderState, createInitialGameState, type GameState } from '../src/core/state.ts';
+import { setChapter } from '../src/mission/chapter.ts';
+import { computeMissionRating } from '../src/mission/rules.ts';
+import { createMissionSession } from '../src/mission/session.ts';
+import type { DebriefSummary } from '../src/mission/session.ts';
+import type { SuffolkDebriefView } from '../src/mission/suffolkSession.ts';
+import { createMissionFlowState } from '../src/mission/missionFlow.ts';
+import { createPrologueCombatState, flakCenter } from '../src/mission/prologueCombat.ts';
+import { createPrologueFlowState } from '../src/mission/prologueFlow.ts';
+import { buildPrologueHudOverlay } from '../src/ui/prologueHud.ts';
+import { HudShell } from '../src/ui/hud.ts';
+import { buildHudOverlay } from '../src/ui/hudData.ts';
+import { AppScreens, type ScreenCallbacks } from '../src/ui/screens.ts';
+
+function makeCallbacks(): ScreenCallbacks {
+  return {
+    onContinue: vi.fn(),
+    onNewGame: vi.fn(),
+    onQuit: vi.fn(),
+    onLaunch: vi.fn(),
+    onBackToMenu: vi.fn(),
+    onRetry: vi.fn(),
+    onReorganize: vi.fn(),
+    onFarewellBack: vi.fn(),
+    onResume: vi.fn(),
+    onRestartCheckpoint: vi.fn(),
+    onToggleSound: vi.fn(),
+    onToggleInvertPitch: vi.fn(),
+    onPauseMenu: vi.fn(),
+    onRewindCheckpoint: vi.fn(),
+    onRestartMission: vi.fn(),
+    onToggleInputMode: vi.fn(),
+    onPlayBriefingAudio: vi.fn(),
+    onStopBriefingAudio: vi.fn(),
+    onRetryBriefingAudio: vi.fn(),
+    onGetBriefingAudioTime: vi.fn(() => null),
+    onBriefingSlideChime: vi.fn(),
+    onFlashbackComplete: vi.fn(),
+    onSuffolkContinue: vi.fn(),
+  };
+}
+
+function makeRoot(): HTMLElement {
+  const root = document.createElement('div');
+  document.body.appendChild(root);
+  return root;
+}
+
+function sampleDebriefSummary(): DebriefSummary {
+  const rating = computeMissionRating({
+    outcome: 'debrief',
+    bridgeDestroyed: true,
+    flaksDestroyed: 1,
+    locomotiveDestroyed: false,
+    boxcarsDestroyed: 0,
+    trucksDestroyed: 0,
+    fightersDestroyed: 0,
+    pilotsLost: 0,
+    integrityPct: 92,
+    roundsFired: 100,
+    roundsHit: 30,
+    bombsDropped: 1,
+    bombsHit: 1,
+  });
+  return {
+    outcome: 'debrief',
+    bridgeDestroyed: true,
+    locomotiveDestroyed: false,
+    boxcarsDestroyed: 0,
+    boxcarsTotal: 5,
+    flaksDestroyed: 1,
+    flaksTotal: 3,
+    trucksDestroyed: 0,
+    trucksTotal: 6,
+    trucksEscaped: 0,
+    fightersDestroyed: 0,
+    integrityPct: 92,
+    missionTimeSec: 180,
+    missionTimeText: '03:00',
+    resultText: 'A ferrovia foi inutilizada.',
+    pilotName: 'Ten. Rui Moreira Lima',
+    pilotsLost: 0,
+    score: 5,
+    rating,
+    telemetry: {
+      roundsFired: 100,
+      roundsHit: 30,
+      roundsHitPct: 30,
+      bombsDropped: 1,
+      bombsHit: 1,
+      bombsHitPct: 100,
+      minIntegrityPct: 92,
+      damageTakenPct: 8,
+    },
+    state: 'DEBRIEFING',
+  };
+}
+
+const SAMPLE_SUFFOLK_DEBRIEF: SuffolkDebriefView = {
+  ringsPassed: 4,
+  ringsTotal: 4,
+  panelsDestroyed: 3,
+  panelsTotal: 6,
+  panelsRequired: 3,
+  bombDistanceM: 5,
+  bombDirect: true,
+  clearancePassed: true,
+  missionTimeSec: 120,
+  missionTimeText: '02:00',
+  score: 5,
+  pilotsLost: 0,
+  pilotName: 'Cap. Joel Miranda',
+  learned: ['Decolagem', 'Portões', 'Tiro', 'Bomba', 'Liberação'],
+};
+
+describe('Wave 19C identity emblems (happy-dom)', () => {
+  it('places Senta a Pua, Brazil flag and FAB roundel on the main menu and keeps NOVO JOGO clickable', () => {
+    const root = makeRoot();
+    const callbacks = makeCallbacks();
+    const screens = new AppScreens(root, callbacks);
+    const state = createInitialGameState();
+    state.mission.screen = 'menu';
+    screens.sync(state, null, false, null, null);
+    const menu = root.querySelector<HTMLElement>('[data-screen="menu"]')!;
+    expect(menu.classList.contains('is-visible')).toBe(true);
+    const emblem = menu.querySelector<HTMLImageElement>('[data-role="menu-emblem"]')!;
+    expect(emblem.getAttribute('src')).toContain('/emblems/emblem_senta_a_pua.png');
+    expect(emblem.classList.contains('menu-emblem')).toBe(true);
+    const flag = menu.querySelector<HTMLImageElement>('[data-role="menu-flag"]')!;
+    expect(flag.getAttribute('src')).toContain('/emblems/flag_brazil_1944.png');
+    const fab = menu.querySelector<HTMLImageElement>('[data-role="menu-fab"]')!;
+    expect(fab.getAttribute('src')).toContain('/emblems/emblem_fab_roundel.png');
+    // Emblem sits in the header row before the title; flags sit on the tagline row beside the subtitle.
+    const headingRow = menu.querySelector('.menu-header-row')!;
+    expect(headingRow.contains(emblem)).toBe(true);
+    expect(headingRow.textContent).toContain('Senta a Pua!');
+    const taglineRow = menu.querySelector('.menu-tagline-row')!;
+    expect(taglineRow.contains(flag)).toBe(true);
+    expect(taglineRow.contains(fab)).toBe(true);
+    expect(taglineRow.textContent).toContain('PRÓLOGO · TREINAMENTO · PONTE DO PIAVE');
+    expect(menu.querySelector('[data-action="continue"]')).not.toBeNull();
+    menu.querySelector<HTMLButtonElement>('[data-action="new-game"]')!.click();
+    expect(callbacks.onNewGame).toHaveBeenCalledTimes(1);
+    root.remove();
+  });
+
+  it('keeps FAB roundel + Brazil flag in the briefing topbar and Senta a Pua on the briefing card header', () => {
+    const root = makeRoot();
+    const callbacks = makeCallbacks();
+    const screens = new AppScreens(root, callbacks);
+    const state = createInitialGameState();
+    state.mission.screen = 'briefing';
+    setChapter(state, 'piave');
+    screens.sync(state, null, false, null, null);
+    const briefing = root.querySelector<HTMLElement>('[data-screen="briefing"]')!;
+    const eyebrow = briefing.querySelector('[data-role="cutscene-eyebrow"]')!.parentElement!;
+    const miniEmblem = eyebrow.querySelector<HTMLImageElement>('.cutscene-mini-emblem')!;
+    const miniFlag = eyebrow.querySelector<HTMLImageElement>('.cutscene-mini-flag')!;
+    expect(miniEmblem.getAttribute('src')).toContain('/emblems/emblem_fab_roundel.png');
+    expect(miniFlag.getAttribute('src')).toContain('/emblems/flag_brazil_1944.png');
+    expect(eyebrow.textContent).toContain('MISSÃO 01 · PONTE DO PIAVE');
+    // Topbar controls remain separate from the emblem cluster.
+    expect(briefing.querySelector('[data-role="cutscene-sound"]')).not.toBeNull();
+    expect(briefing.querySelector('[data-action="cutscene-skip"]')).not.toBeNull();
+    const cardEmblem = briefing.querySelector<HTMLImageElement>('.briefing-card .briefing-card-emblem')!;
+    expect(cardEmblem.getAttribute('src')).toContain('/emblems/emblem_senta_a_pua.png');
+    root.remove();
+  });
+
+  it('maps the four Luz flashback beats: blast watermark, Realengo Army+Brazil, FAB roundel, Suffolk title card', () => {
+    const root = makeRoot();
+    const callbacks = makeCallbacks();
+    const screens = new AppScreens(root, callbacks);
+    const state = createInitialGameState();
+    state.mission.screen = 'mission';
+    state.mission.state = 'FLASHBACK_LIFE';
+    setChapter(state, 'prologue');
+    screens.sync(state, null, false, null, null, { flashbackActive: true });
+    const fb = root.querySelector<HTMLElement>('[data-screen="flashback"]')!;
+    const emblem = () => fb.querySelector<HTMLImageElement>('[data-role="fb-emblem"]')!.getAttribute('src') ?? '';
+    const flag = () => fb.querySelector<HTMLImageElement>('[data-role="fb-flag"]')!;
+    const next = () => fb.querySelector<HTMLButtonElement>('[data-role="fb-next"]')!.click();
+    const slide = () => fb.querySelector('[data-role="flashback-cutscene"]')!.getAttribute('data-slide');
+
+    // Beat 1 — blast: Senta a Pua watermark pill.
+    expect(slide()).toBe('0');
+    expect(emblem()).toContain('/emblems/emblem_senta_a_pua.png');
+    expect(fb.querySelector('[data-role="fb-badge-label"]')!.textContent).toBe('SENTA A PUA!');
+    // Bottom subtitle zone present (safe-area container, separate from badges).
+    expect(fb.querySelector('.cutscene-bottom [data-role="fb-caption"]')).not.toBeNull();
+
+    // Beat 3 — Realengo: Exército Brasileiro 64 badge + Brazil flag pill.
+    next();
+    next();
+    expect(slide()).toBe('2');
+    expect(emblem()).toContain('/emblems/emblem_exercito_brasileiro.png');
+    expect(flag().hidden).toBe(false);
+    expect(flag().getAttribute('src')).toContain('/emblems/flag_brazil_1944.png');
+    expect(fb.querySelector('[data-role="fb-badge-label"]')!.textContent).toBe('ESCOLA MILITAR DO REALENGO · 1937');
+
+    // Beat 4 — FAB career: FAB roundel badge.
+    next();
+    expect(slide()).toBe('3');
+    expect(emblem()).toContain('/emblems/emblem_fab_roundel.png');
+    expect(fb.querySelector('[data-role="fb-badge-label"]')!.textContent).toBe('FORÇA AÉREA BRASILEIRA');
+
+    // Beat 6 — Suffolk arrival: Senta a Pua beside SUFFOLK FIELD title card.
+    next();
+    next();
+    expect(slide()).toBe('5');
+    expect(emblem()).toContain('/emblems/emblem_senta_a_pua.png');
+    expect(fb.querySelectorAll('[data-role="fb-titlecard"]:not([hidden])')).toHaveLength(1);
+    expect(fb.querySelector<HTMLDivElement>('[data-role="fb-titlecard"]')!.hidden).toBe(false);
+    expect(fb.querySelector('[data-role="fb-titlecard"]')!.textContent).toBe('SUFFOLK COUNTY ARMY AIR FIELD · 1944');
+    expect(fb.querySelector<HTMLImageElement>('[data-role="fb-flag"]')!.hidden).toBe(false);
+    expect(fb.querySelector<HTMLImageElement>('[data-role="fb-flag2"]')!.hidden).toBe(false);
+    root.remove();
+  });
+
+  it('matches the Luz Section 5 emblem size contract in CSS (72/54 menu, 24/28x18 topbar, 56 card, 64 flashback, 60 debrief, 20 HUD)', async () => {
+    const fs = (await import(/* @vite-ignore */ 'node:fs')) as { readFileSync(p: string, enc: string): string };
+    const path = (await import(/* @vite-ignore */ 'node:path')) as { resolve(...parts: string[]): string };
+    const screensCss = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/screens.css'), 'utf8');
+    const hudCss = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/hud.css'), 'utf8');
+    const rule = (css: string, selector: string): string => {
+      const idx = css.indexOf(`${selector} {`);
+      expect(idx, selector).toBeGreaterThanOrEqual(0);
+      return css.slice(idx, css.indexOf('}', idx));
+    };
+    expect(rule(screensCss, '.menu-emblem')).toContain('width: 72px');
+    expect(rule(screensCss, '.menu-emblem')).toContain('height: 72px');
+    expect(rule(screensCss, '.menu-flag')).toContain('width: 28px');
+    expect(rule(screensCss, '.menu-flag')).toContain('height: 18px');
+    expect(rule(screensCss, '.menu-fab')).toContain('width: 22px');
+    expect(rule(screensCss, '.cutscene-mini-emblem')).toContain('width: 24px');
+    expect(rule(screensCss, '.cutscene-mini-flag')).toContain('width: 28px');
+    expect(rule(screensCss, '.briefing-card-emblem')).toContain('width: 56px');
+    expect(rule(screensCss, '.flashback-badge-emblem')).toContain('width: 64px');
+    expect(rule(screensCss, '.debrief-emblem')).toContain('width: 60px');
+    expect(rule(screensCss, '.debrief-flag')).toContain('width: 20px');
+    expect(rule(hudCss, '.hud-state-emblem')).toContain('width: 20px');
+    expect(rule(hudCss, '.hud-state-emblem')).toContain('opacity: 0.85');
+    // Mobile landscape rules keep the menu emblem 54px and keep the menu compact.
+    const mobileStart = screensCss.lastIndexOf('@media (max-width: 900px), (max-height: 560px)');
+    expect(mobileStart).toBeGreaterThan(-1);
+    const tail = screensCss.slice(mobileStart);
+    expect(tail).toContain('.menu-emblem');
+    expect(tail).toContain('width: 54px');
+  });
+
+  it('renders the 20x20 FAB roundel beside the in-flight HUD state label', () => {
+    const root = makeRoot();
+    const hud = new HudShell(root, {});
+    const state = createInitialGameState();
+    state.mission.screen = 'mission';
+    state.mission.state = 'NAVIGATE';
+    state.mission.stateLabel = 'Navegação';
+    const session = createMissionSession(state);
+    const camera = new THREE.PerspectiveCamera(60, 16 / 9, 0.1, 12000);
+    camera.position.set(0, 120, 1000);
+    camera.lookAt(0, 100, 2450);
+    camera.updateMatrixWorld();
+    const overlay = buildHudOverlay(
+      state,
+      session.combat,
+      createMissionFlowState('NAVIGATE'),
+      camera,
+      1280,
+      720,
+      0,
+    );
+    hud.update(buildWorldRenderState(state, 1), overlay);
+    const head = root.querySelector('.hud-state-head')!;
+    const emblem = head.querySelector<HTMLImageElement>('[data-role="hud-state-emblem"]')!;
+    expect(emblem).not.toBeNull();
+    expect(emblem.getAttribute('src')).toContain('/emblems/emblem_fab_roundel.png');
+    expect(emblem.classList.contains('hud-state-emblem')).toBe(true);
+    expect(head.querySelector('.hud-state-label')!.textContent).toBe('NAVEGAÇÃO');
+    // Emblem lives in the top-left state badge, never inside touch controls.
+    expect(root.querySelector('.touch-controls [data-role="hud-state-emblem"]')).toBeNull();
+    root.remove();
+  });
+
+  it('places the Senta a Pua emblem and Brazil-flag pilot badge on Piave and Suffolk debriefs', () => {
+    const root = makeRoot();
+    const callbacks = makeCallbacks();
+    const screens = new AppScreens(root, callbacks);
+    const state = createInitialGameState();
+    state.mission.screen = 'debrief';
+    state.mission.state = 'DEBRIEFING';
+    setChapter(state, 'piave');
+    screens.sync(state, sampleDebriefSummary(), false, null, null);
+    const piaveDebrief = root.querySelector<HTMLElement>('[data-screen="debrief"]')!;
+    expect(piaveDebrief.classList.contains('is-visible')).toBe(true);
+    expect(root.querySelector<HTMLImageElement>('[data-role="debrief-emblem"]')!.getAttribute('src')).toContain(
+      '/emblems/emblem_senta_a_pua.png',
+    );
+    expect(root.querySelector<HTMLImageElement>('[data-role="debrief-flag"]')!.getAttribute('src')).toContain(
+      '/emblems/flag_brazil_1944.png',
+    );
+    const pilot = root.querySelector('[data-role="debrief-pilot"]')!;
+    expect(pilot.textContent).toContain('TEN. RUI MOREIRA LIMA');
+    expect(pilot.textContent).toContain('PILOTOS RESTANTES: 6/6');
+    expect(root.querySelector('[data-role="debrief-title"]')!.textContent).toBe('MISSÃO CUMPRIDA!');
+
+    // Suffolk tutorial debrief reuses the same 60px Senta a Pua stamp + Brazil flag pilot badge.
+    state.mission.screen = 'debrief';
+    state.mission.state = 'SUFFOLK_DEBRIEF';
+    setChapter(state, 'suffolk');
+    screens.sync(state, null, false, null, null, { suffolkDebrief: SAMPLE_SUFFOLK_DEBRIEF });
+    const suffolkDebrief = root.querySelector<HTMLElement>('[data-screen="suffolk_debrief"]')!;
+    expect(suffolkDebrief.classList.contains('is-visible')).toBe(true);
+    expect(
+      root.querySelector<HTMLImageElement>('[data-role="suffolk-debrief-emblem"]')!.getAttribute('src'),
+    ).toContain('/emblems/emblem_senta_a_pua.png');
+    expect(
+      root.querySelector<HTMLImageElement>('[data-role="suffolk-debrief-flag"]')!.getAttribute('src'),
+    ).toContain('/emblems/flag_brazil_1944.png');
+    const suffolkPilot = root.querySelector('[data-role="suffolk-debrief-pilot"]')!;
+    expect(suffolkPilot.textContent).toContain('CAP. JOEL MIRANDA');
+    expect(suffolkPilot.textContent).toContain('0 BAIXAS');
+    root.remove();
+  });
+
+  it('renders Prologue HUD target/aim-lock markers in the HUD shell (shared marker icons)', () => {
+    const root = makeRoot();
+    const hud = new HudShell(root, {});
+    const state = createInitialGameState();
+    state.mission.screen = 'mission';
+    state.mission.state = 'PROLOGUE_SUPPRESS_FLAK';
+    state.mission.stateLabel = 'Silenciar Flak';
+    const p = state.player;
+    p.isOnGround = false;
+    p.takeoffMode = false;
+    p.altitudeAgl = 160;
+    p.pos.x = -20;
+    p.pos.y = 160;
+    p.pos.z = 1450;
+    p.prevPos.x = -20;
+    p.prevPos.y = 160;
+    p.prevPos.z = 1450;
+    p.rotationDeg.x = 0;
+    p.rotationDeg.y = 180;
+    p.rotationDeg.z = 0;
+    p.speed = 62;
+    p.velocity.x = 0;
+    p.velocity.y = 0;
+    p.velocity.z = 62;
+    const combat = createPrologueCombatState();
+    const flow = createPrologueFlowState();
+    flow.phase = 'SUPPRESS_FLAK';
+    const west = flakCenter(combat.flaks[0]!);
+    combat.lockedTargetId = 'flak:pro_flak_w';
+    combat.lockedTargetPos = { ...west };
+    const camera = new THREE.PerspectiveCamera(60, 16 / 9, 0.1, 12000);
+    camera.position.set(-20, 165, 1430);
+    camera.lookAt(west.x, west.y, west.z);
+    camera.updateMatrixWorld();
+    const overlay = buildPrologueHudOverlay(state, combat, flow, camera, 1280, 720, 0, false);
+    hud.update(buildWorldRenderState(state, 1), overlay);
+    expect(root.querySelector<HTMLImageElement>('[data-role="hud-state-emblem"]')!.getAttribute('src')).toContain(
+      '/emblems/emblem_fab_roundel.png',
+    );
+    const targetLabel = root.querySelector('.hud-target-label')!;
+    expect(targetLabel.textContent).toMatch(/^FLAK · /);
+    expect(root.querySelector('.hud-target')!.classList.contains('is-visible')).toBe(true);
+    expect(root.querySelector('.hud-aim-lock')!.classList.contains('is-visible')).toBe(true);
+    expect(root.querySelector('.hud-target')!.classList.contains('is-label-suppressed')).toBe(false);
+    root.remove();
+  });
+
+  it('shows chapter-specific pause rules copy for Prologue, Suffolk and Piave', () => {
+    const root = makeRoot();
+    const callbacks = makeCallbacks();
+    const screens = new AppScreens(root, callbacks);
+    const state: GameState = createInitialGameState();
+    state.mission.screen = 'mission';
+    state.mission.paused = true;
+
+    setChapter(state, 'prologue');
+    screens.sync(state, null, false, null, null);
+    const pause = root.querySelector<HTMLElement>('[data-screen="pause"]')!;
+    expect(pause.classList.contains('is-visible')).toBe(true);
+    expect(root.querySelector('[data-role="pause-eyebrow"]')!.textContent).toBe('VOO SUSPENSO · PRÓLOGO');
+    expect(root.querySelector('[data-role="pause-subtitle"]')!.textContent).toContain('Prólogo');
+    expect(root.querySelector('[data-role="pause-rules-title"]')!.textContent).toBe('OBJETIVOS DO PRÓLOGO');
+    const prologueLines = root.querySelector('[data-role="pause-rules-lines"]')!.textContent ?? '';
+    expect(prologueLines).toContain('2 Flak');
+    expect(prologueLines).toContain('caminhões');
+    expect(prologueLines).toContain('depósito');
+    expect(root.querySelector('[data-role="pause-rules-compact"]')!.textContent).toContain('2 Flak + 2 caminhões + depósito');
+
+    // Switching chapter while paused updates the copy (chapter is part of the sync key).
+    setChapter(state, 'suffolk');
+    screens.sync(state, null, false, null, null);
+    expect(root.querySelector('[data-role="pause-eyebrow"]')!.textContent).toBe('VOO SUSPENSO · TREINAMENTO');
+    expect(root.querySelector('[data-role="pause-subtitle"]')!.textContent).toContain('Suffolk');
+    expect(root.querySelector('[data-role="pause-rules-title"]')!.textContent).toBe('OBJETIVOS DO TREINAMENTO');
+    const suffolkLines = root.querySelector('[data-role="pause-rules-lines"]')!.textContent ?? '';
+    expect(suffolkLines).toContain('4 portões');
+    expect(suffolkLines).toContain('3 dos 6 alvos');
+    expect(suffolkLines).toContain('50 m');
+    expect(root.querySelector('[data-role="pause-rules-compact"]')!.textContent).toBe(
+      '4 portões · 3 alvos · bomba no círculo · portão final',
+    );
+
+    setChapter(state, 'piave');
+    screens.sync(state, null, false, null, null);
+    expect(root.querySelector('[data-role="pause-eyebrow"]')!.textContent).toBe('VOO SUSPENSO · MISSÃO 01');
+    expect(root.querySelector('[data-role="pause-rules-title"]')!.textContent).toBe('REGRAS DA MISSÃO');
+    const piaveLines = root.querySelector('[data-role="pause-rules-lines"]')!.textContent ?? '';
+    expect(piaveLines).toContain('pilares + volta à base');
+    expect(piaveLines).toContain('pilotos perdidos ou munição esgotada');
+    expect(root.querySelector('[data-role="pause-rules-compact"]')!.textContent).toContain(
+      'sem munição = missão comprometida',
+    );
+    root.remove();
+  });
+});

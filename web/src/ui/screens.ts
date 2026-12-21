@@ -7,10 +7,21 @@ import {
 } from '../core/input.ts';
 import type { GameState } from '../core/state.ts';
 import { DEBUG_GATE } from '../debug/gate.ts';
-import { MISSIONS, PILOTS } from '../mission/catalog.ts';
+import { PILOTS, getMissionDefById, type ChapterId } from '../mission/catalog.ts';
+import { getChapter } from '../mission/chapter.ts';
 import { MISSION_RULES } from '../mission/rules.ts';
 import type { DebriefSummary } from '../mission/session.ts';
-import { BRIEFING_SLIDES, getCaptionAtTime } from './briefingScript.ts';
+import type { SuffolkDebriefView } from '../mission/suffolkSession.ts';
+import {
+  BRIEFING_SLIDES,
+  CUTSCENE_TAIL_SEC,
+  EMBLEM_ASSETS,
+  FLASHBACK_SLIDES,
+  getBriefingSlides,
+  getCaptionAtTime,
+  type BriefingSlide,
+  type FlashbackSlide,
+} from './briefingScript.ts';
 import './screens.css';
 
 export interface ScreenCallbacks {
@@ -40,6 +51,13 @@ export interface ScreenCallbacks {
   onRetryBriefingAudio?: (onPlaying: () => void) => void;
   onGetBriefingAudioTime?: () => number | null;
   onBriefingSlideChime?: () => void;
+  onFlashbackComplete?: () => void;
+  onSuffolkContinue?: () => void;
+}
+
+export interface ScreenSyncExtras {
+  flashbackActive?: boolean;
+  suffolkDebrief?: SuffolkDebriefView | null;
 }
 
 export interface InputModeUi {
@@ -59,7 +77,9 @@ const DEFAULT_INPUT_MODE_UI: InputModeUi = {
 type ScreenName =
   | 'menu'
   | 'briefing'
+  | 'flashback'
   | 'debrief'
+  | 'suffolk_debrief'
   | 'game_over'
   | 'out_of_ordnance'
   | 'farewell'
@@ -67,7 +87,51 @@ type ScreenName =
 
 type BriefingViewMode = 'cutscene' | 'card';
 
-const CUTSCENE_TAIL_SEC = 0.5;
+const CHAPTER_EYEBROW: Record<ChapterId, string> = {
+  prologue: 'PRÓLOGO · O DEPÓSITO DE SUZZARA',
+  suffolk: 'TREINAMENTO · SUFFOLK FIELD',
+  piave: 'MISSÃO 01 · PONTE DO PIAVE',
+};
+
+const CHAPTER_CARD: Record<
+  ChapterId,
+  { eyebrow: string; lead: string; chips: Array<{ label: string; value: string; tone?: 'warn' | 'gold' }>; rules: string[] }
+> = {
+  piave: {
+    eyebrow: 'ORDEM DE OPERAÇÃO · MISSÃO 01',
+    lead: 'Decole, atravesse o Vale do Pó em reconhecimento armado, destrua a ponte ferroviária do Rio Piave, rompa contato e volte à base.',
+    chips: [],
+    rules: [],
+  },
+  prologue: {
+    eyebrow: 'ORDEM DE OPERAÇÃO · PRÓLOGO',
+    lead: 'Sobre a frente ao norte de Pádua, silencie a Flak do perímetro, desative os caminhões de apoio e bombardeie o depósito de munições em Suzzara. Saída rasa pelo vale a oeste.',
+    chips: [
+      { label: 'OBJETIVOS', value: 'Aproximação · 2 Flak · 2 caminhões · depósito' },
+      { label: 'ALVO PRINCIPAL', value: 'Hangar fortificado no centro do complexo', tone: 'gold' },
+      { label: 'PILOTOS', value: '6 · 3 quedas no mesmo checkpoint = 1 piloto', tone: 'warn' },
+    ],
+    rules: [
+      'Prioridade: abra caminho pela antiaérea e pelo pátio antes do mergulho no hangar.',
+      'Bombas de 500 lb e metralhadoras .50 cal; a explosão do depósito encerra o ataque.',
+      'Mantenha altitude na aproximação: a Flak castiga passes baixos e lentos.',
+    ],
+  },
+  suffolk: {
+    eyebrow: 'ORDEM DE OPERAÇÃO · TREINAMENTO',
+    lead: 'Suffolk County Army Air Field, Long Island. Conheça o Thunderbolt: potência, atitude e recuperação. Depois, portões costeiros, faixa de tiro e círculo de bombardeio.',
+    chips: [
+      { label: 'OBJETIVOS', value: 'Decolar · 4 portões · 3 alvos · 1 bomba · portão final' },
+      { label: 'AERONAVE', value: 'Republic P-47 Thunderbolt · 1 hora de voo', tone: 'gold' },
+      { label: 'PRÓXIMA ETAPA', value: 'Embarque para a Itália — vale do Piave', tone: 'warn' },
+    ],
+    rules: [
+      'Instrutor e torre Suffolk no rádio: rajadas curtas, curvas suaves, recuperação limpa.',
+      'Passe pelo centro de cada portão e mantenha distância do ala.',
+      'Munição é limitada também no treinamento; corrigir pelo traçante economiza rajadas.',
+    ],
+  },
+};
 const STAR_POLYGON_POINTS =
   '12,2 15.09,8.26 22,9.27 17,14.14 18.18,21.02 12,17.77 5.82,21.02 7,14.14 2,9.27 8.91,8.26';
 
@@ -92,6 +156,56 @@ function q<T extends HTMLElement>(root: HTMLElement, selector: string): T {
   return node as T;
 }
 
+const TACTICAL_KEYS: Partial<Record<string, readonly [string, ...string[]]>> = {
+  prologue_brief_02: [
+    'Depósitos camuflados — Suzzara',
+    'Neutralize a Flak 1 e a Flak 2 no perímetro.',
+    'Atinja os caminhões de apoio no pátio.',
+    'Escala do mapa: 0–200 m.',
+  ],
+  prologue_brief_03: [
+    'Ataque ao hangar — Suzzara',
+    'Mergulho de ataque pelo sudeste, rumo ao hangar principal.',
+    'Saída em voo rasante pelo vale a oeste.',
+    'Esquadrilha Amarela · Senta a Pua!',
+  ],
+  suffolk_brief_03: [
+    'Faixa de tiro e bombardeio — Suffolk',
+    'Alvos da faixa de tiro: rajadas curtas de calibre .50.',
+    'Mergulho de 35° até o alvo quadriculado.',
+    'Solte a bomba de 500 lb e puxe para acima de 150 m.',
+  ],
+  flashback_05_northbound: [
+    'Rumo ao norte',
+    'Natal · partida em 2 de agosto de 1944',
+    'Miami → Nova Iorque → Suffolk Field',
+  ],
+};
+
+function updateTacticalKey(cutscene: HTMLElement, slideId: string): void {
+  const key = TACTICAL_KEYS[slideId];
+  const legend = q<HTMLElement>(cutscene, '.cutscene-tactical-key');
+  cutscene.classList.toggle('is-tactical-plate', key !== undefined);
+  legend.hidden = key === undefined;
+  legend.replaceChildren();
+  if (!key) return;
+
+  const [title, ...lines] = key;
+  const heading = document.createElement('h2');
+  heading.textContent = title;
+  const list = document.createElement('ul');
+  for (const line of lines) {
+    const item = document.createElement('li');
+    item.textContent = line;
+    list.append(item);
+  }
+  legend.append(heading, list);
+}
+
+function name_farewell(farewellActive: boolean, screen: GameState['mission']['screen']): boolean {
+  return farewellActive && screen === 'menu';
+}
+
 function modeKey(ui: InputModeUi): string {
   return `${ui.mode}|${ui.brand}|${ui.connected ? 'on' : 'off'}|${ui.available.join(',')}`;
 }
@@ -104,8 +218,29 @@ export class AppScreens {
   private readonly completeNoticeEl: HTMLDivElement;
   private readonly briefingCutsceneEl: HTMLDivElement;
   private readonly briefingCardEl: HTMLDivElement;
+  private readonly cutsceneEyebrowEl: HTMLSpanElement;
+  private readonly cardEyebrowEl: HTMLDivElement;
+  private readonly cardTitleEl: HTMLHeadingElement;
+  private readonly cardSubtitleEl: HTMLDivElement;
+  private readonly cardLeadEl: HTMLDivElement;
+  private readonly cardChipsEl: HTMLDivElement;
+  private readonly cardRulesBodyEl: HTMLDivElement;
+  private readonly flashbackCutsceneEl: HTMLDivElement;
+  private readonly flashbackPlates: [HTMLImageElement, HTMLImageElement];
+  private readonly flashbackDotsWrap: HTMLDivElement;
+  private readonly flashbackEmblemEl: HTMLImageElement;
+  private readonly flashbackFlagEl: HTMLImageElement;
+  private readonly flashbackFlag2El: HTMLImageElement;
+  private readonly flashbackBadgeLabelEl: HTMLSpanElement;
+  private readonly flashbackChapterEl: HTMLDivElement;
+  private readonly flashbackStampEl: HTMLDivElement;
+  private readonly flashbackTitleCardEl: HTMLDivElement;
+  private readonly flashbackCaptionEl: HTMLDivElement;
+  private readonly flashbackSoundBtn: HTMLButtonElement;
+  private readonly flashbackAudioPromptBtn: HTMLButtonElement;
+  private readonly flashbackNextBtn: HTMLButtonElement;
   private readonly cutscenePlates: [HTMLImageElement, HTMLImageElement];
-  private readonly cutsceneDots: HTMLSpanElement[];
+  private cutsceneDots: HTMLSpanElement[];
   private readonly cutsceneStampEl: HTMLDivElement;
   private readonly cutsceneCaptionEl: HTMLDivElement;
   private readonly cutsceneSoundBtn: HTMLButtonElement;
@@ -119,6 +254,17 @@ export class AppScreens {
   private readonly debriefTableEl: HTMLDivElement;
   private readonly debriefResultEl: HTMLDivElement;
   private readonly debriefActionsEl: HTMLDivElement;
+  private readonly suffolkDebriefSubtitleEl: HTMLDivElement;
+  private readonly suffolkDebriefTableEl: HTMLDivElement;
+  private readonly suffolkDebriefLearnedEl: HTMLDivElement;
+  private readonly suffolkDebriefPilotEl: HTMLSpanElement;
+  private readonly debriefPilotEl: HTMLSpanElement;
+  private readonly debriefSubtitleEl: HTMLDivElement;
+  private readonly pauseEyebrowEl: HTMLDivElement;
+  private readonly pauseSubtitleEl: HTMLDivElement;
+  private readonly pauseRulesTitleEl: HTMLDivElement;
+  private readonly pauseRulesLinesEl: HTMLDivElement;
+  private readonly pauseRulesCompactEl: HTMLDivElement;
   private readonly gameoverTextEl: HTMLDivElement;
   private readonly ordnancePillarsEl: HTMLSpanElement;
   private readonly ordnanceAmmoEl: HTMLSpanElement;
@@ -145,13 +291,27 @@ export class AppScreens {
   private activePlateSlot: 0 | 1 = 0;
   private lastCaptionText = '';
   private preloadedSlides = false;
+  private chapter: ChapterId = 'piave';
+  private chapterViewApplied = false;
+  private cutsceneSlides: ReadonlyArray<BriefingSlide> = BRIEFING_SLIDES;
+  private piaveChipsHtml = '';
+  private piaveRulesHtml = '';
+  private fbSlideIndex = 0;
+  private fbElapsedSec = 0;
+  private fbEndTailSec: number | null = null;
+  private fbAudioFinished = false;
+  private fbLastCaption = '';
+  private fbActivePlateSlot: 0 | 1 = 0;
+  private fbCompleted = false;
+  private fbDots: HTMLSpanElement[] = [];
 
   constructor(root: HTMLElement, callbacks: ScreenCallbacks) {
     this.callbacks = callbacks;
     root.classList.add('screens-root');
     root.innerHTML = '';
 
-    const mission = MISSIONS[0]!;
+    // Static default copy is Piave (Mission 1); chapter-specific views overwrite it via applyChapterView.
+    const mission = getMissionDefById('piave')!;
     const v = MISSION_RULES.victory;
     const f = MISSION_RULES.failure;
     const r = MISSION_RULES.resources;
@@ -162,9 +322,18 @@ export class AppScreens {
     menu.dataset.screen = 'menu';
     menu.innerHTML = `
       <div class="screen-card menu-card">
-        <div class="screen-eyebrow">1º Grupo de Aviação de Caça · Itália 1944–1945</div>
-        <h1 class="screen-title menu-title">Senta a Pua!</h1>
-        <div class="menu-tagline">MISSÃO 1 · BATISMO DE FOGO · PONTE DO PIAVE</div>
+        <div class="menu-header-row">
+          <img class="menu-emblem" data-role="menu-emblem" src="${EMBLEM_ASSETS.sentaAPua}" alt="" aria-hidden="true" />
+          <div class="menu-header-text">
+            <div class="screen-eyebrow">1º Grupo de Aviação de Caça · Itália 1944–1945</div>
+            <h1 class="screen-title menu-title">Senta a Pua!</h1>
+          </div>
+        </div>
+        <div class="menu-tagline-row">
+          <img class="menu-flag" data-role="menu-flag" src="${EMBLEM_ASSETS.flagBrazil}" alt="" aria-hidden="true" />
+          <img class="menu-fab" data-role="menu-fab" src="${EMBLEM_ASSETS.fabRoundel}" alt="" aria-hidden="true" />
+          <span class="menu-tagline">PRÓLOGO · TREINAMENTO · PONTE DO PIAVE</span>
+        </div>
         <div class="screen-rule"></div>
         <div class="menu-actions">
           <button type="button" class="screen-btn screen-btn--primary" data-action="continue">CONTINUAR</button>
@@ -184,12 +353,15 @@ export class AppScreens {
     briefing.innerHTML = `
       <div class="briefing-cutscene" data-role="briefing-cutscene">
         <div class="cutscene-stage">
-          <img class="cutscene-plate cutscene-plate--a" data-role="plate-a" alt="" decoding="async" />
-          <img class="cutscene-plate cutscene-plate--b" data-role="plate-b" alt="" decoding="async" />
-          <div class="cutscene-vignette"></div>
+          <div class="cutscene-art">
+            <img class="cutscene-plate cutscene-plate--a" data-role="plate-a" alt="" decoding="async" />
+            <img class="cutscene-plate cutscene-plate--b" data-role="plate-b" alt="" decoding="async" />
+            <div class="cutscene-vignette"></div>
+          </div>
+          <aside class="cutscene-tactical-key" aria-label="Legenda do diagrama" tabindex="0" hidden></aside>
         </div>
         <div class="cutscene-topbar">
-          <div class="cutscene-eyebrow">MISSÃO 01 · PONTE DO PIAVE</div>
+          <div class="cutscene-eyebrow cutscene-eyebrow--emblems"><img class="cutscene-mini-emblem" src="${EMBLEM_ASSETS.fabRoundel}" alt="" aria-hidden="true" /><img class="cutscene-mini-flag" src="${EMBLEM_ASSETS.flagBrazil}" alt="" aria-hidden="true" /><span data-role="cutscene-eyebrow">MISSÃO 01 · PONTE DO PIAVE</span></div>
           <div class="cutscene-dots" data-role="cutscene-dots" aria-label="Progresso do briefing">
             <span class="cutscene-dot"></span>
             <span class="cutscene-dot"></span>
@@ -212,13 +384,14 @@ export class AppScreens {
         </div>
       </div>
       <div class="screen-card briefing-card briefing-card--compact" data-role="briefing-card" hidden>
-        <div class="screen-eyebrow">ORDEM DE OPERAÇÃO · MISSÃO 01</div>
+        <img class="briefing-card-emblem" src="${EMBLEM_ASSETS.sentaAPua}" alt="" aria-hidden="true" />
+        <div class="screen-eyebrow" data-role="card-eyebrow">ORDEM DE OPERAÇÃO · MISSÃO 01</div>
         <div class="briefing-header-row">
-          <h1 class="screen-title">${mission.title}</h1>
-          <div class="screen-subtitle">${mission.subtitle}</div>
+          <h1 class="screen-title" data-role="card-title">${mission.title}</h1>
+          <div class="screen-subtitle" data-role="card-subtitle">${mission.subtitle}</div>
         </div>
-        <div class="briefing-lead">Decole, atravesse o Vale do Pó em reconhecimento armado, destrua a ponte ferroviária do Rio Piave, rompa contato e volte à base.</div>
-        <div class="briefing-chips">
+        <div class="briefing-lead" data-role="card-lead">Decole, atravesse o Vale do Pó em reconhecimento armado, destrua a ponte ferroviária do Rio Piave, rompa contato e volte à base.</div>
+        <div class="briefing-chips" data-role="card-chips">
           <div class="briefing-chip">
             <span class="briefing-chip-label">VITÓRIA</span>
             <span class="briefing-chip-value">${v.pillarsToDestroy} de ${v.pillarsTotal} pilares da ponte + volta à base</span>
@@ -238,7 +411,7 @@ export class AppScreens {
         </div>
         <details class="briefing-rules-details">
           <summary class="briefing-rules-summary">REGRAS</summary>
-          <div class="briefing-rules-body">
+          <div class="briefing-rules-body" data-role="card-rules-body">
             <div><strong>Prioridade:</strong> A ponte ferroviária é o objetivo principal. Bombas nos pilares; economize munição para o retorno.</div>
             <div><strong>Alvos de oportunidade:</strong> Defesas e alvos no vale só são confirmados no reconhecimento e no sobrevoo — são secundários e opcionais conforme a munição (nunca causam falha).</div>
             <div><strong>Recursos:</strong> Casco ${r.hullPct}% · ${r.ammo} cartuchos .50 cal · ${r.bombs} bombas de 500 lb (recarregam no checkpoint; alvos destruídos permanecem).</div>
@@ -260,10 +433,19 @@ export class AppScreens {
     debrief.innerHTML = `
       <div class="screen-card debrief-card">
         <div class="debrief-header">
-          <div>
-            <div class="screen-eyebrow">DEBRIEFING OPERACIONAL · MISSÃO 01</div>
-            <h1 class="screen-title debrief-heading" data-role="debrief-title">MISSÃO CUMPRIDA!</h1>
-            <div class="screen-subtitle">${mission.title} · ${mission.subtitle}</div>
+          <div class="debrief-heading-block">
+            <div class="debrief-heading-row">
+              <img class="debrief-emblem" data-role="debrief-emblem" src="${EMBLEM_ASSETS.sentaAPua}" alt="" aria-hidden="true" />
+              <div>
+                <div class="screen-eyebrow">DEBRIEFING OPERACIONAL · MISSÃO 01</div>
+                <h1 class="screen-title debrief-heading" data-role="debrief-title">MISSÃO CUMPRIDA!</h1>
+              </div>
+            </div>
+            <div class="screen-subtitle" data-role="debrief-subtitle">${mission.title} · ${mission.subtitle}</div>
+            <div class="debrief-pilot-badge">
+              <img class="debrief-flag" data-role="debrief-flag" src="${EMBLEM_ASSETS.flagBrazil}" alt="" aria-hidden="true" />
+              <span data-role="debrief-pilot">PILOTO: —</span>
+            </div>
           </div>
           <div class="debrief-rating" data-role="debrief-grade" hidden></div>
         </div>
@@ -272,6 +454,37 @@ export class AppScreens {
         <div class="debrief-table" data-role="debrief-table"></div>
         <div class="debrief-result" data-role="debrief-result"></div>
         <div class="screen-btn-row" data-role="debrief-actions"></div>
+      </div>`;
+
+    // Suffolk tutorial debrief (learned controls + safe score -> Piave briefing)
+    const suffolkDebrief = document.createElement('div');
+    suffolkDebrief.className = 'screen screen--suffolk-debrief';
+    suffolkDebrief.dataset.screen = 'suffolk_debrief';
+    suffolkDebrief.innerHTML = `
+      <div class="screen-card debrief-card tutorial-debrief-card">
+        <div class="debrief-header">
+          <div class="debrief-heading-block">
+            <div class="debrief-heading-row">
+              <img class="debrief-emblem" data-role="suffolk-debrief-emblem" src="${EMBLEM_ASSETS.sentaAPua}" alt="" aria-hidden="true" />
+              <div>
+                <div class="screen-eyebrow">DEBRIEFING DE TREINAMENTO · SUFFOLK FIELD</div>
+                <h1 class="screen-title debrief-heading" data-role="suffix-debrief-title">TREINAMENTO CONCLUÍDO!</h1>
+              </div>
+            </div>
+            <div class="screen-subtitle" data-role="suffolk-debrief-subtitle">Suffolk County Army Air Field · Long Island · 1944</div>
+            <div class="debrief-pilot-badge">
+              <img class="debrief-flag" data-role="suffolk-debrief-flag" src="${EMBLEM_ASSETS.flagBrazil}" alt="" aria-hidden="true" />
+              <span data-role="suffolk-debrief-pilot">PILOTO: —</span>
+            </div>
+          </div>
+        </div>
+        <div class="screen-rule"></div>
+        <div class="debrief-table" data-role="suffolk-debrief-table"></div>
+        <div class="tutorial-learned" data-role="suffolk-debrief-learned"></div>
+        <div class="debrief-result" data-role="suffolk-debrief-next">Próxima etapa: briefing da Missão 1 — Ponte do Piave, Itália.</div>
+        <div class="screen-btn-row">
+          <button type="button" class="screen-btn screen-btn--primary" data-action="suffolk-continue" data-role="suffolk-continue">CONTINUAR PARA O PIAVE</button>
+        </div>
       </div>`;
 
     // Game over
@@ -339,19 +552,19 @@ export class AppScreens {
     pause.dataset.screen = 'pause';
     pause.innerHTML = `
       <div class="screen-card pause-card">
-        <div class="screen-eyebrow">VOO SUSPENSO · MISSÃO 01</div>
+        <div class="screen-eyebrow" data-role="pause-eyebrow">VOO SUSPENSO · MISSÃO 01</div>
         <h1 class="screen-title pause-title">PAUSADO</h1>
-        <div class="screen-subtitle">${mission.title} · ${mission.subtitle}</div>
+        <div class="screen-subtitle" data-role="pause-subtitle">${mission.title} · ${mission.subtitle}</div>
         <div class="screen-rule"></div>
         <div class="pause-rules">
-          <div class="pause-rules-title">REGRAS DA MISSÃO</div>
-          <div class="pause-rules-lines">
+          <div class="pause-rules-title" data-role="pause-rules-title">REGRAS DA MISSÃO</div>
+          <div class="pause-rules-lines" data-role="pause-rules-lines">
             <div><strong>Vitória:</strong> ${v.pillarsToDestroy} de ${v.pillarsTotal} pilares + volta à base</div>
             <div><strong>Falha:</strong> ${f.pilotsTotal} pilotos perdidos ou munição esgotada</div>
             <div><strong>Pilotos:</strong> ${f.deathsPerPilot} quedas no mesmo checkpoint = 1 piloto (${f.pilotsTotal})</div>
             <div><strong>Nota:</strong> 1★ a 5★ · ponte, oportunidade, casco, pilotos e munição</div>
           </div>
-          <div class="pause-rules-compact">${v.pillarsToDestroy} de ${v.pillarsTotal} pilares + voltar · ${f.deathsPerPilot} quedas = 1 piloto (${f.pilotsTotal}) · sem munição = missão comprometida</div>
+          <div class="pause-rules-compact" data-role="pause-rules-compact">${v.pillarsToDestroy} de ${v.pillarsTotal} pilares + voltar · ${f.deathsPerPilot} quedas = 1 piloto (${f.pilotsTotal}) · sem munição = missão comprometida</div>
         </div>
         <div class="pause-actions">
           <button type="button" class="screen-btn screen-btn--primary" data-action="resume">CONTINUAR VOO</button>
@@ -365,11 +578,54 @@ export class AppScreens {
         <div class="pause-hint">ESC CONTINUA · M ALTERNA O SOM</div>
       </div>`;
 
-    root.append(menu, briefing, debrief, gameover, ordnance, farewell, pause);
+    // Flashback cutscene "A Vida Num Instante" (6 slides, distinct destination -> Suffolk briefing)
+    const flashback = document.createElement('div');
+    flashback.className = 'screen screen--flashback';
+    flashback.dataset.screen = 'flashback';
+    flashback.innerHTML = `
+      <div class="briefing-cutscene flashback-cutscene" data-role="flashback-cutscene">
+        <div class="cutscene-stage">
+          <div class="cutscene-art">
+            <img class="cutscene-plate cutscene-plate--a" data-role="fb-plate-a" alt="" decoding="async" />
+            <img class="cutscene-plate cutscene-plate--b" data-role="fb-plate-b" alt="" decoding="async" />
+            <div class="cutscene-vignette"></div>
+          </div>
+          <aside class="cutscene-tactical-key" aria-label="Legenda do diagrama" tabindex="0" hidden></aside>
+        </div>
+        <div class="cutscene-topbar">
+          <div class="flashback-top-left">
+            <div class="flashback-badge" data-role="fb-badge">
+              <img class="flashback-badge-emblem" data-role="fb-emblem" alt="" aria-hidden="true" />
+              <img class="flashback-badge-flag" data-role="fb-flag" alt="" aria-hidden="true" hidden />
+              <img class="flashback-badge-flag" data-role="fb-flag2" alt="" aria-hidden="true" hidden />
+              <span class="flashback-badge-label" data-role="fb-badge-label"></span>
+            </div>
+            <div class="flashback-chapter" data-role="fb-chapter"></div>
+          </div>
+          <div class="cutscene-dots" data-role="fb-dots" aria-label="Progresso do flashback"></div>
+          <div class="cutscene-controls">
+            <button type="button" class="cutscene-ctrl-btn cutscene-ctrl-btn--audio" data-action="cutscene-retry-audio" data-role="fb-audio-prompt" hidden>TOQUE PARA OUVIR</button>
+            <button type="button" class="cutscene-ctrl-btn" data-action="toggle-sound" data-role="fb-sound">SOM: LIGADO</button>
+            <button type="button" class="cutscene-ctrl-btn cutscene-ctrl-btn--skip" data-action="flashback-skip" data-role="fb-skip">PULAR</button>
+          </div>
+        </div>
+        <div class="cutscene-stamp" data-role="fb-stamp" hidden></div>
+        <div class="flashback-title-card" data-role="fb-titlecard" hidden></div>
+        <div class="cutscene-bottom">
+          <div class="cutscene-caption" data-role="fb-caption" aria-live="polite"></div>
+          <div class="cutscene-bottom-actions">
+            <button type="button" class="screen-btn cutscene-next-btn" data-action="flashback-next" data-role="fb-next">PRÓXIMO</button>
+          </div>
+        </div>
+      </div>`;
+
+    root.append(menu, briefing, flashback, debrief, suffolkDebrief, gameover, ordnance, farewell, pause);
     this.screens = {
       menu,
       briefing,
+      flashback,
       debrief,
+      suffolk_debrief: suffolkDebrief,
       game_over: gameover,
       out_of_ordnance: ordnance,
       farewell,
@@ -397,6 +653,30 @@ export class AppScreens {
     );
     this.cutsceneNextBtn = q<HTMLButtonElement>(briefing, '[data-role="cutscene-next"]');
     this.cutsceneLaunchBtn = q<HTMLButtonElement>(briefing, '[data-role="cutscene-launch"]');
+    this.cutsceneEyebrowEl = q<HTMLSpanElement>(briefing, '[data-role="cutscene-eyebrow"]');
+    this.cardEyebrowEl = q<HTMLDivElement>(briefing, '[data-role="card-eyebrow"]');
+    this.cardTitleEl = q<HTMLHeadingElement>(briefing, '[data-role="card-title"]');
+    this.cardSubtitleEl = q<HTMLDivElement>(briefing, '[data-role="card-subtitle"]');
+    this.cardLeadEl = q<HTMLDivElement>(briefing, '[data-role="card-lead"]');
+    this.cardChipsEl = q<HTMLDivElement>(briefing, '[data-role="card-chips"]');
+    this.cardRulesBodyEl = q<HTMLDivElement>(briefing, '[data-role="card-rules-body"]');
+    this.flashbackCutsceneEl = q<HTMLDivElement>(flashback, '[data-role="flashback-cutscene"]');
+    this.flashbackPlates = [
+      q<HTMLImageElement>(flashback, '[data-role="fb-plate-a"]'),
+      q<HTMLImageElement>(flashback, '[data-role="fb-plate-b"]'),
+    ];
+    this.flashbackDotsWrap = q<HTMLDivElement>(flashback, '[data-role="fb-dots"]');
+    this.flashbackEmblemEl = q<HTMLImageElement>(flashback, '[data-role="fb-emblem"]');
+    this.flashbackFlagEl = q<HTMLImageElement>(flashback, '[data-role="fb-flag"]');
+    this.flashbackFlag2El = q<HTMLImageElement>(flashback, '[data-role="fb-flag2"]');
+    this.flashbackBadgeLabelEl = q<HTMLSpanElement>(flashback, '[data-role="fb-badge-label"]');
+    this.flashbackChapterEl = q<HTMLDivElement>(flashback, '[data-role="fb-chapter"]');
+    this.flashbackStampEl = q<HTMLDivElement>(flashback, '[data-role="fb-stamp"]');
+    this.flashbackTitleCardEl = q<HTMLDivElement>(flashback, '[data-role="fb-titlecard"]');
+    this.flashbackCaptionEl = q<HTMLDivElement>(flashback, '[data-role="fb-caption"]');
+    this.flashbackSoundBtn = q<HTMLButtonElement>(flashback, '[data-role="fb-sound"]');
+    this.flashbackAudioPromptBtn = q<HTMLButtonElement>(flashback, '[data-role="fb-audio-prompt"]');
+    this.flashbackNextBtn = q<HTMLButtonElement>(flashback, '[data-role="fb-next"]');
     this.pilotLineEl = q<HTMLDivElement>(briefing, '[data-role="pilot-line"]');
     this.debriefTitleEl = q<HTMLDivElement>(debrief, '[data-role="debrief-title"]');
     this.debriefGradeEl = q<HTMLDivElement>(debrief, '[data-role="debrief-grade"]');
@@ -404,6 +684,17 @@ export class AppScreens {
     this.debriefTableEl = q<HTMLDivElement>(debrief, '[data-role="debrief-table"]');
     this.debriefResultEl = q<HTMLDivElement>(debrief, '[data-role="debrief-result"]');
     this.debriefActionsEl = q<HTMLDivElement>(debrief, '[data-role="debrief-actions"]');
+    this.suffolkDebriefSubtitleEl = q<HTMLDivElement>(suffolkDebrief, '[data-role="suffolk-debrief-subtitle"]');
+    this.suffolkDebriefTableEl = q<HTMLDivElement>(suffolkDebrief, '[data-role="suffolk-debrief-table"]');
+    this.suffolkDebriefLearnedEl = q<HTMLDivElement>(suffolkDebrief, '[data-role="suffolk-debrief-learned"]');
+    this.suffolkDebriefPilotEl = q<HTMLSpanElement>(suffolkDebrief, '[data-role="suffolk-debrief-pilot"]');
+    this.debriefPilotEl = q<HTMLSpanElement>(debrief, '[data-role="debrief-pilot"]');
+    this.debriefSubtitleEl = q<HTMLDivElement>(debrief, '[data-role="debrief-subtitle"]');
+    this.pauseEyebrowEl = q<HTMLDivElement>(pause, '[data-role="pause-eyebrow"]');
+    this.pauseSubtitleEl = q<HTMLDivElement>(pause, '[data-role="pause-subtitle"]');
+    this.pauseRulesTitleEl = q<HTMLDivElement>(pause, '[data-role="pause-rules-title"]');
+    this.pauseRulesLinesEl = q<HTMLDivElement>(pause, '[data-role="pause-rules-lines"]');
+    this.pauseRulesCompactEl = q<HTMLDivElement>(pause, '[data-role="pause-rules-compact"]');
     this.gameoverTextEl = q<HTMLDivElement>(gameover, '[data-role="gameover-text"]');
     this.ordnancePillarsEl = q<HTMLSpanElement>(ordnance, '[data-role="ordnance-pillars"]');
     this.ordnanceAmmoEl = q<HTMLSpanElement>(ordnance, '[data-role="ordnance-ammo"]');
@@ -418,10 +709,16 @@ export class AppScreens {
 
     root.addEventListener('click', (event) => {
       const target = event.target as HTMLElement | null;
+      if (target?.closest('.cutscene-tactical-key')) return;
       const btn = target?.closest<HTMLElement>('[data-action]');
       if (btn) {
         event.preventDefault();
         this.handleAction(btn.dataset.action ?? '');
+        return;
+      }
+      if (this.active === 'flashback' && target?.closest('[data-role="flashback-cutscene"]')) {
+        event.preventDefault();
+        this.advanceCutscene(false);
         return;
       }
       if (this.isCutsceneActive() && target?.closest('[data-role="briefing-cutscene"]')) {
@@ -429,6 +726,9 @@ export class AppScreens {
         this.advanceCutscene(false);
       }
     });
+    this.cutsceneSlides = getBriefingSlides(this.chapter);
+    this.piaveChipsHtml = this.cardChipsEl.innerHTML;
+    this.piaveRulesHtml = this.cardRulesBodyEl.innerHTML;
     this.applyInputModeUi(DEFAULT_INPUT_MODE_UI);
   }
 
@@ -459,9 +759,16 @@ export class AppScreens {
       case 'cutscene-next':
         this.advanceCutscene(true);
         break;
+      case 'flashback-skip':
+        this.skipCutscene();
+        break;
+      case 'flashback-next':
+        this.advanceCutscene(true);
+        break;
       case 'cutscene-retry-audio':
         this.callbacks.onRetryBriefingAudio?.(() => {
           this.cutsceneAudioPromptBtn.hidden = true;
+          this.flashbackAudioPromptBtn.hidden = true;
         });
         break;
       case 'replay-briefing':
@@ -505,16 +812,25 @@ export class AppScreens {
       case 'toggle-input-mode':
         this.callbacks.onToggleInputMode();
         break;
+      case 'suffolk-continue':
+        this.callbacks.onSuffolkContinue?.();
+        break;
       default:
         break;
     }
   }
 
   isCutsceneActive(): boolean {
+    if (this.active === 'flashback') return true;
     return this.active === 'briefing' && this.briefingMode === 'cutscene';
   }
 
+  /** Skip: Piave briefing falls back to the ORDEM DE OPERAÇÃO card; flashback always lands on Suffolk. */
   skipCutscene(): boolean {
+    if (this.active === 'flashback') {
+      this.finishFlashback();
+      return true;
+    }
     if (this.active !== 'briefing') return false;
     this.callbacks.onStopBriefingAudio?.();
     this.briefingMode = 'card';
@@ -528,14 +844,18 @@ export class AppScreens {
 
   showBriefingSlide(index: number): boolean {
     if (this.active !== 'briefing') return false;
-    const clamped = Math.max(0, Math.min(BRIEFING_SLIDES.length - 1, Math.floor(index)));
+    const clamped = Math.max(0, Math.min(this.cutsceneSlides.length - 1, Math.floor(index)));
     this.enterCutsceneSlide(clamped);
     return true;
   }
 
   advanceCutscene(allowLaunchOnLast = true): boolean {
+    if (this.active === 'flashback') {
+      this.advanceFlashback();
+      return true;
+    }
     if (!this.isCutsceneActive()) return false;
-    const lastIdx = BRIEFING_SLIDES.length - 1;
+    const lastIdx = this.cutsceneSlides.length - 1;
     if (this.slideIndex < lastIdx) {
       this.enterCutsceneSlide(this.slideIndex + 1);
       return true;
@@ -552,9 +872,33 @@ export class AppScreens {
     return false;
   }
 
+  /** Flashback navigation: manual next or auto-advance; last slide exits to Suffolk briefing. */
+  advanceFlashback(): void {
+    if (this.active !== 'flashback' || this.fbCompleted) return;
+    const lastIdx = FLASHBACK_SLIDES.length - 1;
+    if (this.fbSlideIndex < lastIdx) {
+      this.enterFlashbackSlide(this.fbSlideIndex + 1);
+      return;
+    }
+    this.finishFlashback();
+  }
+
+  private finishFlashback(): void {
+    if (this.fbCompleted) return;
+    this.fbCompleted = true;
+    this.fbEndTailSec = null;
+    this.callbacks.onStopBriefingAudio?.();
+    this.clearGamepadFocus();
+    this.callbacks.onFlashbackComplete?.();
+  }
+
   tickBriefing(dtSec: number): void {
+    if (this.active === 'flashback') {
+      this.tickFlashback(dtSec);
+      return;
+    }
     if (!this.isCutsceneActive()) return;
-    const slide = BRIEFING_SLIDES[this.slideIndex];
+    const slide = this.cutsceneSlides[this.slideIndex];
     if (!slide) return;
 
     const audioTime = this.callbacks.onGetBriefingAudioTime?.() ?? null;
@@ -570,7 +914,7 @@ export class AppScreens {
       this.cutsceneCaptionEl.textContent = caption;
     }
 
-    const isLast = this.slideIndex === BRIEFING_SLIDES.length - 1;
+    const isLast = this.slideIndex === this.cutsceneSlides.length - 1;
     if (isLast && !this.slideRevealShown) {
       const lastCapStart = slide.captions[slide.captions.length - 1]?.startSec ?? slide.durationSec;
       if (this.slideElapsedSec >= lastCapStart || this.slideAudioFinished) {
@@ -601,14 +945,150 @@ export class AppScreens {
   private preloadBriefingImages(): void {
     if (this.preloadedSlides || typeof Image === 'undefined') return;
     this.preloadedSlides = true;
-    for (const slide of BRIEFING_SLIDES) {
+    for (const slide of this.cutsceneSlides) {
       const img = new Image();
       img.src = resolvePublicUrl(slide.image);
     }
   }
 
+  private tickFlashback(dtSec: number): void {
+    if (this.fbCompleted) return;
+    const slide = FLASHBACK_SLIDES[this.fbSlideIndex];
+    if (!slide) return;
+    const audioTime = this.callbacks.onGetBriefingAudioTime?.() ?? null;
+    if (audioTime !== null) {
+      this.fbElapsedSec = Math.max(this.fbElapsedSec, audioTime);
+    } else {
+      this.fbElapsedSec += Math.max(0, dtSec);
+    }
+    const caption = getCaptionAtTime(slide, this.fbElapsedSec);
+    if (caption !== this.fbLastCaption) {
+      this.fbLastCaption = caption;
+      this.flashbackCaptionEl.textContent = caption;
+    }
+    const isLast = this.fbSlideIndex === FLASHBACK_SLIDES.length - 1;
+    if (this.fbEndTailSec !== null) {
+      this.fbEndTailSec -= Math.max(0, dtSec);
+      if (this.fbEndTailSec <= 0) {
+        this.fbEndTailSec = null;
+        if (!isLast) this.enterFlashbackSlide(this.fbSlideIndex + 1);
+        else this.finishFlashback();
+      }
+      return;
+    }
+    if (!this.fbAudioFinished && this.fbElapsedSec >= slide.durationSec + CUTSCENE_TAIL_SEC) {
+      if (!isLast) this.enterFlashbackSlide(this.fbSlideIndex + 1);
+      else this.finishFlashback();
+    }
+  }
+
+  private preloadFlashbackImages(): void {
+    if (typeof Image === 'undefined') return;
+    for (const slide of FLASHBACK_SLIDES) {
+      const img = new Image();
+      img.src = resolvePublicUrl(slide.image);
+    }
+  }
+
+  private enterFlashbackSlide(index: number): void {
+    const slide: FlashbackSlide | undefined = FLASHBACK_SLIDES[index];
+    if (!slide) return;
+    this.preloadFlashbackImages();
+    this.fbSlideIndex = index;
+    this.fbElapsedSec = 0;
+    this.fbEndTailSec = null;
+    this.fbAudioFinished = false;
+    this.fbLastCaption = '';
+    if (this.active !== 'flashback') return;
+
+    this.flashbackCutsceneEl.dataset.slide = String(index);
+    updateTacticalKey(this.flashbackCutsceneEl, slide.id);
+    this.flashbackAudioPromptBtn.hidden = true;
+    this.clearGamepadFocus();
+
+    const nextSlot: 0 | 1 = this.fbActivePlateSlot === 0 ? 1 : 0;
+    const prevImg = this.flashbackPlates[this.fbActivePlateSlot];
+    const nextImg = this.flashbackPlates[nextSlot];
+    this.fbActivePlateSlot = nextSlot;
+    const kb = slide.kenBurns;
+    nextImg.style.setProperty('--kb-from-scale', String(kb.from.scale));
+    nextImg.style.setProperty('--kb-from-x', `${kb.from.translateXPct}%`);
+    nextImg.style.setProperty('--kb-from-y', `${kb.from.translateYPct}%`);
+    nextImg.style.setProperty('--kb-to-scale', String(kb.to.scale));
+    nextImg.style.setProperty('--kb-to-x', `${kb.to.translateXPct}%`);
+    nextImg.style.setProperty('--kb-to-y', `${kb.to.translateYPct}%`);
+    nextImg.style.setProperty('--kb-dur', `${slide.durationSec.toFixed(2)}s`);
+    nextImg.src = resolvePublicUrl(slide.image);
+    nextImg.alt = slide.captions[0]?.text ?? '';
+    nextImg.classList.remove('is-animating');
+    void nextImg.offsetWidth;
+    nextImg.classList.add('is-active', 'is-animating');
+    prevImg.classList.remove('is-active');
+
+    for (let i = 0; i < this.fbDots.length; i += 1) {
+      const dot = this.fbDots[i]!;
+      dot.classList.toggle('is-active', i === index);
+      dot.classList.toggle('is-done', i < index);
+    }
+
+    this.flashbackEmblemEl.src = resolvePublicUrl(slide.emblem.emblem);
+    if (slide.emblem.flag) {
+      this.flashbackFlagEl.src = resolvePublicUrl(slide.emblem.flag);
+      this.flashbackFlagEl.hidden = false;
+    } else {
+      this.flashbackFlagEl.hidden = true;
+    }
+    if (slide.emblem.secondFlag) {
+      this.flashbackFlag2El.src = resolvePublicUrl(slide.emblem.secondFlag);
+      this.flashbackFlag2El.hidden = false;
+    } else {
+      this.flashbackFlag2El.hidden = true;
+    }
+    this.flashbackBadgeLabelEl.textContent = slide.emblem.label;
+    this.flashbackChapterEl.textContent = slide.chapterLabel;
+
+    if (slide.stamp) {
+      this.flashbackStampEl.textContent = slide.stamp;
+      this.flashbackStampEl.hidden = false;
+    } else {
+      this.flashbackStampEl.hidden = true;
+    }
+    if (slide.titleCard) {
+      this.flashbackTitleCardEl.textContent = slide.titleCard;
+      this.flashbackTitleCardEl.hidden = false;
+    } else {
+      this.flashbackTitleCardEl.hidden = true;
+    }
+
+    const isLast = index === FLASHBACK_SLIDES.length - 1;
+    this.flashbackNextBtn.hidden = false;
+    this.flashbackNextBtn.textContent = isLast ? 'CONTINUAR' : 'PRÓXIMO';
+
+    const initialCaption = getCaptionAtTime(slide, 0);
+    this.fbLastCaption = initialCaption;
+    this.flashbackCaptionEl.textContent = initialCaption;
+
+    if (index === 0) this.callbacks.onBriefingSlideChime?.();
+    this.callbacks.onPlayBriefingAudio?.(
+      resolvePublicUrl(slide.audio),
+      () => {
+        if (this.active !== 'flashback' || this.fbSlideIndex !== index || this.fbCompleted) return;
+        this.fbAudioFinished = true;
+        this.fbEndTailSec = CUTSCENE_TAIL_SEC;
+      },
+      () => {
+        if (this.active !== 'flashback' || this.fbSlideIndex !== index) return;
+        this.flashbackAudioPromptBtn.hidden = false;
+      },
+      () => {
+        if (this.active !== 'flashback' || this.fbSlideIndex !== index) return;
+        this.flashbackAudioPromptBtn.hidden = true;
+      },
+    );
+  }
+
   private enterCutsceneSlide(index: number): void {
-    const slide = BRIEFING_SLIDES[index];
+    const slide = this.cutsceneSlides[index];
     if (!slide) return;
     this.preloadBriefingImages();
 
@@ -625,6 +1105,7 @@ export class AppScreens {
     this.screens.briefing.classList.add('is-cutscene');
     this.briefingCutsceneEl.classList.remove('is-final-reveal');
     this.briefingCutsceneEl.dataset.slide = String(index);
+    updateTacticalKey(this.briefingCutsceneEl, slide.id);
     this.cutsceneAudioPromptBtn.hidden = true;
     this.clearGamepadFocus();
 
@@ -655,7 +1136,7 @@ export class AppScreens {
       dot.classList.toggle('is-done', i < index);
     }
 
-    const isLast = index === BRIEFING_SLIDES.length - 1;
+    const isLast = index === this.cutsceneSlides.length - 1;
     if (slide.stamp && !isLast) {
       this.cutsceneStampEl.textContent = slide.stamp;
       this.cutsceneStampEl.classList.remove('cutscene-stamp--hero');
@@ -698,7 +1179,7 @@ export class AppScreens {
   }
 
   private revealFinalSlideCallout(): void {
-    const slide = BRIEFING_SLIDES[BRIEFING_SLIDES.length - 1]!;
+    const slide = this.cutsceneSlides[this.cutsceneSlides.length - 1]!;
     this.slideRevealShown = true;
     this.briefingCutsceneEl.classList.add('is-final-reveal');
     if (slide.stamp) {
@@ -708,6 +1189,49 @@ export class AppScreens {
     }
     this.cutsceneLaunchBtn.hidden = false;
     this.cutsceneNextBtn.hidden = true;
+  }
+
+  private applyChapterView(chapter: ChapterId): void {
+    this.chapter = chapter;
+    this.cutsceneSlides = getBriefingSlides(chapter);
+    this.cutsceneEyebrowEl.textContent = CHAPTER_EYEBROW[chapter];
+    // Rebuild dots to match chapter slide count.
+    const dotsWrap = this.cutsceneDots[0]?.parentElement ?? null;
+    if (dotsWrap) {
+      dotsWrap.innerHTML = '';
+      const fresh: HTMLSpanElement[] = [];
+      for (let i = 0; i < this.cutsceneSlides.length; i += 1) {
+        const dot = document.createElement('span');
+        dot.className = 'cutscene-dot';
+        dotsWrap.appendChild(dot);
+        fresh.push(dot);
+      }
+      this.cutsceneDots = fresh;
+    }
+    const def = getMissionDefById(chapter);
+    const card = CHAPTER_CARD[chapter];
+    if (def) {
+      this.cardTitleEl.textContent = def.title;
+      this.cardSubtitleEl.textContent = def.subtitle;
+    }
+    this.cardEyebrowEl.textContent = card.eyebrow;
+    this.cardLeadEl.textContent = card.lead;
+    if (chapter === 'piave') {
+      if (this.piaveChipsHtml) this.cardChipsEl.innerHTML = this.piaveChipsHtml;
+      if (this.piaveRulesHtml) this.cardRulesBodyEl.innerHTML = this.piaveRulesHtml;
+    } else {
+      this.cardChipsEl.innerHTML = card.chips
+        .map(
+          (chip) =>
+            `<div class="briefing-chip${chip.tone ? ` briefing-chip--${chip.tone}` : ''}">` +
+            `<span class="briefing-chip-label">${chip.label}</span>` +
+            `<span class="briefing-chip-value">${chip.value}</span></div>`,
+        )
+        .join('');
+      this.cardRulesBodyEl.innerHTML = card.rules
+        .map((line) => `<div>${line}</div>`)
+        .join('');
+    }
   }
 
   show(screen: ScreenName | null): void {
@@ -720,6 +1244,10 @@ export class AppScreens {
       this.slideEndTailSec = null;
       this.screens.briefing.classList.remove('is-cutscene');
     }
+    if (prev === 'flashback' && screen !== 'flashback') {
+      this.callbacks.onStopBriefingAudio?.();
+      this.fbEndTailSec = null;
+    }
     for (const name of Object.keys(this.screens) as ScreenName[]) {
       const node = this.screens[name];
       const on = name === screen;
@@ -728,6 +1256,21 @@ export class AppScreens {
     }
     if (screen === 'briefing') {
       this.enterCutsceneSlide(0);
+    } else if (screen === 'flashback') {
+      this.fbCompleted = false;
+      this.fbSlideIndex = 0;
+      const dotsWrap = this.flashbackDotsWrap;
+      dotsWrap.innerHTML = '';
+      const dots: HTMLSpanElement[] = [];
+      for (let i = 0; i < FLASHBACK_SLIDES.length; i += 1) {
+        const dot = document.createElement('span');
+        dot.className = 'cutscene-dot';
+        dotsWrap.appendChild(dot);
+        dots.push(dot);
+      }
+      this.fbDots = dots;
+      this.flashbackCutsceneEl.classList.add('is-cutscene');
+      this.enterFlashbackSlide(0);
     }
   }
 
@@ -804,23 +1347,33 @@ export class AppScreens {
     muted = false,
     ordnance: OrdnanceStatus | null = null,
     inputModeUi: InputModeUi | null = null,
+    extras: ScreenSyncExtras = {},
   ): void {
     const modeUi = inputModeUi ?? DEFAULT_INPUT_MODE_UI;
     const screen = state.mission.screen;
-    if (screen !== 'menu') this.farewellActive = false;
-    if (this.farewellActive && screen === 'menu') {
+    const chapter = getChapter(state);
+    if (name_farewell(this.farewellActive, screen)) {
       this.show('farewell');
       return;
     }
-    const name: ScreenName | null =
-      screen === 'mission' && state.mission.paused
+    const chapterChanged = !this.chapterViewApplied || chapter !== this.chapter;
+    if (chapterChanged) {
+      this.applyChapterView(chapter);
+      this.chapterViewApplied = true;
+    }
+    const flashback = extras.flashbackActive === true;
+    const name: ScreenName | null = flashback
+      ? 'flashback'
+      : screen === 'mission' && state.mission.paused
         ? 'pause'
         : screen === 'menu'
           ? 'menu'
           : screen === 'briefing'
             ? 'briefing'
             : screen === 'debrief' || screen === 'victory'
-              ? 'debrief'
+              ? chapter === 'suffolk'
+                ? 'suffolk_debrief'
+                : 'debrief'
               : screen === 'game_over'
                 ? 'game_over'
                 : screen === 'out_of_ordnance'
@@ -831,15 +1384,26 @@ export class AppScreens {
       this.lastKey = '';
       return;
     }
+    const restartBriefing = chapterChanged && name === 'briefing' && this.active === 'briefing';
     this.show(name);
-    const key = this.buildKey(name, state, summary, muted, ordnance, modeUi);
+    if (restartBriefing) {
+      this.enterCutsceneSlide(0);
+      this.lastKey = '';
+    }
+    const baseKey = this.buildKey(name, state, summary, muted, ordnance, modeUi);
+    const key =
+      name === 'suffolk_debrief' && extras.suffolkDebrief
+        ? `${baseKey}|${JSON.stringify(extras.suffolkDebrief)}`
+        : baseKey;
     if (key === this.lastKey && this.active === name) return;
     this.lastKey = key;
     if (name === 'menu') this.updateMenu(state, modeUi);
     else if (name === 'briefing') this.updateBriefing(state, muted);
+    else if (name === 'flashback') this.updateFlashback(muted);
     else if (name === 'debrief') this.updateDebrief(state, summary);
+    else if (name === 'suffolk_debrief') this.updateSuffolkDebrief(state, extras.suffolkDebrief ?? null);
     else if (name === 'game_over') this.updateGameOver(state, summary);
-    else if (name === 'pause') this.updatePause(muted, state.mission.invertPitch, modeUi);
+    else if (name === 'pause') this.updatePause(muted, state.mission.invertPitch, modeUi, chapter);
     else if (name === 'out_of_ordnance') this.updateOrdnance(ordnance);
   }
 
@@ -856,13 +1420,17 @@ export class AppScreens {
       case 'menu':
         return `menu|${m.screen}|${state.save.continueVisible}|${state.save.invalidSaveNotice}|${state.save.completedNotice}|${modeKey(modeUi)}`;
       case 'briefing':
-        return `briefing|${m.pilotIndex}|${m.pilotsRemaining}|${m.missionIndex}|${muted ? 'mudo' : 'ligado'}`;
+        return `briefing|${this.chapter}|${m.pilotIndex}|${m.pilotsRemaining}|${m.missionIndex}|${muted ? 'mudo' : 'ligado'}`;
+      case 'flashback':
+        return `flashback|${muted ? 'mudo' : 'ligado'}`;
       case 'debrief':
-        return `debrief|${m.screen}|${summary ? JSON.stringify(summary) : ''}`;
+        return `debrief|${this.chapter}|${m.screen}|${summary ? JSON.stringify(summary) : ''}`;
+      case 'suffolk_debrief':
+        return `suffolk_debrief|${this.chapter}|${m.screen}|${m.score}|${m.pilotIndex}`;
       case 'game_over':
         return `gameover|${m.pilotIndex}|${m.deadPilots.length}|${m.pilotsLostThisMission}`;
       case 'pause':
-        return `pause|${muted ? 'mudo' : 'ligado'}|${m.invertPitch ? 'inv' : 'norm'}|${modeKey(modeUi)}`;
+        return `pause|${this.chapter}|${muted ? 'mudo' : 'ligado'}|${m.invertPitch ? 'inv' : 'norm'}|${modeKey(modeUi)}`;
       case 'out_of_ordnance':
         return `ordnance|${ordnance ? JSON.stringify(ordnance) : ''}`;
       default:
@@ -891,7 +1459,65 @@ export class AppScreens {
     this.ordnanceTextEl.textContent = text;
   }
 
-  private updatePause(muted: boolean, invertPitch: boolean, modeUi: InputModeUi): void {
+  private pauseCopy(chapter: ChapterId): {
+    eyebrow: string;
+    subtitle: string;
+    rulesTitle: string;
+    lines: string[];
+    compact: string;
+  } {
+    const v = MISSION_RULES.victory;
+    const f = MISSION_RULES.failure;
+    const def = getMissionDefById(chapter);
+    if (chapter === 'piave') {
+      return {
+        eyebrow: 'VOO SUSPENSO · MISSÃO 01',
+        subtitle: def ? `${def.title} · ${def.subtitle}` : 'Missão 1 · Piave',
+        rulesTitle: 'REGRAS DA MISSÃO',
+        lines: [
+          `<strong>Vitória:</strong> ${v.pillarsToDestroy} de ${v.pillarsTotal} pilares + volta à base`,
+          `<strong>Falha:</strong> ${f.pilotsTotal} pilotos perdidos ou munição esgotada`,
+          `<strong>Pilotos:</strong> ${f.deathsPerPilot} quedas no mesmo checkpoint = 1 piloto (${f.pilotsTotal})`,
+          '<strong>Nota:</strong> 1★ a 5★ · ponte, oportunidade, casco, pilotos e munição',
+        ],
+        compact: `${v.pillarsToDestroy} de ${v.pillarsTotal} pilares + voltar · ${f.deathsPerPilot} quedas = 1 piloto (${f.pilotsTotal}) · sem munição = missão comprometida`,
+      };
+    }
+    if (chapter === 'prologue') {
+      return {
+        eyebrow: 'VOO SUSPENSO · PRÓLOGO',
+        subtitle: def ? `${def.title} · ${def.subtitle}` : 'Prólogo: O Depósito de Suzzara',
+        rulesTitle: 'OBJETIVOS DO PRÓLOGO',
+        lines: [
+          '<strong>Objetivo:</strong> silenciar 2 Flak do perímetro, desativar 2 caminhões de apoio e bombardear o depósito de Suzzara',
+          `<strong>Pilotos:</strong> ${f.deathsPerPilot} quedas no mesmo checkpoint = 1 piloto (${f.pilotsTotal})`,
+          '<strong>Explosão:</strong> o impacto no depósito dispara a nuvem de óleo no canopy e o flashback — pilote até o alvo',
+          '<strong>Controles:</strong> Shift/F manete · S/W arfagem · A/D rolagem · Espaço metralhar · B/G bomba · Esc pausa',
+        ],
+        compact: `2 Flak + 2 caminhões + depósito · ${f.deathsPerPilot} quedas = 1 piloto (${f.pilotsTotal})`,
+      };
+    }
+    return {
+      eyebrow: 'VOO SUSPENSO · TREINAMENTO',
+      subtitle: def ? `${def.title} · ${def.subtitle}` : 'Treinamento: Suffolk Field',
+      rulesTitle: 'OBJETIVOS DO TREINAMENTO',
+      lines: [
+        '<strong>Portões:</strong> decole da pista e atravesse os 4 portões costeiros em ordem',
+        '<strong>Faixa de tiro:</strong> rajadas curtas de .50 cal para destruir ao menos 3 dos 6 alvos de madeira',
+        '<strong>Bombardeio:</strong> solte a bomba de 500 lb no círculo quadriculado e recupere acima de 50 m',
+        '<strong>Liberação:</strong> passe pelo portão final para concluir o treinamento e seguir ao briefing do Piave',
+      ],
+      compact: '4 portões · 3 alvos · bomba no círculo · portão final',
+    };
+  }
+
+  private updatePause(muted: boolean, invertPitch: boolean, modeUi: InputModeUi, chapter: ChapterId = 'piave'): void {
+    const copy = this.pauseCopy(chapter);
+    this.pauseEyebrowEl.textContent = copy.eyebrow;
+    this.pauseSubtitleEl.textContent = copy.subtitle;
+    this.pauseRulesTitleEl.textContent = copy.rulesTitle;
+    this.pauseRulesLinesEl.innerHTML = copy.lines.map((line) => `<div>${line}</div>`).join('');
+    this.pauseRulesCompactEl.textContent = copy.compact;
     this.soundToggleEl.textContent = muted ? 'SOM: MUDO' : 'SOM: LIGADO';
     this.soundToggleEl.setAttribute('aria-pressed', String(muted));
     this.invertToggleEl.textContent = invertPitch ? 'INVERTER ARFAGEM: SIM' : 'INVERTER ARFAGEM: NÃO';
@@ -934,8 +1560,75 @@ export class AppScreens {
     this.cutsceneSoundBtn.setAttribute('aria-pressed', String(muted));
   }
 
+  private updateFlashback(muted: boolean): void {
+    this.flashbackSoundBtn.textContent = muted ? 'SOM: MUDO' : 'SOM: LIGADO';
+    this.flashbackSoundBtn.setAttribute('aria-pressed', String(muted));
+  }
+
+  private updateSuffolkDebrief(state: GameState, debrief: SuffolkDebriefView | null): void {
+    if (!debrief) {
+      this.suffolkDebriefSubtitleEl.textContent = 'Suffolk County Army Air Field · Long Island · 1944';
+      this.suffolkDebriefPilotEl.textContent = 'PILOTO: —';
+      this.suffolkDebriefTableEl.innerHTML = '';
+      this.suffolkDebriefLearnedEl.innerHTML = '';
+      return;
+    }
+    this.suffolkDebriefSubtitleEl.textContent = 'Suffolk County Army Air Field · Long Island · 1944';
+    this.suffolkDebriefPilotEl.textContent =
+      `PILOTO: ${debrief.pilotName.toUpperCase()} | PILOTOS RESTANTES: ${state.mission.pilotsRemaining} · ${debrief.pilotsLost} BAIXAS`;
+    const rows: Array<{ label: string; value: string; tone: 'good' | 'bad' | 'neutral' }> = [
+      {
+        label: 'Portões costeiros',
+        value: `${debrief.ringsPassed}/${debrief.ringsTotal}`,
+        tone: debrief.ringsPassed >= debrief.ringsTotal ? 'good' : 'bad',
+      },
+      {
+        label: 'Alvos na faixa de tiro',
+        value: `${debrief.panelsDestroyed}/${debrief.panelsTotal} (mín. ${debrief.panelsRequired})`,
+        tone: debrief.panelsDestroyed >= debrief.panelsRequired ? 'good' : 'bad',
+      },
+      {
+        label: 'Bombardeio (500 lb)',
+        value:
+          debrief.bombDistanceM === null
+            ? 'Sem impacto'
+            : `${debrief.bombDistanceM} m do centro${debrief.bombDirect ? ' · NA MOSCA' : ''}`,
+        tone: debrief.bombDistanceM !== null && debrief.bombDistanceM <= 24 ? 'good' : 'bad',
+      },
+      {
+        label: 'Portão de liberação',
+        value: debrief.clearancePassed ? 'Concluído' : 'Pendente',
+        tone: debrief.clearancePassed ? 'good' : 'bad',
+      },
+      {
+        label: 'Tempo de voo',
+        value: debrief.missionTimeText,
+        tone: 'neutral',
+      },
+      {
+        label: 'Pontuação segura',
+        value: `${debrief.score} pts · ${debrief.pilotsLost} pilotos perdidos`,
+        tone: debrief.pilotsLost === 0 ? 'good' : 'bad',
+      },
+    ];
+    this.debriefTableEl.innerHTML = '';
+    this.suffolkDebriefTableEl.innerHTML = rows
+      .map(
+        (r) =>
+          `<div class="debrief-row"><span class="debrief-label">${r.label}</span><span class="debrief-value debrief-value--${r.tone}">${r.value}</span></div>`,
+      )
+      .join('');
+    this.suffolkDebriefLearnedEl.innerHTML =
+      '<div class="tutorial-learned-title">O QUE VOCÊ APRENDEU</div>' +
+      debrief.learned.map((line) => `<div class="tutorial-learned-row">✓ ${line}</div>`).join('');
+    void state;
+  }
+
   private updateDebrief(state: GameState, summary: DebriefSummary | null): void {
+    const chapterDef = getMissionDefById(this.chapter);
+    if (chapterDef) this.debriefSubtitleEl.textContent = `${chapterDef.title} · ${chapterDef.subtitle}`;
     if (!summary) {
+      this.debriefPilotEl.textContent = 'PILOTO: —';
       this.debriefGradeEl.hidden = true;
       this.debriefGradeEl.className = 'debrief-rating';
       this.debriefGradeEl.removeAttribute('aria-label');
@@ -971,6 +1664,8 @@ export class AppScreens {
     }
     const totalPilots = MISSION_RULES.failure.pilotsTotal;
     const remainingPilots = Math.max(0, Math.min(totalPilots, state.mission.pilotsRemaining));
+    this.debriefPilotEl.textContent =
+      `PILOTO: ${summary.pilotName.toUpperCase()} | PILOTOS RESTANTES: ${remainingPilots}/${totalPilots}`;
     const fiveStarHull = MISSION_RULES.rating.tiers.five.minIntegrityPct;
     const factors: Array<{
       label: string;
@@ -1076,8 +1771,14 @@ export class AppScreens {
     const m = state.mission;
     const lost = m.deadPilots.length > 0 ? m.deadPilots.join(', ') : `${m.pilotsLostThisMission} pilotos`;
     const integrity = summary ? ` Última integridade do P-47: ${summary.integrityPct}%.` : '';
+    const destination =
+      this.chapter === 'prologue'
+        ? 'ao Prólogo'
+        : this.chapter === 'suffolk'
+          ? 'ao treinamento em Suffolk'
+          : 'ao Piave';
     this.gameoverTextEl.textContent =
       `Todos os pilotos do 1º GAvCa foram perdidos em combate.${integrity} ` +
-      `Pilotos abatidos: ${lost}. O esquadrão precisa ser reorganizado antes de voltar ao Piave.`;
+      `Pilotos abatidos: ${lost}. O esquadrão precisa ser reorganizado antes de voltar ${destination}.`;
   }
 }

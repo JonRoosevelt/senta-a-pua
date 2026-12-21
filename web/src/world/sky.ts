@@ -72,3 +72,72 @@ export function updateSkySunDirection(skyDome: THREE.Mesh, sunDir: THREE.Vector3
     uniform.value.copy(sunDir).normalize();
   }
 }
+
+export interface SkyPaletteColors {
+  zenith: number;
+  mid: number;
+  horizon: number;
+  sun: number;
+}
+
+export function updateSkyColors(skyDome: THREE.Mesh, colors: SkyPaletteColors): void {
+  const mat = skyDome.material as THREE.ShaderMaterial;
+  const u = mat.uniforms as
+    | {
+        uZenithColor?: { value: THREE.Color };
+        uMidColor?: { value: THREE.Color };
+        uHorizonColor?: { value: THREE.Color };
+        uSunColor?: { value: THREE.Color };
+      }
+    | undefined;
+  if (!u) return;
+  u.uZenithColor?.value.setHex(colors.zenith);
+  u.uMidColor?.value.setHex(colors.mid);
+  u.uHorizonColor?.value.setHex(colors.horizon);
+  u.uSunColor?.value.setHex(colors.sun);
+}
+
+export function createPaintedSky(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    depthWrite: false,
+    fog: false,
+    toneMapped: false,
+    uniforms: {
+      panorama: { value: null },
+      azimuth: { value: 0 },
+      pole: { value: new THREE.Color() },
+      haze: { value: new THREE.Color() },
+    },
+    vertexShader: `
+      varying vec3 direction;
+      void main() {
+        direction = position;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform sampler2D panorama;
+      uniform float azimuth;
+      uniform vec3 pole;
+      uniform vec3 haze;
+      varying vec3 direction;
+      void main() {
+        vec3 dir = normalize(direction);
+        float longitude = abs(dir.y) > 0.99999 ? 0.0 : atan(dir.x, dir.z);
+        float u = 0.5 + (azimuth - longitude) / 6.2831853;
+        float v = asin(clamp(dir.y, 0.0, 1.0)) / 1.5707963;
+        // Longitude jumps by a full turn at -Z. Wrap its derivatives before mip selection.
+        vec2 uvSky = vec2(u, v);
+        vec2 dx = dFdx(uvSky);
+        vec2 dy = dFdy(uvSky);
+        dx.x -= floor(dx.x + 0.5);
+        dy.x -= floor(dy.x + 0.5);
+        vec3 color = textureGrad(panorama, uvSky, dx, dy).rgb;
+        color = mix(color, pole, smoothstep(0.97778, 1.0, v));
+        gl_FragColor = vec4(mix(haze, color, smoothstep(-0.06, 0.0, dir.y)), 1.0);
+        #include <colorspace_fragment>
+      }
+    `,
+  });
+}

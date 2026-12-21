@@ -2,8 +2,11 @@ import type { WorldRenderState } from '../core/state.ts';
 import type { DiscoveryGroupId } from '../mission/missionFlow.ts';
 import {
   bombSightLabelText,
+  DEFAULT_TARGET_LABEL,
   formatDistance,
+  labelRectsOverlap,
   targetLabelText,
+  touchControlRects,
   type HudAimLock,
   type HudBombSight,
   type HudOverlayData,
@@ -14,6 +17,7 @@ import {
   type HudWaypoint,
   type HudWorldBracket,
 } from './hudData.ts';
+import { EMBLEM_ASSETS } from './briefingScript.ts';
 import './hud.css';
 
 const PIXELS_PER_DEGREE = 3;
@@ -62,6 +66,8 @@ export class HudShell {
 
   private readonly stateLabelEl: HTMLDivElement;
   private readonly objectiveRows = new Map<string, { row: HTMLDivElement; mark: HTMLSpanElement; detail: HTMLSpanElement }>();
+  private readonly objectiveListEl: HTMLDivElement;
+  private objectiveRowSig = PRIMARY_OBJECTIVE_ROWS.map((d) => d.id).join(',');
   private readonly secondarySectionEl: HTMLDivElement;
   private readonly secondaryListEl: HTMLDivElement;
   private readonly secondaryRows = new Map<
@@ -87,8 +93,10 @@ export class HudShell {
   private readonly radioTextEl: HTMLSpanElement;
   private readonly targetEl: HTMLDivElement;
   private readonly targetArrowEl: HTMLDivElement;
+  private readonly targetDiamondEl: HTMLDivElement;
   private readonly targetLabelEl: HTMLDivElement;
   private readonly bombSightEl: HTMLDivElement;
+  private readonly bombSightRingEl: HTMLDivElement;
   private readonly bombSightLabelEl: HTMLDivElement;
   private readonly flakWarnEl: HTMLSpanElement;
   private readonly stallWarnEl: HTMLSpanElement;
@@ -101,6 +109,7 @@ export class HudShell {
   private readonly waypointEl: HTMLDivElement;
   private readonly waypointArrowEl: HTMLDivElement;
   private readonly waypointLabelEl: HTMLDivElement;
+  private waypointLabelOffset = 0;
   private readonly spotterEl: HTMLDivElement;
   private readonly spotterSubtitleEl: HTMLDivElement;
   private readonly spotterProgressFillEl: HTMLDivElement;
@@ -217,8 +226,17 @@ export class HudShell {
 
     const stateWrap = el('div', 'hud-state');
     this.stateLabelEl = el('div', 'hud-state-label', 'DECOLAGEM');
+    const stateHead = el('div', 'hud-state-head');
+    const stateEmblem = document.createElement('img');
+    stateEmblem.className = 'hud-state-emblem';
+    stateEmblem.src = EMBLEM_ASSETS.fabRoundel;
+    stateEmblem.alt = '';
+    stateEmblem.setAttribute('aria-hidden', 'true');
+    stateEmblem.setAttribute('data-role', 'hud-state-emblem');
+    stateHead.append(stateEmblem, this.stateLabelEl);
     const objTitle = el('div', 'hud-objectives-title', 'PRIMÁRIOS');
     const objList = el('div', 'hud-objectives');
+    this.objectiveListEl = objList;
     for (const def of PRIMARY_OBJECTIVE_ROWS) {
       const row = el('div', 'hud-objective');
       const mark = el('span', 'hud-objective-mark', '☐');
@@ -237,7 +255,7 @@ export class HudShell {
     );
     this.secondaryListEl = el('div', 'hud-secondary-list');
     this.secondarySectionEl.append(secTitle, this.secondaryListEl);
-    stateWrap.append(this.stateLabelEl, objTitle, objList, this.secondarySectionEl);
+    stateWrap.append(stateHead, objTitle, objList, this.secondarySectionEl);
 
     this.flightEl = el('div', 'hud-flight');
     const speedRow = el('div', 'hud-readout');
@@ -289,9 +307,9 @@ export class HudShell {
 
     this.targetEl = el('div', 'hud-target');
     this.targetArrowEl = el('div', 'hud-target-arrow');
-    const diamond = el('div', 'hud-target-diamond');
+    this.targetDiamondEl = el('div', 'hud-target-diamond');
     this.targetLabelEl = el('div', 'hud-target-label', '');
-    this.targetEl.append(this.targetArrowEl, diamond, this.targetLabelEl);
+    this.targetEl.append(this.targetArrowEl, this.targetDiamondEl, this.targetLabelEl);
 
     this.waypointEl = el('div', 'hud-waypoint');
     this.waypointArrowEl = el('div', 'hud-waypoint-arrow');
@@ -300,9 +318,9 @@ export class HudShell {
     this.waypointEl.append(this.waypointArrowEl, waypointDiamond, this.waypointLabelEl);
 
     this.bombSightEl = el('div', 'hud-bombsight');
-    const bombRing = el('div', 'hud-bombsight-ring');
+    this.bombSightRingEl = el('div', 'hud-bombsight-ring');
     this.bombSightLabelEl = el('div', 'hud-bombsight-label', 'IMPACTO');
-    this.bombSightEl.append(bombRing, this.bombSightLabelEl);
+    this.bombSightEl.append(this.bombSightRingEl, this.bombSightLabelEl);
 
     const flakLayer = el('div', 'hud-flak-layer');
     for (let i = 0; i < 3; i += 1) {
@@ -463,6 +481,7 @@ export class HudShell {
     }
 
     const primaries = overlay.primaryObjectives;
+    this.syncObjectiveRows(primaries);
     const activeIdx = primaries.findIndex((o) => !o.done);
     const activeId =
       activeIdx >= 0 ? primaries[activeIdx]!.id : primaries[primaries.length - 1]?.id ?? '';
@@ -584,8 +603,87 @@ export class HudShell {
     this.updateWorldBrackets(this.flakBracketPool, overlay.flakMarkers, true);
     this.updateSpotter(overlay.spotter);
     this.updateOutOfBounds(overlay, playerYawDeg);
-    this.updateTip(overlay.tip);
+    this.updateTip(
+      overlay.tip,
+      overlay.bombSight?.showImpactDiamond || overlay.state === 'SUFFOLK_DIVE_BOMB',
+      overlay.state === 'SUFFOLK_CLEARANCE',
+    );
+    this.avoidMarkerCollisions(overlay);
     this.updateControlsHint(overlay.controlsHint);
+  }
+
+  private avoidMarkerCollisions(overlay: HudOverlayData): void {
+    const tip = this.tipEl.classList.contains('is-visible') && !overlay.spotter?.active
+      ? this.tipEl.getBoundingClientRect()
+      : null;
+    const bombLabel = this.avoidBombSightCollisions(overlay.bombSight, tip);
+    if (!overlay.waypoint && !overlay.target) return;
+    const touch = document.body.classList.contains('is-touch') &&
+      !document.body.classList.contains('gamepad-active');
+    const controls = touch ? touchControlRects(window.innerWidth, window.innerHeight) : [];
+
+    const target = overlay.target;
+    if (target) {
+      const marker = { left: target.x - 15, right: target.x + 15, top: target.y - 15, bottom: target.y + 15 };
+      const underControls = controls.some((rect) => labelRectsOverlap(marker, rect, 0));
+      const label = this.targetLabelEl.getBoundingClientRect();
+      this.targetEl.classList.toggle('is-under-controls', underControls);
+      const bridgePrompt = (target.label ?? DEFAULT_TARGET_LABEL) === DEFAULT_TARGET_LABEL &&
+        overlay.bombSight?.onTarget && !overlay.bombSight.released;
+      this.targetDiamondEl.classList.toggle('is-under-bomb-prompt', Boolean(
+        bridgePrompt && bombLabel &&
+        labelRectsOverlap(this.targetDiamondEl.getBoundingClientRect(), bombLabel, 0)
+      ));
+      this.targetEl.classList.toggle('is-under-prompt', !target.labelHidden && (
+        (tip !== null && labelRectsOverlap(label, tip)) ||
+        (bombLabel !== null && labelRectsOverlap(label, bombLabel)) ||
+        controls.some((rect) => labelRectsOverlap(label, rect))
+      ));
+    }
+
+    const waypoint = overlay.waypoint;
+    if (!waypoint || waypoint.labelHidden) return;
+    const obstacles = [...controls];
+    if (tip) obstacles.push(tip);
+    if (overlay.banner) obstacles.push(this.bannerEl.getBoundingClientRect());
+    if (overlay.bombSight?.showImpactDiamond && bombLabel) obstacles.push(bombLabel);
+    const label = this.waypointLabelEl.getBoundingClientRect();
+    const baseTop = label.top - this.waypointLabelOffset;
+    const candidates = [
+      0,
+      waypoint.y - 14 - label.height - baseTop,
+      ...obstacles.map((rect) => rect.bottom + 8 - baseTop),
+    ];
+    const offset = candidates.find((dy) => {
+      const rect = { left: label.left, right: label.right, top: baseTop + dy, bottom: baseTop + dy + label.height };
+      return rect.top >= 4 && rect.bottom <= window.innerHeight - 4 &&
+        !obstacles.some((obstacle) => labelRectsOverlap(rect, obstacle, 4));
+    });
+    this.waypointLabelEl.classList.toggle('is-under-chrome', offset === undefined);
+    if (offset !== undefined && offset !== this.waypointLabelOffset) {
+      this.waypointLabelOffset = offset;
+      this.waypointLabelEl.style.top = `calc(13px + ${offset}px)`;
+    }
+  }
+
+  private avoidBombSightCollisions(sight: HudBombSight | null, tip: DOMRect | null): DOMRect | null {
+    let hideRing = false;
+    let hideLabel = false;
+    const label = sight ? this.bombSightLabelEl.getBoundingClientRect() : null;
+    if (sight?.showImpactDiamond && label && document.body.matches('.is-touch.touch-active:not(.gamepad-active)')) {
+      const controls = document.querySelectorAll(
+        '.touch-controls :is(.touch-stick, .touch-stick-label, .touch-throttle, .touch-throttle-label, .touch-btn)',
+      );
+      const obstacles = Array.from(controls, (control) => control.getBoundingClientRect());
+      if (tip) obstacles.push(tip);
+      const ring = this.bombSightRingEl.getBoundingClientRect();
+      hideRing = !sight.onScreen || obstacles.some((rect) => labelRectsOverlap(ring, rect, 4));
+      hideLabel = hideRing || label.left < 0 || label.right > window.innerWidth || label.top < 0 ||
+        obstacles.some((rect) => labelRectsOverlap(label, rect, 4));
+    }
+    this.bombSightRingEl.classList.toggle('is-under-chrome', hideRing);
+    this.bombSightLabelEl.classList.toggle('is-under-chrome', hideLabel);
+    return hideLabel ? null : label;
   }
 
   private updateOutOfBounds(overlay: HudOverlayData, playerYawDeg: number): void {
@@ -691,11 +789,13 @@ export class HudShell {
     this.updateWorldBrackets(this.spotterBracketPool, spotter.brackets, false);
   }
 
-  private updateTip(tip: { id: string; text: string } | null): void {
-    const key = tip ? `${tip.id}:${tip.text}` : '';
+  private updateTip(tip: { id: string; text: string } | null, bombing = false, clearance = false): void {
+    const key = tip ? `${tip.id}:${tip.text}:${bombing}:${clearance}` : '';
     if (key === this.lastTipKey) return;
     this.lastTipKey = key;
     this.tipEl.classList.toggle('is-visible', tip !== null);
+    this.tipEl.classList.toggle('is-bomb-guidance', tip !== null && bombing);
+    this.tipEl.classList.toggle('is-clearance-guidance', tip !== null && clearance);
     if (tip) {
       this.tipEl.textContent = tip.text;
     }
@@ -703,11 +803,12 @@ export class HudShell {
 
   private updateBombSight(sight: HudBombSight | null): void {
     const key = sight
-      ? `${sight.onScreen ? 'on' : 'off'}:${sight.onTarget ? 'hit' : 'miss'}:${sight.released ? 'rel' : 'rdy'}:${sight.timeSec.toFixed(1)}`
+      ? `${sight.onScreen ? 'on' : 'off'}:${sight.onTarget ? 'hit' : 'miss'}:${sight.released ? 'rel' : 'rdy'}:${sight.timeSec.toFixed(1)}:${Boolean(sight.showImpactDiamond)}`
       : '';
     if (key !== this.lastBombSightKey) {
       this.lastBombSightKey = key;
       this.bombSightEl.classList.toggle('is-visible', sight !== null);
+      this.bombSightEl.classList.toggle('has-impact-diamond', Boolean(sight?.showImpactDiamond));
       if (sight) {
         this.bombSightEl.classList.toggle('is-onscreen', sight.onScreen);
         this.bombSightEl.classList.toggle('is-offscreen', !sight.onScreen);
@@ -728,7 +829,7 @@ export class HudShell {
 
   private updateTarget(target: HudTargetMarker | null): void {
     const key = target
-      ? `${target.onScreen ? 'on' : 'off'}:${target.locked ? 'lock' : 'free'}:${target.labelHidden ? 'nolabel' : 'label'}:${formatDistance(target.distanceM)}`
+      ? `${target.onScreen ? 'on' : 'off'}:${target.locked ? 'lock' : 'free'}:${target.labelHidden ? 'nolabel' : 'label'}:${target.label ?? ''}:${formatDistance(target.distanceM)}`
       : '';
     if (key !== this.lastTargetKey) {
       this.lastTargetKey = key;
@@ -738,7 +839,7 @@ export class HudShell {
         this.targetEl.classList.toggle('is-offscreen', !target.onScreen);
         this.targetEl.classList.toggle('is-locked', target.locked);
         this.targetEl.classList.toggle('is-label-suppressed', target.labelHidden);
-        this.targetLabelEl.textContent = targetLabelText(target.distanceM);
+        this.targetLabelEl.textContent = targetLabelText(target.distanceM, target.label);
       }
     }
     if (!target) return;
@@ -761,7 +862,7 @@ export class HudShell {
 
   private updateWaypoint(waypoint: HudWaypoint | null): void {
     const key = waypoint
-      ? `${waypoint.onScreen ? 'on' : 'off'}:${waypoint.label}:${formatDistance(waypoint.distanceM)}`
+      ? `${waypoint.onScreen ? 'on' : 'off'}:${waypoint.label}:${formatDistance(waypoint.distanceM)}:${waypoint.labelHidden ? 'nolabel' : 'label'}`
       : '';
     if (key !== this.lastWaypointKey) {
       this.lastWaypointKey = key;
@@ -769,6 +870,7 @@ export class HudShell {
       if (waypoint) {
         this.waypointEl.classList.toggle('is-onscreen', waypoint.onScreen);
         this.waypointEl.classList.toggle('is-offscreen', !waypoint.onScreen);
+        this.waypointEl.classList.toggle('is-label-suppressed', waypoint.labelHidden === true);
         this.waypointLabelEl.textContent = `${waypoint.label} · ${formatDistance(waypoint.distanceM)}`;
       }
     }
@@ -818,6 +920,24 @@ export class HudShell {
         slot.root.style.transform = `translate3d(${x}px, ${y}px, 0)`;
       }
     }
+  }
+
+  private syncObjectiveRows(primaries: HudOverlayData['primaryObjectives']): void {
+    const sig = primaries.map((o) => o.id).join(',');
+    if (sig === this.objectiveRowSig) return;
+    this.objectiveRowSig = sig;
+    this.objectiveRows.clear();
+    this.objectiveListEl.innerHTML = '';
+    for (const def of primaries) {
+      const row = el('div', 'hud-objective');
+      const mark = el('span', 'hud-objective-mark', '☐');
+      const label = el('span', 'hud-objective-label', def.label);
+      const detail = el('span', 'hud-objective-detail', def.detail);
+      row.append(mark, label, detail);
+      this.objectiveListEl.appendChild(row);
+      this.objectiveRows.set(def.id, { row, mark, detail });
+    }
+    this.lastObjectivesKey = '';
   }
 
   private updateSecondaryReveals(reveals: readonly HudSecondaryReveal[]): void {

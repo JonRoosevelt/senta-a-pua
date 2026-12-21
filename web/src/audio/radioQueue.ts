@@ -129,6 +129,11 @@ export class RadioQueue {
     this.syncDuck();
   }
 
+  /** Opens a new serial window (chapter/checkpoint radio stream restart). Does not touch audio state. */
+  resetSerial(): void {
+    this.lastSerial = null;
+  }
+
   drainEvents(): RadioQueueEvent[] {
     const drained = this.events;
     this.events = [];

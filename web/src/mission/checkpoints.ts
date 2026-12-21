@@ -93,6 +93,20 @@ const PHASE_RESPAWN: Record<MissionState, PhaseRespawnPose> = {
   EGRESS: { position: { x: 80, y: 145, z: 2050 }, rotationDeg: { x: 0, y: 0, z: 0 }, speed: 64, airborne: true },
   RETURN_TO_BASE: { position: { x: 0, y: 140, z: 600 }, rotationDeg: { x: 0, y: 0, z: 0 }, speed: 60, airborne: true },
   DEBRIEFING: { position: { x: 0, y: 140, z: 600 }, rotationDeg: { x: 0, y: 0, z: 0 }, speed: 60, airborne: true },
+  PROLOGUE_APPROACH: { position: { x: 0, y: 210, z: 220 }, rotationDeg: { x: 0, y: 180, z: 0 }, speed: 62, airborne: true },
+  PROLOGUE_SUPPRESS_FLAK: { position: { x: 0, y: 180, z: 900 }, rotationDeg: { x: 0, y: 180, z: 0 }, speed: 62, airborne: true },
+  PROLOGUE_DISABLE_SUPPORT: { position: { x: 0, y: 160, z: 1300 }, rotationDeg: { x: 0, y: 180, z: 0 }, speed: 62, airborne: true },
+  PROLOGUE_HANGAR_ATTACK: { position: { x: 0, y: 150, z: 1450 }, rotationDeg: { x: 0, y: 180, z: 0 }, speed: 62, airborne: true },
+  PROLOGUE_BLAST: { position: { x: 0, y: 150, z: 1550 }, rotationDeg: { x: 0, y: 180, z: 0 }, speed: 62, airborne: true },
+  FLASHBACK_LIFE: { position: { x: 0, y: 150, z: 1550 }, rotationDeg: { x: 0, y: 180, z: 0 }, speed: 62, airborne: true },
+  SUFFOLK_BRIEFING: { position: { x: 0, y: 1.6, z: -420 }, rotationDeg: { x: 0, y: 180, z: 0 }, speed: 0, airborne: false },
+  SUFFOLK_TAKEOFF: { position: { x: 0, y: 1.6, z: -420 }, rotationDeg: { x: 0, y: 180, z: 0 }, speed: 0, airborne: false },
+  SUFFOLK_WAYPOINTS: { position: { x: 0, y: 120, z: 300 }, rotationDeg: { x: 0, y: 180, z: 0 }, speed: 58, airborne: true },
+  SUFFOLK_GUNNERY: { position: { x: 0, y: 125, z: 2350 }, rotationDeg: { x: 0, y: 180, z: 0 }, speed: 58, airborne: true },
+  SUFFOLK_DIVE_BOMB: { position: { x: 0, y: 130, z: 3050 }, rotationDeg: { x: 0, y: 180, z: 0 }, speed: 58, airborne: true },
+  SUFFOLK_CLEARANCE: { position: { x: 0, y: 150, z: 3720 }, rotationDeg: { x: 0, y: 180, z: 0 }, speed: 58, airborne: true },
+  SUFFOLK_DEBRIEF: { position: { x: 0, y: 150, z: 3950 }, rotationDeg: { x: 0, y: 180, z: 0 }, speed: 58, airborne: true },
+  PIAVE_BRIEFING: { position: { x: 0, y: 1.6, z: -690 }, rotationDeg: { x: 0, y: 180, z: 0 }, speed: 0, airborne: false },
 };
 
 export function getPhaseRespawn(phase: MissionState): PhaseRespawnPose {

@@ -19,6 +19,7 @@ import {
   isNearSecondaryWater,
   sampleTributarySpline,
 } from './waterways.ts';
+import { buildFlagpoleParts, createWavingFlagMesh } from './airfieldFlags.ts';
 import { applyValleyMist, applyValleyMistToObject } from './valleyMist.ts';
 
 function normalizeForMerge(geo: THREE.BufferGeometry): THREE.BufferGeometry {
@@ -387,6 +388,9 @@ export function createAirfieldStructures(
     staticParts.push(colorGeometry(rock, 0x6b6958));
   }
 
+  // Merge single Brazilian National Flag pole beside the Piave control tower (+0 DC for pole).
+  staticParts.push(...buildFlagpoleParts(31.5, 0, -626));
+
   const staticMerged = mergeGeometries(staticParts, false);
   for (const p of staticParts) p.dispose();
   if (!staticMerged) {
@@ -410,6 +414,17 @@ export function createAirfieldStructures(
   sockPivot.position.set(poleX, 7.35, poleZ);
   sockPivot.add(createRedWhiteWindsockMesh());
   group.add(sockPivot);
+
+  group.add(
+    createWavingFlagMesh({
+      x: 31.5,
+      groundY: 0,
+      z: -626,
+      flag: 'brazil_1944',
+      yaw: 0.35,
+      name: 'piave_airfield_flag_brazil',
+    }),
+  );
 
   group.add(createAirfieldChurchAndPropsFallback());
 

@@ -47,6 +47,7 @@ import {
   getCurrentPilot,
   initObjectives,
   isCampaignOver,
+  persistChapterBoundary,
   persistDeathState,
   persistMissionComplete,
   prepareDeathSnapshot,
@@ -64,8 +65,12 @@ import {
   isOutsideOperationsArea,
   returnHeadingDeg,
 } from './bounds.ts';
-import { DEBRIEF_RESULT_TEXT } from './catalog.ts';
+import { DEBRIEF_RESULT_TEXT, MISSION_ID_PIAVE, MISSION_ID_PROLOGUE, MISSION_ID_SUFFOLK, type ChapterId } from './catalog.ts';
+import { getChapter, setChapter } from './chapter.ts';
 import { CheckpointRegistry, getPhaseRespawn, type CheckpointDef } from './checkpoints.ts';
+import type { Sprint2SfxKey } from '../audio/sprint2AudioManifest.ts';
+import { PrologueRuntime } from './prologueSession.ts';
+import { SuffolkRuntime, suffolkPhaseFromState, type SuffolkDebriefView } from './suffolkSession.ts';
 import {
   BANNER_MISSION_START,
   MISSION_FLOW_CONFIG,
@@ -93,6 +98,8 @@ import { computeMissionRating, type MissionRatingResult } from './rules.ts';
 import { getStateLabel, isMissionState } from './states.ts';
 
 export type SimEvent =
+  | { type: 'sfx'; key: Sprint2SfxKey }
+  | { type: 'radio_stop' }
   | { type: 'volley' }
   | { type: 'enemy_fire'; pos: Vec3; distance?: number }
   | { type: 'bomb_drop' }
@@ -181,6 +188,8 @@ export class MissionSession {
   readonly combat: CombatState;
   readonly flow: MissionFlowState;
   readonly save: SaveManager;
+  readonly prologue = new PrologueRuntime();
+  readonly suffolk = new SuffolkRuntime();
   respawnTimerSec = 0;
   private pendingBoundaryAbort = false;
   private boundarySnapshot: SaveSnapshotV1 | null = null;
@@ -205,6 +214,8 @@ export class MissionSession {
     this.state = state;
     this.save =
       options.saveManager ?? new SaveManager(options.storage ?? new MemoryStorage());
+    this.prologue.setSaveManager(this.save);
+    this.suffolk.setSaveManager(this.save);
     this.combat = createCombatState();
     this.rngSeed = state.mission.rngSeed;
     this.rng = createRng(this.rngSeed);
@@ -312,16 +323,26 @@ export class MissionSession {
     refreshSaveRuntime(this.state, this.save);
   }
 
-  newGame(): void {
+  /** Programmatic New Game defaults to Piave direct-run; the menu calls newCampaign() (Prologue). */
+  newGame(chapter: ChapterId = MISSION_ID_PIAVE): void {
     this.suppressHeldInput();
-    startNewGame(this.state, this.save);
+    this.prologue.active = false;
+    this.suffolk.active = false;
+    startNewGame(this.state, this.save, chapter);
     clearPendingCheckpoint(this.state);
     this.state.mission.paused = false;
     this.state.mission.screen = 'briefing';
   }
 
+  /** Player-facing NOVO JOGO: starts the campaign at the Prologue chapter. */
+  newCampaign(): void {
+    this.newGame(MISSION_ID_PROLOGUE);
+  }
+
   continueFromMenu(): boolean {
     this.suppressHeldInput();
+    this.prologue.active = false;
+    this.suffolk.active = false;
     const snapshot = this.save.loadSave(true);
     if (!snapshot || snapshot.campaign.completed === true) {
       refreshSaveRuntime(this.state, this.save);
@@ -341,6 +362,8 @@ export class MissionSession {
     this.suppressHeldInput();
     const m = this.state.mission;
     if (m.screen === 'briefing') clearPendingCheckpoint(this.state);
+    if (getChapter(this.state) === MISSION_ID_PROLOGUE) this.prologue.active = false;
+    if (getChapter(this.state) === MISSION_ID_SUFFOLK) this.suffolk.active = false;
     m.paused = false;
     m.screen = 'menu';
     refreshSaveRuntime(this.state, this.save);
@@ -351,6 +374,7 @@ export class MissionSession {
   pause(): boolean {
     const m = this.state.mission;
     if (m.screen !== 'mission' || m.paused) return false;
+    if (this.prologue.isFlashbackActive()) return false;
     m.paused = true;
     this.suppressHeldInput();
     return true;
@@ -384,6 +408,18 @@ export class MissionSession {
     const m = this.state.mission;
     if (m.screen !== 'mission') return false;
     m.paused = false;
+    if (getChapter(this.state) === MISSION_ID_PROLOGUE) {
+      this.prologue.restartApproach(this.state);
+      this.suppressHeldInput();
+      this.updateCheckpointHud({ id: 'prologue_approach', displayName: 'Aproximação — Suzzara' });
+      return true;
+    }
+    if (getChapter(this.state) === MISSION_ID_SUFFOLK) {
+      this.suffolk.restartCheckpointFromSaved(this.state);
+      this.suppressHeldInput();
+      this.updateCheckpointHud({ id: 'suffolk_takeoff', displayName: 'Decolagem — Suffolk Field' });
+      return true;
+    }
     if (m.campaignStarted) {
       const snapshot = this.save.loadSave(true);
       if (snapshot) {
@@ -410,7 +446,17 @@ export class MissionSession {
 
   organizeSquadronFromGameOver(): void {
     this.suppressHeldInput();
-    startCampaign(this.state);
+    const chapter = getChapter(this.state);
+    this.prologue.active = false;
+    this.suffolk.active = false;
+    startCampaign(
+      this.state,
+      chapter === MISSION_ID_PROLOGUE
+        ? MISSION_ID_PROLOGUE
+        : chapter === MISSION_ID_SUFFOLK
+          ? MISSION_ID_SUFFOLK
+          : MISSION_ID_PIAVE,
+    );
     refreshSaveRuntime(this.state, this.save);
     this.state.mission.screen = 'briefing';
   }
@@ -422,10 +468,101 @@ export class MissionSession {
     this.state.mission.screen = 'briefing';
   }
 
+  isPrologueChapter(): boolean {
+    return getChapter(this.state) === MISSION_ID_PROLOGUE;
+  }
+
+  isFlashbackActive(): boolean {
+    return this.prologue.isFlashbackActive();
+  }
+
+  /** Leaves the Prologue flashback (natural end or skip) -> Suffolk briefing, saving the boundary once. */
+  completePrologueFlashback(): boolean {
+    const ok = this.prologue.completeFlashback(this.state);
+    if (ok) {
+      this.suppressHeldInput();
+      this.updateCheckpointHud({ id: 'suffolk_briefing', displayName: 'Briefing — Suffolk Field' });
+      this.emit({ type: 'ui_confirm' });
+    }
+    return ok;
+  }
+
+  private launchPrologue(): void {
+    const m = this.state.mission;
+    const pendingSnapshot = consumePendingCheckpoint(this.state);
+    m.screen = 'mission';
+    m.paused = false;
+    if (!pendingSnapshot) {
+      startMission(this.state);
+    }
+    this.prologue.start(this.state, this.save, { snapshot: pendingSnapshot, writeSave: true });
+    this.updateCheckpointHud({ id: 'prologue_approach', displayName: 'Aproximação — Suzzara' });
+  }
+
+  isSuffolkChapter(): boolean {
+    return getChapter(this.state) === MISSION_ID_SUFFOLK;
+  }
+
+  getSuffolkDebrief(): SuffolkDebriefView | null {
+    return this.suffolk.getDebrief();
+  }
+
+  /** Suffolk debrief -> Piave briefing: writes the campaign boundary once (mission_id piave, piave_briefing). */
+  completeSuffolkDebrief(): boolean {
+    if (getChapter(this.state) !== MISSION_ID_SUFFOLK || this.state.mission.screen !== 'debrief') return false;
+    const m = this.state.mission;
+    m.state = 'PIAVE_BRIEFING';
+    m.stateLabel = getStateLabel('PIAVE_BRIEFING');
+    m.checkpointId = 'piave_briefing';
+    m.checkpointLabel = 'Briefing — Piave';
+    this.suffolk.active = false;
+    if (m.campaignStarted) {
+      const ok = persistChapterBoundary(this.state, this.save, MISSION_ID_PIAVE, 'piave_briefing');
+      if (!ok) setChapter(this.state, MISSION_ID_PIAVE);
+      refreshSaveRuntime(this.state, this.save);
+    } else {
+      setChapter(this.state, MISSION_ID_PIAVE);
+    }
+    m.screen = 'briefing';
+    m.paused = false;
+    this.emit({ type: 'ui_confirm' });
+    return true;
+  }
+
+  private launchSuffolk(): void {
+    const m = this.state.mission;
+    const pendingSnapshot = consumePendingCheckpoint(this.state);
+    const isFlightRestore =
+      pendingSnapshot !== null &&
+      pendingSnapshot.mission_id === MISSION_ID_SUFFOLK &&
+      pendingSnapshot.checkpoint_id === 'suffolk_takeoff';
+    const restorePhase = isFlightRestore
+      ? suffolkPhaseFromState(pendingSnapshot?.progress?.phase) ?? 'TAKEOFF'
+      : null;
+    if (!isFlightRestore) startMission(this.state);
+    m.screen = 'mission';
+    m.paused = false;
+    this.suffolk.start(this.state, this.save, {
+      snapshot: isFlightRestore ? pendingSnapshot : null,
+      restorePhase,
+      writeSave: true,
+    });
+    this.updateCheckpointHud({ id: 'suffolk_takeoff', displayName: 'Decolagem — Suffolk Field' });
+  }
+
   launchMission(): void {
     const m = this.state.mission;
     this.suppressHeldInput();
     m.paused = false;
+    const chapter = getChapter(this.state);
+    if (chapter === MISSION_ID_PROLOGUE) {
+      this.launchPrologue();
+      return;
+    }
+    if (chapter === MISSION_ID_SUFFOLK) {
+      this.launchSuffolk();
+      return;
+    }
     const pendingId = m.pendingCheckpointId;
     const pendingSnapshot = consumePendingCheckpoint(this.state);
     if (pendingId || pendingSnapshot) {
@@ -433,6 +570,9 @@ export class MissionSession {
       if (def && def.enabled && pendingSnapshot) {
         m.screen = 'mission';
         this.applyCheckpoint(def, pendingSnapshot, { showBanner: true, clearRadio: true });
+      } else if (pendingId === 'piave_briefing') {
+        // Campaign handoff save from Suffolk: Piave briefing launch starts a clean takeoff.
+        this.cleanStartFromTakeoff();
       } else {
         this.launchFallbackTakeoffWithCheckpointBanner();
       }
@@ -445,6 +585,9 @@ export class MissionSession {
   beginDirectMission(): void {
     const m = this.state.mission;
     this.suppressHeldInput();
+    this.prologue.active = false;
+    this.suffolk.active = false;
+    setChapter(this.state, MISSION_ID_PIAVE);
     m.campaignStarted = false;
     m.pilotIndex = 0;
     m.pilotsRemaining = WORLD_CONFIG.mission.totalPilots;
@@ -800,6 +943,21 @@ export class MissionSession {
     this.prevReset = input.reset;
     if (m.screen !== 'mission') return;
 
+    if (getChapter(this.state) === MISSION_ID_PROLOGUE) {
+      this.prologue.step(this.state, input, dt);
+      for (const ev of this.prologue.takeEvents()) {
+        this.events.length < MAX_QUEUED_EVENTS ? this.events.push(ev) : undefined;
+      }
+      return;
+    }
+    if (getChapter(this.state) === MISSION_ID_SUFFOLK) {
+      this.suffolk.step(this.state, input, dt);
+      for (const ev of this.suffolk.takeEvents()) {
+        this.events.length < MAX_QUEUED_EVENTS ? this.events.push(ev) : undefined;
+      }
+      return;
+    }
+
     if (player.isDead) {
       stepExplosions(this.combat, dt);
       stepMissionFlow(this.flow, state, this.combat, dt);
@@ -1042,6 +1200,14 @@ export class MissionSession {
   killPlayer(): void {
     if (this.state.player.isDead) return;
     if (this.state.mission.screen !== 'mission') return;
+    if (getChapter(this.state) === MISSION_ID_PROLOGUE) {
+      this.prologue.crashPlayer(this.state);
+      return;
+    }
+    if (getChapter(this.state) === MISSION_ID_SUFFOLK) {
+      this.suffolk.crashPlayer(this.state);
+      return;
+    }
     this.crashPlayer('qa');
   }
 

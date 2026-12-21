@@ -8,7 +8,15 @@ import {
   resolveAudioUrl,
   type SfxKey,
 } from './radioManifest.ts';
+import { RadioSerialGate } from './radioSerialGate.ts';
 import { RADIO_STOP_FADE_SEC, RadioQueue, type RadioQueueClip } from './radioQueue.ts';
+import {
+  SPRINT2_RADIO_DURATIONS,
+  SPRINT2_RADIO_MANIFEST,
+  SPRINT2_RADIO_PRIORITY,
+  SPRINT2_SFX_MANIFEST,
+  type Sprint2SfxKey,
+} from './sprint2AudioManifest.ts';
 import {
   BOMB_WHISTLE_GAIN,
   BOMB_WHISTLE_RATE_MAX,
@@ -91,16 +99,28 @@ export interface VoiceoverCallbacks {
 const MASTER_GAIN = 0.6;
 // CC0 1.0 Public Domain prop loop: https://freesound.org/s/607776/ by TheRandomSoundByte2637.
 const PROP_LOOP_PATH = '/audio/engine/prop_loop.mp3';
-const RADIO_CLIPS: Readonly<Record<string, RadioQueueClip>> = Object.fromEntries(
-  Object.values(RADIO_LINES).map((line) => [
-    line.id,
-    {
-      id: line.id,
-      durationSec: line.durationSec,
-      priority: 'priority' in line && line.priority === true,
-    },
-  ]),
-);
+const RADIO_CLIPS: Readonly<Record<string, RadioQueueClip>> = {
+  ...Object.fromEntries(
+    Object.values(RADIO_LINES).map((line) => [
+      line.id,
+      {
+        id: line.id,
+        durationSec: line.durationSec,
+        priority: 'priority' in line && line.priority === true,
+      },
+    ]),
+  ),
+  ...Object.fromEntries(
+    (Object.keys(SPRINT2_RADIO_DURATIONS) as Array<keyof typeof SPRINT2_RADIO_DURATIONS>).map((id) => [
+      id,
+      {
+        id,
+        durationSec: SPRINT2_RADIO_DURATIONS[id],
+        priority: SPRINT2_RADIO_PRIORITY.includes(id),
+      },
+    ]),
+  ),
+};
 const DUCK_ATTACK_SEC = 0.12;
 const DUCK_RELEASE_SEC = 0.25;
 const RADIO_FADE_RELEASE_SEC = 0.045;
@@ -132,9 +152,12 @@ export class SoundEngine {
   private propLoadStarted = false;
   private samplesLoadStarted = false;
   private sfxBuffers = new Map<SfxKey, AudioBuffer>();
+  private sprint2SfxBuffers = new Map<Sprint2SfxKey, AudioBuffer>();
+  private blastMuffle = false;
   private radioBuffers = new Map<string, AudioBuffer>();
   private radioLoads = new Map<string, Promise<AudioBuffer | null>>();
   private radioQueue = new RadioQueue();
+  private readonly radioSerialGate = new RadioSerialGate();
   private radioSource: { id: string; src: AudioBufferSourceNode; gain: GainNode } | null = null;
   private gunBurst: { src: AudioBufferSourceNode; gain: GainNode; startedAt: number } | null = null;
   private bombWhistle: BombWhistleState | null = null;
@@ -216,6 +239,26 @@ export class SoundEngine {
   playBriefingChime(): void {
     if (this.muted || !this.ctx || !this.master) return;
     this.playRadioChime();
+  }
+
+  /** Clears radio traffic and opens a fresh serial window (called on chapter/mission transitions). */
+  resetRadioSerial(): void {
+    this.radioSerialGate.reset();
+    this.radioQueue.resetSerial();
+  }
+
+  /** One-shot Sprint 2 SFX sample (hangar blast, oil canopy hit, ring pass, bullseye). */
+  playSfx(key: Sprint2SfxKey, gainPeak = 1): void {
+    if (!this.ctx || !this.master) return;
+    const buffer = this.sprint2SfxBuffers.get(key);
+    if (buffer) this.playSampleBuffer(buffer, gainPeak, 1, null, 0);
+  }
+
+  /** Cockpit oil-blackout muffle: lowpasses the engine loop to 480 Hz and drops the engine bed. */
+  setBlastMuffle(enabled: boolean): void {
+    if (this.blastMuffle === enabled) return;
+    this.blastMuffle = enabled;
+    this.applyEngine(0.06);
   }
 
   get isVoiceoverBlocked(): boolean {
@@ -387,6 +430,12 @@ export class SoundEngine {
       );
     }
     for (const [id, path] of Object.entries(RADIO_AUDIO_MANIFEST)) {
+      void this.loadRadioBuffer(id, path);
+    }
+    for (const key of Object.keys(SPRINT2_SFX_MANIFEST) as Sprint2SfxKey[]) {
+      void this.loadBuffer(ctx, resolveAudioUrl(SPRINT2_SFX_MANIFEST[key]), this.sprint2SfxBuffers, key);
+    }
+    for (const [id, path] of Object.entries(SPRINT2_RADIO_MANIFEST)) {
       void this.loadRadioBuffer(id, path);
     }
   }
@@ -849,7 +898,7 @@ export class SoundEngine {
     if (e.propSource) {
       e.propSource.playbackRate.setTargetAtTime(Math.min(1.48, propRate), t, smooth);
     }
-    const propCutoff = 260 + throttle * 820 + speedNorm * 460;
+    const propCutoff = this.blastMuffle ? 480 : 260 + throttle * 820 + speedNorm * 460;
     e.propFilter.frequency.setTargetAtTime(Math.min(1850, propCutoff), t, smooth);
     e.propGain.gain.setTargetAtTime(hasPropLoop ? 0.42 + throttle * 0.32 + speedNorm * 0.12 : 0, t, smooth);
 
@@ -874,7 +923,8 @@ export class SoundEngine {
     e.chargerOsc.frequency.setTargetAtTime(380 + rpmNorm * 420, t, smooth);
     e.chargerGain.gain.setTargetAtTime(Math.min(0.024, chargerDrive * 0.036), t, smooth);
 
-    const masterLevel = active ? 0.28 + throttle * 0.2 + speedNorm * 0.1 : 0;
+    const baseLevel = active ? 0.28 + throttle * 0.2 + speedNorm * 0.1 : 0;
+    const masterLevel = this.blastMuffle ? baseLevel * 0.45 : baseLevel;
     e.masterGain.gain.setTargetAtTime(masterLevel, t, smooth);
   }
 
@@ -882,6 +932,15 @@ export class SoundEngine {
     if (!this.ctx || !this.master || this.paused) return;
     for (const event of events) {
       switch (event.type) {
+        case 'sfx':
+          this.playSfx(event.key);
+          break;
+        case 'radio_stop':
+          this.radioQueue.clear();
+          this.radioSerialGate.reset();
+          this.radioQueue.resetSerial();
+          this.flushRadioEvents();
+          break;
         case 'volley':
           this.playVolley();
           break;
@@ -937,6 +996,7 @@ export class SoundEngine {
   private submitRadio(id: string, serial?: number): void {
     const clip = RADIO_CLIPS[id];
     if (!clip) return;
+    this.radioSerialGate.prepare(this.radioQueue, serial);
     this.radioQueue.submit(clip, serial);
     this.flushRadioEvents();
   }
@@ -1422,6 +1482,8 @@ export class SoundEngine {
     this.propLoadStarted = false;
     this.samplesLoadStarted = false;
     this.sfxBuffers.clear();
+    this.sprint2SfxBuffers.clear();
+    this.blastMuffle = false;
     this.radioBuffers.clear();
     this.radioLoads.clear();
     this.lastAudioTime = null;

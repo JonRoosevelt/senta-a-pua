@@ -5,6 +5,7 @@ import { computePropSpinRate } from '../flight/flightModel.ts';
 import type { AssetLoader } from '../render/assetLoader.ts';
 import { computeSunDirectionTuple, LIGHTING_CONFIG, PALETTE } from '../render/palette.ts';
 import { DEFAULT_LIVE_TUNING, type LiveTuning } from '../tuning/tuningSchema.ts';
+import { updateAirfieldFlags } from './airfieldFlags.ts';
 import { createAirfieldStructures, createAutumnFoliage } from './airfieldProps.ts';
 import { createAtmosphere, type Atmosphere } from './atmosphere.ts';
 import { CombatVisuals } from './combatVisuals.ts';
@@ -21,10 +22,14 @@ import {
   SHARED_HORIZON_SUN_DIR,
   type WorldPropPlacements,
 } from './poValley.ts';
+import { createPrologueWorld, type PrologueWorld } from './prologueWorld.ts';
 import { createRunwayGroup } from './runway.ts';
-import { createSkyDome, updateSkySunDirection } from './sky.ts';
+import { createPaintedSky, createSkyDome, updateSkyColors, updateSkySunDirection } from './sky.ts';
+import { createSuffolkWorld, type SuffolkWorld } from './suffolkWorld.ts';
+import { THEATRE_ATMOSPHERE, type TheatreId } from './theatreHeights.ts';
 import {
   applyValleyMist,
+  setValleyMistUniforms,
   SHARED_VALLEY_MIST,
   SHARED_VALLEY_MIST_UNIFORMS,
 } from './valleyMist.ts';
@@ -79,12 +84,17 @@ function createPropBlurDisc(): THREE.Mesh {
 export class PoValleyWorldScene {
   readonly scene: THREE.Scene;
 
+  private readonly assetLoader: AssetLoader;
   private readonly sunLight: THREE.DirectionalLight;
   private readonly hemiLight: THREE.HemisphereLight;
   private readonly rimLight: THREE.DirectionalLight;
   private readonly sunDir = new THREE.Vector3();
   private readonly sunOffset = new THREE.Vector3();
   private readonly skyDome: THREE.Mesh;
+  private readonly paintedSky = createPaintedSky();
+  private readonly panoramas = new Map<TheatreId, THREE.Texture>();
+  private readonly gradientSky: THREE.Material | THREE.Material[];
+  private readonly piaveRoot: THREE.Group;
   private readonly dolomitesRing: THREE.Object3D;
   private readonly playerRoot: THREE.Group;
   private readonly playerPropBlur: THREE.Mesh;
@@ -93,6 +103,10 @@ export class PoValleyWorldScene {
   private readonly combatVisuals: CombatVisuals;
   private readonly atmosphere: Atmosphere;
   private readonly mobile: boolean;
+  private activeTheatre: TheatreId = 'piave';
+  private prologueWorld: PrologueWorld | null = null;
+  private suffolkWorld: SuffolkWorld | null = null;
+  private lastSimTimeSec = 0;
   private propellerNode: THREE.Object3D | null = null;
   private atmosphereEnabled = true;
   private liveTuning: LiveTuning = { ...DEFAULT_LIVE_TUNING };
@@ -100,6 +114,7 @@ export class PoValleyWorldScene {
   private readonly euler = new THREE.Euler(0, 0, 0, 'YXZ');
 
   constructor(assetLoader: AssetLoader, options?: WorldSceneOptions) {
+    this.assetLoader = assetLoader;
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(PALETTE.horizonFog);
     this.scene.fog = new THREE.Fog(
@@ -152,6 +167,7 @@ export class PoValleyWorldScene {
     this.scene.add(this.rimLight);
 
     this.skyDome = createSkyDome(sunDir);
+    this.gradientSky = this.skyDome.material;
     this.scene.add(this.skyDome);
 
     this.playerRoot = new THREE.Group();
@@ -178,30 +194,34 @@ export class PoValleyWorldScene {
       }
     });
 
+    this.piaveRoot = new THREE.Group();
+    this.piaveRoot.name = 'piave_world_root';
+    this.scene.add(this.piaveRoot);
+
     const propPlacements = createEmptyWorldPropPlacements();
     const terrain = createPoValleyTerrain();
-    this.scene.add(terrain);
+    this.piaveRoot.add(terrain);
     this.dolomitesRing = createDolomitesRing();
-    this.scene.add(this.dolomitesRing);
+    this.piaveRoot.add(this.dolomitesRing);
     const villagesGroup = createItalianVillages(propPlacements);
-    this.scene.add(villagesGroup);
+    this.piaveRoot.add(villagesGroup);
     const scrambleFallback = createGermanScrambleStrip(propPlacements);
-    this.scene.add(scrambleFallback);
-    this.scene.add(createRunwayGroup());
+    this.piaveRoot.add(scrambleFallback);
+    this.piaveRoot.add(createRunwayGroup());
     const airfieldGroup = createAirfieldStructures(assetLoader, propPlacements);
     this.windsock = airfieldGroup.getObjectByName('airfield_windsock') ?? null;
-    this.scene.add(airfieldGroup);
+    this.piaveRoot.add(airfieldGroup);
     const countrysideGroup = createCountryside(propPlacements);
-    this.scene.add(countrysideGroup);
+    this.piaveRoot.add(countrysideGroup);
     // Build roads + yards + crooked viottoli and foliage after all building placements are collected.
-    this.scene.add(createWindingRoads(propPlacements));
-    this.scene.add(createAutumnFoliage(propPlacements));
+    this.piaveRoot.add(createWindingRoads(propPlacements));
+    this.piaveRoot.add(createAutumnFoliage(propPlacements));
     this.piaveGroup = createPiaveRiverAndBridge(assetLoader, sunDir);
-    this.scene.add(this.piaveGroup);
+    this.piaveRoot.add(this.piaveGroup);
 
     const instancedScenery = new THREE.Group();
     instancedScenery.name = 'world_instanced_scenery';
-    this.scene.add(instancedScenery);
+    this.piaveRoot.add(instancedScenery);
 
     const sceneryLoads = new Map<keyof WorldPropPlacements, Promise<THREE.InstancedMesh | null>>();
     for (const key of INSTANCED_SCENERY_KEYS) {
@@ -273,7 +293,141 @@ export class PoValleyWorldScene {
     this.propellerNode = model.getObjectByName('propeller') ?? null;
   }
 
-  syncFromState(renderState: WorldRenderState, camera: THREE.PerspectiveCamera): void {
+  getTheatre(): TheatreId {
+    return this.activeTheatre;
+  }
+
+  getPrologueWorld(): PrologueWorld {
+    if (!this.prologueWorld) {
+      this.prologueWorld = createPrologueWorld(this.assetLoader);
+      this.prologueWorld.group.visible = this.activeTheatre === 'prologue';
+      this.scene.add(this.prologueWorld.group);
+    }
+    return this.prologueWorld;
+  }
+
+  getSuffolkWorld(): SuffolkWorld {
+    if (!this.suffolkWorld) {
+      this.suffolkWorld = createSuffolkWorld(this.assetLoader);
+      this.suffolkWorld.group.visible = this.activeTheatre === 'suffolk';
+      this.scene.add(this.suffolkWorld.group);
+    }
+    return this.suffolkWorld;
+  }
+
+  setTheatre(theatre: TheatreId): void {
+    this.activeTheatre = theatre;
+    if (theatre === 'prologue') {
+      this.getPrologueWorld();
+    } else if (theatre === 'suffolk') {
+      this.getSuffolkWorld();
+    }
+
+    this.piaveRoot.visible = theatre === 'piave';
+    if (this.prologueWorld) {
+      this.prologueWorld.group.visible = theatre === 'prologue';
+    }
+    if (this.suffolkWorld) {
+      this.suffolkWorld.group.visible = theatre === 'suffolk';
+    }
+    this.combatVisuals.setPiaveEntitiesVisible(theatre === 'piave');
+    this.applyActiveTheatreAtmosphere();
+  }
+
+  triggerPrologueBlast(pilotView = false): void {
+    this.getPrologueWorld().triggerMunitionsHangarBlast(pilotView);
+  }
+
+  resetPrologueBlast(): void {
+    if (this.prologueWorld) {
+      this.prologueWorld.resetBlast();
+    }
+  }
+
+  private selectSky(theatre: TheatreId): void {
+    if (theatre === 'piave' || typeof document === 'undefined') return;
+    const show = (texture: THREE.Texture) => {
+      if (this.activeTheatre !== theatre) return;
+      const preset = THEATRE_ATMOSPHERE[theatre];
+      const uniforms = this.paintedSky.uniforms;
+      uniforms.panorama!.value = texture;
+      uniforms.azimuth!.value = THREE.MathUtils.degToRad(preset.sunAzimuthDeg);
+      uniforms.pole!.value.setHex(theatre === 'suffolk' ? 0x1a73d8 : 0x362f51);
+      uniforms.haze!.value.setHex(preset.fogColor);
+      this.skyDome.material = this.paintedSky;
+    };
+    const cached = this.panoramas.get(theatre);
+    if (cached) return show(cached);
+    const file = theatre === 'suffolk' ? 'suffolk' : 'suzzara';
+    const url = new URL('assets/wave25-sky/' + file + '.webp', document.baseURI);
+    new THREE.TextureLoader().load(url.href, texture => {
+      texture.colorSpace = THREE.SRGBColorSpace;
+      texture.wrapS = THREE.RepeatWrapping;
+      this.panoramas.set(theatre, texture);
+      show(texture);
+    }, undefined, error => console.warn('Using gradient sky', error));
+  }
+
+  private applyActiveTheatreAtmosphere(): void {
+    this.skyDome.material = this.gradientSky;
+    const preset = THEATRE_ATMOSPHERE[this.activeTheatre];
+    const isPiave = this.activeTheatre === 'piave';
+    const sunElev = isPiave ? this.liveTuning.sunElevationDeg : preset.sunElevationDeg;
+    const sunAzim = isPiave ? this.liveTuning.sunAzimuthDeg : preset.sunAzimuthDeg;
+    const sunIntensity = isPiave ? this.liveTuning.sunIntensity : preset.sunIntensity;
+    const hemiIntensity = isPiave ? this.liveTuning.hemiIntensity : preset.hemiIntensity;
+
+    const [sx, sy, sz] = computeSunDirectionTuple(sunElev, sunAzim);
+    this.sunDir.set(sx, sy, sz).normalize();
+    this.sunOffset.copy(this.sunDir).multiplyScalar(180);
+
+    this.sunLight.color.setHex(preset.sunColor);
+    this.sunLight.intensity = sunIntensity;
+    this.sunLight.position.copy(this.sunLight.target.position).add(this.sunOffset);
+    this.sunLight.target.updateMatrixWorld();
+
+    this.hemiLight.color.setHex(preset.ambientSky);
+    this.hemiLight.groundColor.setHex(preset.ambientGround);
+    this.hemiLight.intensity = hemiIntensity;
+
+    const rimAzim = THREE.MathUtils.degToRad(sunAzim + 165);
+    const rimElev = THREE.MathUtils.degToRad(22);
+    this.rimLight.color.setHex(preset.skyRimColor);
+    this.rimLight.intensity = preset.rimIntensity;
+    this.rimLight.position.set(
+      Math.cos(rimElev) * Math.sin(rimAzim) * 200,
+      Math.sin(rimElev) * 200,
+      Math.cos(rimElev) * Math.cos(rimAzim) * 200,
+    );
+
+    updateSkyColors(this.skyDome, {
+      zenith: preset.skyZenith,
+      mid: preset.skyMid,
+      horizon: preset.skyHorizon,
+      sun: preset.sunColor,
+    });
+    updateSkySunDirection(this.skyDome, this.sunDir);
+    this.selectSky(this.activeTheatre);
+    SHARED_HORIZON_SUN_DIR.value.copy(this.sunDir);
+
+    if (this.scene.background instanceof THREE.Color) {
+      this.scene.background.setHex(preset.fogColor);
+    }
+    if (this.scene.fog instanceof THREE.Fog) {
+      this.scene.fog.color.setHex(preset.fogColor);
+    }
+
+    const riverUniforms = this.piaveGroup.userData.riverUniforms as
+      | { uSunDir?: { value: THREE.Vector3 } }
+      | undefined;
+    if (riverUniforms?.uSunDir) {
+      riverUniforms.uSunDir.value.copy(this.sunDir);
+    }
+
+    this.applyFogAndMist();
+  }
+
+  syncFromState(renderState: WorldRenderState, camera: THREE.PerspectiveCamera, pilotView = false): void {
     const p = renderState.player;
     this.playerRoot.position.set(p.pos.x, p.pos.y, p.pos.z);
     this.euler.set(
@@ -283,7 +437,7 @@ export class PoValleyWorldScene {
       'YXZ',
     );
     this.playerRoot.quaternion.setFromEuler(this.euler);
-    this.playerRoot.visible = !p.isDead;
+    this.playerRoot.visible = !p.isDead && !pilotView;
 
     if (this.propellerNode && !p.isDead) {
       this.propellerNode.rotation.z = p.propAngle;
@@ -299,8 +453,12 @@ export class PoValleyWorldScene {
       mat.opacity = blurAlpha * this.propBlurMaxOpacity;
     }
 
-    if (this.windsock) {
-      const t = renderState.simTimeSec;
+    const t = renderState.simTimeSec;
+    const dtSec = Math.max(0, Math.min(0.1, t - this.lastSimTimeSec));
+    this.lastSimTimeSec = t;
+    updateAirfieldFlags(t);
+
+    if (this.windsock && this.activeTheatre === 'piave') {
       this.windsock.rotation.y = 0.4 + Math.sin(t * 1.9) * 0.18;
       this.windsock.rotation.z = -0.14 + Math.sin(t * 4.3) * 0.08;
     }
@@ -310,23 +468,46 @@ export class PoValleyWorldScene {
     this.sunLight.position.copy(this.sunLight.target.position).add(this.sunOffset);
     this.sunLight.target.updateMatrixWorld();
 
-    this.skyDome.position.set(camera.position.x, 0, camera.position.z);
-    // Keep the Dolomites ring perpetually >= 5 km out on the horizon with subtle 10% parallax.
-    this.dolomitesRing.position.set(camera.position.x * 0.9, 0, camera.position.z * 0.9);
-    updatePiaveWater(this.piaveGroup, renderState.simTimeSec);
-    this.atmosphere.update(camera, renderState.simTimeSec, this.mobile);
+    this.skyDome.position.set(camera.position.x, this.activeTheatre === 'piave' ? 0 : camera.position.y, camera.position.z);
+
+    if (this.activeTheatre === 'piave') {
+      // Keep the Dolomites ring perpetually >= 5 km out on the horizon with subtle 10% parallax.
+      this.dolomitesRing.position.set(camera.position.x * 0.9, 0, camera.position.z * 0.9);
+      updatePiaveWater(this.piaveGroup, t);
+    } else if (this.activeTheatre === 'prologue') {
+      this.prologueWorld?.update(dtSec, t);
+    } else if (this.activeTheatre === 'suffolk') {
+      this.suffolkWorld?.update(dtSec, t);
+    }
+
+    this.atmosphere.update(camera, t, this.mobile);
   }
 
   private applyFogAndMist(): void {
+    const preset = THEATRE_ATMOSPHERE[this.activeTheatre];
+    const isPiave = this.activeTheatre === 'piave';
     const t = this.liveTuning;
     const enabled = this.atmosphereEnabled;
-    const fogNear = enabled ? t.fogNear : 1800;
-    const fogFar = enabled ? Math.max(t.fogNear + 50, t.fogFar) : 12000;
-    const mistStrength = enabled ? t.mistStrength : 0;
 
-    SHARED_VALLEY_MIST.value = mistStrength;
-    SHARED_VALLEY_MIST_UNIFORMS.uMistCloseBase.value = t.mistCloseBase;
-    SHARED_VALLEY_MIST_UNIFORMS.uMistHeightFalloff.value = t.mistHeightFalloff;
+    const baseNear = isPiave ? t.fogNear : preset.fogNear;
+    const baseFar = isPiave ? t.fogFar : preset.fogFar;
+    const baseMistStrength = isPiave ? t.mistStrength : preset.mistStrength;
+    const baseMistClose = isPiave ? t.mistCloseBase : preset.mistCloseBase;
+    const baseMistFalloff = isPiave ? t.mistHeightFalloff : preset.mistFalloff;
+
+    const fogNear = enabled ? baseNear : 1800;
+    const fogFar = enabled ? Math.max(baseNear + 50, baseFar) : 12000;
+    const mistStrength = enabled ? baseMistStrength : 0;
+
+    setValleyMistUniforms({
+      colorHex: preset.mistColor,
+      strength: mistStrength,
+      closeBase: baseMistClose,
+      farRamp: preset.mistFarRamp,
+      heightFalloff: baseMistFalloff,
+      baseY: preset.mistBaseY,
+      cap: preset.mistCap,
+    });
 
     if (this.scene.fog instanceof THREE.Fog) {
       this.scene.fog.near = fogNear;
@@ -349,35 +530,8 @@ export class PoValleyWorldScene {
     return { ...this.liveTuning };
   }
 
-  applyLiveTuning(tuning: LiveTuning, camera?: THREE.PerspectiveCamera): void {
+  applyLiveTuning(tuning: LiveTuning, camera?: THREE.PerspectiveCamera, forceAllTheatres = false): void {
     this.liveTuning = { ...tuning };
-    this.applyFogAndMist();
-
-    const [sx, sy, sz] = computeSunDirectionTuple(tuning.sunElevationDeg, tuning.sunAzimuthDeg);
-    this.sunDir.set(sx, sy, sz).normalize();
-    this.sunOffset.copy(this.sunDir).multiplyScalar(180);
-    this.sunLight.intensity = tuning.sunIntensity;
-    this.sunLight.position.copy(this.sunLight.target.position).add(this.sunOffset);
-    this.sunLight.target.updateMatrixWorld();
-    this.hemiLight.intensity = tuning.hemiIntensity;
-
-    const rimAzim = THREE.MathUtils.degToRad(tuning.sunAzimuthDeg + 165);
-    const rimElev = THREE.MathUtils.degToRad(22);
-    this.rimLight.position.set(
-      Math.cos(rimElev) * Math.sin(rimAzim) * 200,
-      Math.sin(rimElev) * 200,
-      Math.cos(rimElev) * Math.cos(rimAzim) * 200,
-    );
-
-    updateSkySunDirection(this.skyDome, this.sunDir);
-    SHARED_HORIZON_SUN_DIR.value.copy(this.sunDir);
-    const riverUniforms = this.piaveGroup.userData.riverUniforms as
-      | { uSunDir?: { value: THREE.Vector3 } }
-      | undefined;
-    if (riverUniforms?.uSunDir) {
-      riverUniforms.uSunDir.value.copy(this.sunDir);
-    }
-
     this.propBlurMaxOpacity = tuning.propBlurOpacity;
     this.combatVisuals.setPropBlurOpacity(tuning.propBlurOpacity);
 
@@ -385,6 +539,33 @@ export class PoValleyWorldScene {
       camera.fov = tuning.cameraFov;
       camera.updateProjectionMatrix();
     }
+
+    // Protect Prologue Dusk and Suffolk Midday atmosphere from Piave live-tuning defaults unless forced.
+    if (this.activeTheatre !== 'piave' && !forceAllTheatres) {
+      return;
+    }
+
+    if (forceAllTheatres && this.activeTheatre !== 'piave') {
+      const enabled = this.atmosphereEnabled;
+      const fogNear = enabled ? tuning.fogNear : 1800;
+      const fogFar = enabled ? Math.max(tuning.fogNear + 50, tuning.fogFar) : 12000;
+      SHARED_VALLEY_MIST.value = enabled ? tuning.mistStrength : 0;
+      SHARED_VALLEY_MIST_UNIFORMS.uMistCloseBase.value = tuning.mistCloseBase;
+      SHARED_VALLEY_MIST_UNIFORMS.uMistHeightFalloff.value = tuning.mistHeightFalloff;
+      if (this.scene.fog instanceof THREE.Fog) {
+        this.scene.fog.near = fogNear;
+        this.scene.fog.far = fogFar;
+      }
+      const [sx, sy, sz] = computeSunDirectionTuple(tuning.sunElevationDeg, tuning.sunAzimuthDeg);
+      this.sunDir.set(sx, sy, sz).normalize();
+      this.sunOffset.copy(this.sunDir).multiplyScalar(180);
+      this.sunLight.intensity = tuning.sunIntensity;
+      this.hemiLight.intensity = tuning.hemiIntensity;
+      updateSkySunDirection(this.skyDome, this.sunDir);
+      return;
+    }
+
+    this.applyActiveTheatreAtmosphere();
   }
 
   setAtmosphereEnabled(enabled: boolean): void {

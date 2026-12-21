@@ -1,0 +1,511 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import * as THREE from 'three';
+import { describe, expect, it } from 'vitest';
+import { AssetLoader } from '../src/render/assetLoader.ts';
+import { mergeLiveTuning } from '../src/tuning/tuningSchema.ts';
+import {
+  createFlagpolesGroup,
+  createSentaAPuaPlaque,
+  SHARED_FLAG_TIME,
+  updateAirfieldFlags,
+} from '../src/world/airfieldFlags.ts';
+import { CANOPY_OIL_DURATION_SEC, CanopyOilVfx } from '../src/world/canopyOilVfx.ts';
+import { ChaseCameraController } from '../src/render/camera.ts';
+import { createPrologueWorld, samplePrologueVisualY } from '../src/world/prologueWorld.ts';
+import { createSuffolkWorld, sampleSuffolkVisualY } from '../src/world/suffolkWorld.ts';
+import {
+  computeCombinedFogMistOpacity,
+  PROLOGUE_LAYOUT,
+  samplePrologueHeight,
+  sampleSuffolkHeight,
+  sampleTheatreHeight,
+  SUFFOLK_LAYOUT,
+  THEATRE_ATMOSPHERE,
+} from '../src/world/theatreHeights.ts';
+import { SHARED_VALLEY_MIST, SHARED_VALLEY_MIST_UNIFORMS } from '../src/world/valleyMist.ts';
+import { PoValleyWorldScene } from '../src/world/worldScene.ts';
+
+interface GltfJson {
+  accessors?: Array<{ count: number }>;
+  meshes?: Array<{
+    primitives: Array<{
+      indices?: number;
+      attributes?: { POSITION?: number };
+    }>;
+  }>;
+}
+
+function parseGlbTriangleCount(relAssetName: string): number {
+  const path = fileURLToPath(new URL(`../public/assets/${relAssetName}`, import.meta.url));
+  const buf = readFileSync(path);
+  const magic = buf.readUInt32LE(0);
+  if (magic !== 0x46546c67) {
+    throw new Error(`Invalid GLB header in ${relAssetName}`);
+  }
+  const jsonLen = buf.readUInt32LE(12);
+  const jsonChunk = buf.subarray(20, 20 + jsonLen).toString('utf8');
+  const gltf = JSON.parse(jsonChunk) as GltfJson;
+  const accessors = gltf.accessors ?? [];
+  let tris = 0;
+  for (const mesh of gltf.meshes ?? []) {
+    for (const prim of mesh.primitives) {
+      if (typeof prim.indices === 'number') {
+        tris += Math.floor((accessors[prim.indices]?.count ?? 0) / 3);
+      } else if (typeof prim.attributes?.POSITION === 'number') {
+        tris += Math.floor((accessors[prim.attributes.POSITION]?.count ?? 0) / 3);
+      }
+    }
+  }
+  return tris;
+}
+
+function assertAllTrianglesFaceUp(mesh: THREE.Mesh, label: string, minNy = 0.5): void {
+  const geo = mesh.geometry;
+  const pos = geo.attributes.position;
+  expect(pos, `${label} has position attribute`).toBeDefined();
+  if (!pos) return;
+  const idx = geo.index;
+  const triCount = idx ? idx.count / 3 : pos.count / 3;
+  expect(triCount, `${label} has triangles`).toBeGreaterThan(0);
+
+  const a = new THREE.Vector3();
+  const b = new THREE.Vector3();
+  const c = new THREE.Vector3();
+  const ab = new THREE.Vector3();
+  const ac = new THREE.Vector3();
+  const n = new THREE.Vector3();
+
+  for (let t = 0; t < triCount; t += 1) {
+    const i0 = idx ? idx.getX(t * 3) : t * 3;
+    const i1 = idx ? idx.getX(t * 3 + 1) : t * 3 + 1;
+    const i2 = idx ? idx.getX(t * 3 + 2) : t * 3 + 2;
+    a.fromBufferAttribute(pos, i0);
+    b.fromBufferAttribute(pos, i1);
+    c.fromBufferAttribute(pos, i2);
+    ab.subVectors(b, a);
+    ac.subVectors(c, a);
+    n.crossVectors(ab, ac);
+    if (n.lengthSq() < 1e-10) continue;
+    n.normalize();
+    expect(n.y, `${label} tri #${t} normal.y`).toBeGreaterThan(minNy);
+  }
+}
+
+function geometryTriCount(geo: THREE.BufferGeometry): number {
+  if (geo.index) return geo.index.count / 3;
+  return (geo.attributes.position?.count ?? 0) / 3;
+}
+
+function groupProceduralTris(root: THREE.Object3D): number {
+  let total = 0;
+  root.traverse((obj) => {
+    if (obj instanceof THREE.InstancedMesh) {
+      total += geometryTriCount(obj.geometry) * obj.count;
+    } else if (obj instanceof THREE.Mesh) {
+      total += geometryTriCount(obj.geometry);
+    }
+  });
+  return total;
+}
+
+describe('Sprint 2 — 3-theatre worlds, atmosphere curves, procedural invariants & canopy oil VFX', () => {
+  it('keeps theatreHeights.ts pure zero-Three and validates Prologue & Suffolk topography/layouts', () => {
+    const src = readFileSync(
+      fileURLToPath(new URL('../src/world/theatreHeights.ts', import.meta.url)),
+      'utf8',
+    );
+    expect(src).not.toMatch(/from\s+['"]three['"]/);
+    expect(src).not.toMatch(/document\.|window\./);
+
+    // Prologue flat compound pad y == 0 inside |x| <= 185, z in [1650, 2120].
+    for (const [x, z] of [
+      [0, 1850],
+      [-180, 1660],
+      [180, 2110],
+      [PROLOGUE_LAYOUT.munitionsHangarPos.x, PROLOGUE_LAYOUT.munitionsHangarPos.z],
+    ] as const) {
+      expect(samplePrologueHeight(x, z)).toBe(0);
+    }
+    // Prologue approach corridor gentle 0..16 m; flanking Apennine ridges rise strongly up to 230 m.
+    expect(samplePrologueHeight(0, 600)).toBeLessThanOrEqual(16);
+    expect(samplePrologueHeight(-70, 1100)).toBeLessThanOrEqual(16);
+    expect(samplePrologueHeight(-360, 2000)).toBeLessThanOrEqual(28);
+    expect(samplePrologueHeight(900, 1850)).toBeGreaterThan(85);
+    expect(samplePrologueHeight(-1400, 1200)).toBeLessThanOrEqual(230);
+
+    // Suffolk flat airfield pad & firing/bombing range, clean beach shelf dropping to -3 m ocean.
+    expect(sampleSuffolkHeight(0, -420)).toBe(0);
+    expect(sampleSuffolkHeight(-180, 200)).toBe(0);
+    expect(sampleSuffolkHeight(0, 2720)).toBe(0);
+    expect(sampleSuffolkHeight(0, 3380)).toBe(0);
+    expect(sampleSuffolkHeight(390, 1200)).toBeCloseTo(0, 5);
+    expect(sampleSuffolkHeight(460, 1200)).toBeCloseTo(-3.0, 5);
+    expect(sampleSuffolkHeight(900, 1200)).toBeCloseTo(-3.0, 5);
+    expect(sampleSuffolkHeight(-420, 1100)).toBeLessThanOrEqual(6.0);
+
+    expect(sampleTheatreHeight('prologue', 0, 1890)).toBe(0);
+    expect(sampleTheatreHeight('suffolk', 480, 500)).toBeCloseTo(-3.0, 5);
+    expect(SUFFOLK_LAYOUT.gunneryTargets.length).toBe(6);
+    expect(SUFFOLK_LAYOUT.gunneryTargets[1]!.x - SUFFOLK_LAYOUT.gunneryTargets[0]!.x).toBe(28);
+  });
+
+  it('matches Luz Section 3 combined linear-fog * vMist opacities at 600 / 1200 / 2200 m', () => {
+    const pro = THEATRE_ATMOSPHERE.prologue;
+    expect(computeCombinedFogMistOpacity(pro, 600, 0).combined * 100).toBeCloseTo(8.3, 1);
+    expect(computeCombinedFogMistOpacity(pro, 600, 60).combined * 100).toBeCloseTo(7.0, 1);
+    expect(computeCombinedFogMistOpacity(pro, 1200, 0).combined * 100).toBeCloseTo(31.6, 1);
+    expect(computeCombinedFogMistOpacity(pro, 1200, 60).combined * 100).toBeCloseTo(27.9, 1);
+    expect(computeCombinedFogMistOpacity(pro, 2200, 0).combined * 100).toBeCloseTo(61.9, 1);
+    expect(computeCombinedFogMistOpacity(pro, 2200, 60).combined * 100).toBeCloseTo(57.1, 1);
+
+    const suf = THEATRE_ATMOSPHERE.suffolk;
+    expect(computeCombinedFogMistOpacity(suf, 600, 0).combined * 100).toBeCloseTo(0.3, 1);
+    expect(computeCombinedFogMistOpacity(suf, 600, 60).combined * 100).toBeCloseTo(0.1, 1);
+    expect(computeCombinedFogMistOpacity(suf, 1200, 0).combined * 100).toBeCloseTo(1.2, 1);
+    expect(computeCombinedFogMistOpacity(suf, 1200, 60).combined * 100).toBeCloseTo(0.5, 1);
+    expect(computeCombinedFogMistOpacity(suf, 2200, 0).combined * 100).toBeCloseTo(18.8, 1);
+    expect(computeCombinedFogMistOpacity(suf, 2200, 60).combined * 100).toBeCloseTo(17.5, 1);
+  });
+
+  it('enforces upward normals, zero below-terrain road verts, ecological counts, and blast state on Prologue', () => {
+    const pro = createPrologueWorld();
+    assertAllTrianglesFaceUp(pro.terrainMesh, 'prologue_terrain', 0.5);
+    assertAllTrianglesFaceUp(pro.roadMesh, 'prologue_road', 0.5);
+
+    const roadPos = pro.roadMesh.geometry.attributes.position!;
+    for (let i = 0; i < roadPos.count; i += 1) {
+      const x = roadPos.getX(i);
+      const y = roadPos.getY(i);
+      const z = roadPos.getZ(i);
+      expect(y, `prologue road vert #${i}`).toBeGreaterThanOrEqual(samplePrologueVisualY(x, z));
+    }
+
+    expect(pro.ecologicalCounts.ridgePines).toBeGreaterThan(0);
+    expect(pro.ecologicalCounts.foothillPines).toBeGreaterThan(0);
+    expect(pro.ecologicalCounts.compoundEdgePines).toBeGreaterThan(0);
+    expect(pro.ecologicalCounts.totalTrees).toBeGreaterThanOrEqual(500);
+    expect(pro.ecologicalCounts.roadSegments).toBeGreaterThan(20);
+    expect(pro.ecologicalCounts.hamletHouses).toBe(16);
+    expect(pro.ecologicalCounts.slopeFarmhouses).toBe(6);
+
+    expect(pro.isBlastTriggered()).toBe(false);
+    expect(pro.setTargetDestroyed('pro_truck_1', true)).toBe(true);
+    expect(pro.isTargetDestroyed('pro_truck_1')).toBe(true);
+    pro.triggerMunitionsHangarBlast();
+    expect(pro.isBlastTriggered()).toBe(true);
+    expect(pro.isTargetDestroyed('munitions_hangar')).toBe(true);
+    pro.update(0.25, 1.0);
+    pro.resetBlast();
+    expect(pro.isBlastTriggered()).toBe(false);
+    expect(pro.isTargetDestroyed('pro_truck_1')).toBe(false);
+  });
+
+  it('enforces upward normals, zero below-terrain range/runway verts, ecological counts, and ring/gunnery states on Suffolk', () => {
+    const suf = createSuffolkWorld();
+    assertAllTrianglesFaceUp(suf.terrainMesh, 'suffolk_terrain', 0.5);
+    assertAllTrianglesFaceUp(suf.oceanMesh, 'suffolk_ocean', 0.95);
+    assertAllTrianglesFaceUp(suf.runwayMesh, 'suffolk_runway', 0.95);
+    assertAllTrianglesFaceUp(suf.bullseyeMesh, 'suffolk_bullseye', 0.95);
+
+    suf.terrainMesh.geometry.computeBoundingBox();
+    expect(suf.terrainMesh.geometry.boundingBox!.min.x).toBeLessThan(-THEATRE_ATMOSPHERE.suffolk.fogFar);
+    const inlandCrest = sampleSuffolkVisualY(-3250, 1200);
+    expect(inlandCrest).toBeGreaterThan(25);
+    expect(inlandCrest).toBeLessThan(55);
+    expect(sampleSuffolkVisualY(-5500, 1200)).toBeLessThan(inlandCrest);
+
+    const bullPos = suf.bullseyeMesh.geometry.attributes.position!;
+    const bx = suf.bullseyeMesh.position.x;
+    const by = suf.bullseyeMesh.position.y;
+    const bz = suf.bullseyeMesh.position.z;
+    for (let i = 0; i < bullPos.count; i += 1) {
+      const wx = bullPos.getX(i) + bx;
+      const wy = bullPos.getY(i) + by;
+      const wz = bullPos.getZ(i) + bz;
+      expect(wy, `bullseye vert #${i}`).toBeGreaterThanOrEqual(sampleSuffolkVisualY(wx, wz));
+    }
+
+    const rwPos = suf.runwayMesh.geometry.attributes.position!;
+    for (let i = 0; i < rwPos.count; i += 1) {
+      const x = rwPos.getX(i);
+      const y = rwPos.getY(i);
+      const z = rwPos.getZ(i);
+      expect(y, `suffolk runway vert #${i}`).toBeGreaterThanOrEqual(sampleSuffolkVisualY(x, z));
+    }
+
+    expect(suf.ecologicalCounts.westPineBarrens).toBeGreaterThan(0);
+    expect(suf.ecologicalCounts.northRangeWoods).toBeGreaterThan(0);
+    expect(suf.ecologicalCounts.coastalScrub).toBeGreaterThan(0);
+    expect(suf.ecologicalCounts.totalTrees).toBeGreaterThanOrEqual(1000);
+    expect(suf.ecologicalCounts.coastalFarmhouses).toBe(8);
+    expect(suf.ecologicalCounts.gunneryPanels).toBe(6);
+    expect(suf.ecologicalCounts.navRings).toBe(5);
+    expect(suf.group.getObjectByName('suffolk_farmhouse_fallback')).toBeDefined();
+
+    // Golden nav gates: thick torus (r = 16 m), emissive-boosted shader, all 4 coastal + clearance placed.
+    const ringMesh = suf.group.getObjectByName('suffolk_nav_rings') as THREE.InstancedMesh;
+    expect(ringMesh).toBeDefined();
+    const ringParams = (ringMesh.geometry as THREE.TorusGeometry).parameters;
+    expect(ringParams.radius).toBe(16);
+    expect(ringParams.tube).toBeGreaterThanOrEqual(1.4);
+    const ringMat = ringMesh.material as THREE.MeshStandardMaterial;
+    expect(ringMat.customProgramCacheKey()).toContain('suffolk-nav-rings-v1');
+    const ringMat4 = new THREE.Matrix4();
+    const ringPos = new THREE.Vector3();
+    const ringScale = new THREE.Vector3();
+    const ringQuat = new THREE.Quaternion();
+    const expectedRings = [...SUFFOLK_LAYOUT.navRings, SUFFOLK_LAYOUT.clearanceRing];
+    expect(ringMesh.count).toBe(expectedRings.length);
+    for (let i = 0; i < expectedRings.length; i += 1) {
+      ringMesh.getMatrixAt(i, ringMat4);
+      ringMat4.decompose(ringPos, ringQuat, ringScale);
+      const exp = expectedRings[i]!;
+      expect(ringPos.x).toBeCloseTo(exp.x, 3);
+      expect(ringPos.y).toBeCloseTo(exp.y, 3);
+      expect(ringPos.z).toBeCloseTo(exp.z, 3);
+      expect(ringScale.x).toBeGreaterThan(0.9);
+    }
+    // Active gate is luminous gold; passing it collapses it out of view.
+    suf.resetRings();
+    suf.update(0.016, 0.1);
+    const ringColor = new THREE.Color();
+    ringMesh.getColorAt(0, ringColor);
+    expect(ringColor.r).toBeGreaterThan(0.9);
+    expect(ringColor.g).toBeGreaterThan(0.6);
+    expect(ringColor.b).toBeLessThan(0.4);
+    suf.setRingState('ring_1', 'passed');
+    suf.update(0.4, 1.5);
+    ringMesh.getMatrixAt(0, ringMat4);
+    ringMat4.decompose(ringPos, ringQuat, ringScale);
+    expect(ringScale.x).toBeLessThan(0.01);
+    suf.resetRings();
+
+    // Field patchwork + hedgerows on terrain: vertex colors carry strong green variety, not a flat wash.
+    const tColors = suf.terrainMesh.geometry.attributes.color!;
+    const uniqueQuantized = new Set<number>();
+    for (let i = 0; i < tColors.count; i += 7) {
+      const qr = Math.round(tColors.getX(i) * 31);
+      const qg = Math.round(tColors.getY(i) * 31);
+      const qb = Math.round(tColors.getZ(i) * 31);
+      uniqueQuantized.add((qr * 32 + qg) * 32 + qb);
+    }
+    expect(uniqueQuantized.size).toBeGreaterThanOrEqual(25);
+
+    expect(suf.getRingState('ring_1')).toBe('active');
+    expect(suf.setRingState('ring_1', 'passed')).toBe(true);
+    expect(suf.getRingState('ring_1')).toBe('passed');
+    expect(suf.setRingState('ring_2', 'active')).toBe(true);
+    suf.update(0.1, 2.5);
+    suf.resetRings();
+    expect(suf.getRingState('ring_1')).toBe('active');
+
+    expect(suf.setGunneryTargetDestroyed('gun_3', true)).toBe(true);
+    expect(suf.isGunneryTargetDestroyed('gun_3')).toBe(true);
+    suf.triggerBullseyeDust();
+    suf.update(0.2, 2.7);
+    suf.resetGunneryTargets();
+    expect(suf.isGunneryTargetDestroyed('gun_3')).toBe(false);
+  });
+
+  it('verifies binary GLB triangle counts keep Prologue and Suffolk well below 1.30M tris', () => {
+    const pro = createPrologueWorld();
+    const suf = createSuffolkWorld();
+
+    const p47Tris = parseGlbTriangleCount('p47.glb');
+    const prologueGlbTris =
+      p47Tris * 3 +
+      parseGlbTriangleCount('hangar01.glb') * 1 +
+      parseGlbTriangleCount('ammo_depot.glb') * 3 +
+      parseGlbTriangleCount('bunker.glb') * 3 +
+      parseGlbTriangleCount('flak88.glb') * 3 +
+      parseGlbTriangleCount('barrel01.glb') * 12 +
+      parseGlbTriangleCount('boxes01.glb') * 10 +
+      parseGlbTriangleCount('barricade01.glb') * 8 +
+      parseGlbTriangleCount('house01.glb') * 16 +
+      parseGlbTriangleCount('farmhouse.glb') * 6;
+
+    const suffolkGlbTris =
+      p47Tris * 2 +
+      parseGlbTriangleCount('hangar02.glb') * 3 +
+      parseGlbTriangleCount('tower.glb') * 1 +
+      parseGlbTriangleCount('house01.glb') * 8 +
+      parseGlbTriangleCount('barrel01.glb') * 8 +
+      parseGlbTriangleCount('boxes01.glb') * 8;
+
+    const prologueTotalTris = prologueGlbTris + groupProceduralTris(pro.group);
+    const suffolkTotalTris = suffolkGlbTris + groupProceduralTris(suf.group);
+
+    expect(prologueGlbTris).toBeGreaterThan(400_000);
+    expect(suffolkGlbTris).toBeGreaterThan(150_000);
+    expect(prologueTotalTris).toBeLessThan(1_300_000);
+    expect(suffolkTotalTris).toBeLessThan(1_300_000);
+  });
+
+  it('wires waving flagpoles, plaque, and PoValleyWorldScene 3-theatre switching without clobbering dusk/midday', () => {
+    const flags = createFlagpolesGroup([
+      { x: -10, groundY: 0, z: 0, flag: 'usa_1944' },
+      { x: 10, groundY: 0, z: 0, flag: 'brazil_1944' },
+    ]);
+    const flagMesh = flags.getObjectByName('airfield_flag_brazil_1944') as THREE.Mesh;
+    expect(flagMesh).toBeDefined();
+    const flagMat = flagMesh.material as THREE.MeshStandardMaterial;
+    expect(flagMat.customProgramCacheKey()).toContain('flag-flutter-v1');
+    expect(flagMat.customProgramCacheKey()).toContain('valley-mist-v15');
+    updateAirfieldFlags(3.25);
+    expect(SHARED_FLAG_TIME.value).toBe(3.25);
+
+    const plaque = createSentaAPuaPlaque({ x: 0, groundY: 0, z: 0, freestanding: true });
+    expect(plaque.getObjectByName('senta_a_pua_plaque_emblem')).toBeDefined();
+
+    const loader = new AssetLoader({ manifestUrl: 'invalid://skip' });
+    const world = new PoValleyWorldScene(loader, { shadowMapSize: 512 });
+    try {
+      expect(world.getTheatre()).toBe('piave');
+
+      world.setTheatre('prologue');
+      expect(world.getTheatre()).toBe('prologue');
+      const fog = world.scene.fog as THREE.Fog;
+      expect(fog.near).toBe(450);
+      expect(fog.far).toBe(4200);
+      expect(SHARED_VALLEY_MIST.value).toBeCloseTo(0.75, 4);
+      expect(SHARED_VALLEY_MIST_UNIFORMS.uMistFarRamp.value).toBeCloseTo(0.34, 4);
+
+      // Remote Piave live-tuning arrival must NOT overwrite Prologue dusk fog.
+      world.applyLiveTuning(mergeLiveTuning({ fogNear: 280, fogFar: 3100, mistStrength: 1.0 }));
+      expect(fog.near).toBe(450);
+      expect(fog.far).toBe(4200);
+      expect(SHARED_VALLEY_MIST.value).toBeCloseTo(0.75, 4);
+
+      world.triggerPrologueBlast();
+      expect(world.getPrologueWorld().isBlastTriggered()).toBe(true);
+      world.resetPrologueBlast();
+      expect(world.getPrologueWorld().isBlastTriggered()).toBe(false);
+
+      world.setTheatre('suffolk');
+      expect(world.getTheatre()).toBe('suffolk');
+      expect(fog.near).toBe(1200);
+      expect(fog.far).toBe(7200);
+      expect(SHARED_VALLEY_MIST.value).toBeCloseTo(0.15, 4);
+
+      world.setTheatre('piave');
+      expect(world.getTheatre()).toBe('piave');
+      expect(fog.near).toBe(280);
+      expect(fog.far).toBe(3100);
+      expect(SHARED_VALLEY_MIST.value).toBeCloseTo(1.0, 4);
+    } finally {
+      world.setTheatre('piave');
+      world.applyLiveTuning(mergeLiveTuning());
+    }
+  });
+
+  it('keeps the chase camera projection upright when the blast VFX FOV boost is applied per frame (Wave 21 P1)', () => {
+    const makePlayer = () => ({
+      pos: { x: 0, y: 150, z: 3720 },
+      rotationDeg: { x: 0, y: 180, z: 0 },
+      propAngle: 0,
+      speed: 58,
+      throttle: 0.8,
+      altitudeAgl: 150,
+      health: 100,
+      maxHealth: 100,
+      ammo: 720,
+      maxAmmo: 720,
+      isDead: false,
+      lookYawDeg: 0,
+    });
+
+    for (const [w, h] of [
+      [1280, 720],
+      [844, 390],
+    ] as const) {
+      const ctrl = new ChaseCameraController(w / h);
+      const cam = ctrl.camera;
+      const initialBaseFov = cam.fov;
+      expect(initialBaseFov).toBeGreaterThan(44);
+      expect(initialBaseFov).toBeLessThanOrEqual(56);
+      ctrl.snapToPlayer(makePlayer());
+      expect(cam.projectionMatrix.elements[5]).toBeGreaterThan(0);
+
+      // Mirror main.ts syncAll(): controller.update() then add canopy-oil FOV boost on top.
+      const vfx = new CanopyOilVfx();
+      const dt = 1 / 60;
+      vfx.trigger();
+      let maxFov = 0;
+      let minM11 = Number.POSITIVE_INFINITY;
+      for (let frame = 0; frame < 130; frame += 1) {
+        vfx.update(dt);
+        ctrl.update(makePlayer(), dt, 0, null);
+        if (vfx.isActive()) {
+          cam.fov = cam.fov + vfx.getFovBoost();
+          cam.updateProjectionMatrix();
+        }
+        maxFov = Math.max(maxFov, cam.fov);
+        minM11 = Math.min(minM11, cam.projectionMatrix.elements[5]);
+        if (frame === 50) vfx.reset();
+      }
+      // Boost decays over the 2.15 s blast: accumulated FOV must never approach 180 deg (flip threshold).
+      expect(maxFov).toBeLessThanOrEqual(initialBaseFov + 6.01);
+      expect(minM11).toBeGreaterThan(0);
+      expect(cam.fov).toBeCloseTo(initialBaseFov, 3);
+      expect(cam.projectionMatrix.elements[5]).toBeGreaterThan(0);
+
+      // Even if an external caller leaves a corrupted FOV/projection, the next update restores it.
+      cam.fov = 185.53;
+      cam.updateProjectionMatrix();
+      expect(cam.projectionMatrix.elements[5]).toBeLessThan(0);
+      ctrl.update(makePlayer(), dt, 0, null);
+      expect(cam.fov).toBeCloseTo(initialBaseFov, 3);
+      expect(cam.projectionMatrix.elements[5]).toBeGreaterThan(0);
+      cam.fov = 185.53;
+      cam.updateProjectionMatrix();
+      ctrl.snapToPlayer(makePlayer());
+      expect(cam.fov).toBeCloseTo(initialBaseFov, 3);
+      expect(cam.projectionMatrix.elements[5]).toBeGreaterThan(0);
+    }
+  });
+
+  it('progresses CanopyOilVfx through impact flash, oil strike, drip, blackout, shake/FOV decay, and reset', () => {
+    const vfx = new CanopyOilVfx();
+    expect(vfx.isActive()).toBe(false);
+    expect(vfx.isComplete()).toBe(false);
+    expect(vfx.getFovBoost()).toBe(0);
+
+    vfx.trigger();
+    expect(vfx.isActive()).toBe(true);
+
+    // Peak amber flash at 0.08 s.
+    vfx.update(0.08);
+    const atFlash = vfx.getSnapshot();
+    expect(atFlash.flashOpacity).toBeCloseTo(0.92, 2);
+    expect(atFlash.oilOpacity).toBe(0);
+
+    // Oil strike at 0.18 s.
+    vfx.update(0.1);
+    const atStrike = vfx.getSnapshot();
+    expect(atStrike.oilOpacity).toBeGreaterThan(0.95);
+    expect(atStrike.oilScale).toBeGreaterThan(1.0);
+    expect(atStrike.sootOpacity).toBeGreaterThanOrEqual(0.85);
+    expect(vfx.getFovBoost()).toBeGreaterThan(4.5);
+    const shake = vfx.getCameraShakeOffset();
+    expect(Math.hypot(shake.pitchDeg, shake.rollDeg, shake.yawDeg)).toBeGreaterThan(0.5);
+
+    // Drip and blackout at 1.45 s.
+    vfx.update(1.27);
+    const atDrip = vfx.getSnapshot();
+    expect(atDrip.oilDripPx).toBeGreaterThan(15);
+    expect(atDrip.blackoutOpacity).toBeGreaterThan(0.65);
+    expect(atDrip.hudOpacity).toBeLessThan(0.35);
+    expect(vfx.getFovBoost()).toBe(0);
+
+    // Completion at 2.15 s.
+    vfx.update(CANOPY_OIL_DURATION_SEC - 1.45 + 0.02);
+    expect(vfx.isComplete()).toBe(true);
+    expect(vfx.getSnapshot().blackoutOpacity).toBeCloseTo(0.98, 2);
+
+    vfx.reset();
+    expect(vfx.isActive()).toBe(false);
+    expect(vfx.isComplete()).toBe(false);
+    expect(vfx.getElapsedSec()).toBe(0);
+  });
+});
