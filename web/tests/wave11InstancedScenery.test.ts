@@ -195,6 +195,20 @@ describe('Wave 11 instanced Godot buildings & props', () => {
     expect(stubMat.roughness).toBeGreaterThanOrEqual(0.8);
     expect(stubMat.metalness).toBeLessThanOrEqual(0.1);
 
+    const fixed = await loader.loadInstancedAsset(
+      'house01',
+      [
+        { pos: { x: 0, y: 0, z: -100 }, rotY: 0 },
+        { pos: { x: 0, y: 0, z: 100 }, rotY: Math.PI / 2, scale: { x: 2, y: 1, z: 1 } },
+      ],
+      parent,
+      undefined,
+      { frustumCulled: true },
+    );
+    expect(fixed?.frustumCulled).toBe(true);
+    expect(fixed?.boundingSphere?.containsPoint(new THREE.Vector3(0, 0, -103.5))).toBe(true);
+    expect(fixed?.boundingSphere?.containsPoint(new THREE.Vector3(0, 0, 110))).toBe(true);
+
     const missingFallback = new THREE.Group();
     const missing = await loader.loadInstancedAsset(
       'missing_key',

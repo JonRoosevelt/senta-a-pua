@@ -1,6 +1,5 @@
 import type { ExplosionKind } from '../combat/targets.ts';
 import type { Vec3 } from '../core/state.ts';
-import { RADIO_LINES } from '../mission/missionFlow.ts';
 import type { SimEvent } from '../mission/session.ts';
 import {
   RADIO_AUDIO_MANIFEST,
@@ -8,12 +7,9 @@ import {
   resolveAudioUrl,
   type SfxKey,
 } from './radioManifest.ts';
-import { RadioSerialGate } from './radioSerialGate.ts';
-import { RADIO_STOP_FADE_SEC, RadioQueue, type RadioQueueClip } from './radioQueue.ts';
+import { RADIO_DUCK_FACTOR, RADIO_STOP_FADE_SEC } from './radioQueue.ts';
 import {
-  SPRINT2_RADIO_DURATIONS,
   SPRINT2_RADIO_MANIFEST,
-  SPRINT2_RADIO_PRIORITY,
   SPRINT2_SFX_MANIFEST,
   type Sprint2SfxKey,
 } from './sprint2AudioManifest.ts';
@@ -96,31 +92,15 @@ export interface VoiceoverCallbacks {
   onPlaying?: () => void;
 }
 
+interface RadioPlaybackCue {
+  id: string;
+  durationSec: number;
+  remainingSec: number;
+}
+
 const MASTER_GAIN = 0.6;
 // CC0 1.0 Public Domain prop loop: https://freesound.org/s/607776/ by TheRandomSoundByte2637.
 const PROP_LOOP_PATH = '/audio/engine/prop_loop.mp3';
-const RADIO_CLIPS: Readonly<Record<string, RadioQueueClip>> = {
-  ...Object.fromEntries(
-    Object.values(RADIO_LINES).map((line) => [
-      line.id,
-      {
-        id: line.id,
-        durationSec: line.durationSec,
-        priority: 'priority' in line && line.priority === true,
-      },
-    ]),
-  ),
-  ...Object.fromEntries(
-    (Object.keys(SPRINT2_RADIO_DURATIONS) as Array<keyof typeof SPRINT2_RADIO_DURATIONS>).map((id) => [
-      id,
-      {
-        id,
-        durationSec: SPRINT2_RADIO_DURATIONS[id],
-        priority: SPRINT2_RADIO_PRIORITY.includes(id),
-      },
-    ]),
-  ),
-};
 const DUCK_ATTACK_SEC = 0.12;
 const DUCK_RELEASE_SEC = 0.25;
 const RADIO_FADE_RELEASE_SEC = 0.045;
@@ -156,9 +136,8 @@ export class SoundEngine {
   private blastMuffle = false;
   private radioBuffers = new Map<string, AudioBuffer>();
   private radioLoads = new Map<string, Promise<AudioBuffer | null>>();
-  private radioQueue = new RadioQueue();
-  private readonly radioSerialGate = new RadioSerialGate();
-  private radioSource: { id: string; src: AudioBufferSourceNode; gain: GainNode } | null = null;
+  private radioCue: RadioPlaybackCue | null = null;
+  private radioSource: { src: AudioBufferSourceNode; gain: GainNode } | null = null;
   private gunBurst: { src: AudioBufferSourceNode; gain: GainNode; startedAt: number } | null = null;
   private bombWhistle: BombWhistleState | null = null;
   private listener: ListenerFrame | null = null;
@@ -173,7 +152,6 @@ export class SoundEngine {
   private wingmanState = new Map<string, { active: boolean; pos: Vec3 }>();
   private lastVolleyAt = -1;
   private consecutiveVolleys = 0;
-  private lastAudioTime: number | null = null;
   private rngState = 0x9e3779b9;
   private engine: EngineNodes | null = null;
   private voiceEl: HTMLAudioElement | null = null;
@@ -205,8 +183,7 @@ export class SoundEngine {
   setPaused(paused: boolean): void {
     if (this.paused === paused) return;
     this.paused = paused;
-    this.radioQueue.setPaused(paused);
-    this.flushRadioEvents();
+    this.syncRadioDuck();
     if (paused) {
       this.releaseGunBurst(RADIO_FADE_RELEASE_SEC);
       this.stopBombWhistle(RADIO_FADE_RELEASE_SEC);
@@ -231,8 +208,7 @@ export class SoundEngine {
     if (this.voiceEl) {
       this.voiceEl.muted = this.muted;
     }
-    this.radioQueue.setMuted(this.muted);
-    this.flushRadioEvents();
+    this.syncRadioDuck();
     return this.muted;
   }
 
@@ -241,10 +217,23 @@ export class SoundEngine {
     this.playRadioChime();
   }
 
-  /** Clears radio traffic and opens a fresh serial window (called on chapter/mission transitions). */
-  resetRadioSerial(): void {
-    this.radioSerialGate.reset();
-    this.radioQueue.resetSerial();
+  syncRadio(cue: RadioPlaybackCue | null): void {
+    if (cue === this.radioCue || !this.ctx || !this.master) return;
+    this.radioCue = cue;
+    this.stopRadioSource(RADIO_STOP_FADE_SEC);
+    if (!cue) return;
+
+    const buffer = this.radioBuffers.get(cue.id);
+    if (buffer) {
+      this.startRadioSource(buffer, cue.durationSec - cue.remainingSec);
+    } else {
+      this.playRadioChime();
+      void this.loadRadioBuffer(cue.id).then((loaded) => {
+        if (this.radioCue !== cue || !loaded) return;
+        const elapsed = cue.durationSec - cue.remainingSec;
+        if (elapsed <= 0.6) this.startRadioSource(loaded, elapsed);
+      });
+    }
   }
 
   /** One-shot Sprint 2 SFX sample (hangar blast, oil canopy hit, ring pass, bullseye). */
@@ -464,7 +453,7 @@ export class SoundEngine {
 
   private loadRadioBuffer(id: string, path?: string): Promise<AudioBuffer | null> {
     const ctx = this.ctx;
-    const url = path ?? RADIO_AUDIO_MANIFEST[id];
+    const url = path ?? RADIO_AUDIO_MANIFEST[id] ?? SPRINT2_RADIO_MANIFEST[id as keyof typeof SPRINT2_RADIO_MANIFEST];
     if (!ctx || !url) return Promise.resolve(null);
     const cached = this.radioBuffers.get(id);
     if (cached) return Promise.resolve(cached);
@@ -869,12 +858,6 @@ export class SoundEngine {
     const ctx = this.ctx;
     if (!ctx) return;
     const now = ctx.currentTime;
-    const dt = this.lastAudioTime === null ? 0 : Math.max(0, Math.min(0.25, now - this.lastAudioTime));
-    this.lastAudioTime = now;
-    if (!this.paused && dt > 0) {
-      this.radioQueue.tick(dt);
-      this.flushRadioEvents();
-    }
     if (this.gunBurst && (this.paused || now - this.lastVolleyAt > HOLD_WINDOW_SEC)) {
       this.releaseGunBurst(RADIO_FADE_RELEASE_SEC);
     }
@@ -935,12 +918,6 @@ export class SoundEngine {
         case 'sfx':
           this.playSfx(event.key);
           break;
-        case 'radio_stop':
-          this.radioQueue.clear();
-          this.radioSerialGate.reset();
-          this.radioQueue.resetSerial();
-          this.flushRadioEvents();
-          break;
         case 'volley':
           this.playVolley();
           break;
@@ -963,9 +940,6 @@ export class SoundEngine {
           }
           break;
         }
-        case 'radio':
-          this.submitRadio(event.id, event.serial);
-          break;
         case 'player_crash':
           this.stopBombWhistle(0.1);
           if (!this.playExplosionSample('player', 0)) this.playExplosion(1.25);
@@ -993,21 +967,8 @@ export class SoundEngine {
     return min + (this.rngState / 0xffffffff) * (max - min);
   }
 
-  private submitRadio(id: string, serial?: number): void {
-    const clip = RADIO_CLIPS[id];
-    if (!clip) return;
-    this.radioSerialGate.prepare(this.radioQueue, serial);
-    this.radioQueue.submit(clip, serial);
-    this.flushRadioEvents();
-  }
-
-  private flushRadioEvents(): void {
-    const events = this.radioQueue.drainEvents();
-    for (const event of events) {
-      if (event.type === 'play') this.startRadioSource(event.id);
-      else if (event.type === 'stop') this.stopRadioSource(RADIO_STOP_FADE_SEC);
-      else this.applyDuck(event.factor);
-    }
+  private syncRadioDuck(): void {
+    this.applyDuck(this.radioSource && !this.paused && !this.muted ? RADIO_DUCK_FACTOR : 1);
   }
 
   private applyDuck(factor: number): void {
@@ -1026,23 +987,10 @@ export class SoundEngine {
     }
   }
 
-  private startRadioSource(id: string, offsetSec = 0): void {
+  private startRadioSource(buffer: AudioBuffer, offsetSec: number): void {
     const ctx = this.ctx;
     const master = this.master;
-    if (!ctx || !master) return;
-    this.stopRadioSource(RADIO_STOP_FADE_SEC);
-    const buffer = this.radioBuffers.get(id);
-    if (!buffer) {
-      this.playRadioChime();
-      void this.loadRadioBuffer(id).then((loaded) => {
-        if (!loaded || this.paused || this.radioQueue.activeId !== id || this.radioSource) return;
-        const clip = RADIO_CLIPS[id];
-        const elapsed = clip ? Math.max(0, clip.durationSec - this.radioQueue.remainingSec) : 0;
-        if (elapsed > 0.6 || elapsed >= loaded.duration - 0.25) return;
-        this.startRadioSource(id, elapsed);
-      });
-      return;
-    }
+    if (!ctx || !master || offsetSec >= buffer.duration) return;
     try {
       const t0 = ctx.currentTime;
       const src = ctx.createBufferSource();
@@ -1052,12 +1000,13 @@ export class SoundEngine {
       src.connect(gain);
       gain.connect(master);
       src.onended = () => {
-        if (this.radioSource?.src === src) this.radioSource = null;
-        this.radioQueue.notifyEnded(id);
-        this.flushRadioEvents();
+        if (this.radioSource?.src !== src) return;
+        this.radioSource = null;
+        this.syncRadioDuck();
       };
       src.start(t0, Math.max(0, Math.min(offsetSec, Math.max(0, buffer.duration - 0.05))));
-      this.radioSource = { id, src, gain };
+      this.radioSource = { src, gain };
+      this.syncRadioDuck();
     } catch {
       // ignore
     }
@@ -1068,6 +1017,7 @@ export class SoundEngine {
     const current = this.radioSource;
     if (!current) return;
     this.radioSource = null;
+    this.syncRadioDuck();
     try {
       current.src.onended = null;
       if (ctx) {
@@ -1455,9 +1405,7 @@ export class SoundEngine {
   dispose(): void {
     this.stopVoiceover();
     this.voiceEl = null;
-    this.radioQueue.clear();
-    this.radioQueue.drainEvents();
-    this.radioSource = null;
+    this.syncRadio(null);
     this.gunBurst = null;
     try {
       this.stopBombWhistle(0.01);
@@ -1486,7 +1434,6 @@ export class SoundEngine {
     this.blastMuffle = false;
     this.radioBuffers.clear();
     this.radioLoads.clear();
-    this.lastAudioTime = null;
     this.lastVolleyAt = -1;
     this.consecutiveVolleys = 0;
   }

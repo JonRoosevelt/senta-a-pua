@@ -202,9 +202,10 @@ describe('Wave 21 #4/#5: clean objective rows & touch HUD stacking', () => {
     expect(overlay.primaryObjectives[1]!.detail).toBe('0/4');
     expect(overlay.primaryObjectives[2]!.detail).toBe('0/6 (mín. 3)');
     expect(overlay.primaryObjectives[3]!.detail).toBe('0/1');
-    // Hints are carried by the tip, never concatenated into objective labels/details.
-    expect(overlay.tip?.text).toBe(getSuffolkHint('TAKEOFF', 'keyboard'));
-    expect(overlay.tip?.text).toContain('Shift/F');
+    const root = document.createElement('div');
+    const hud = new HudShell(root);
+    hud.update(buildWorldRenderState(state, 1), { ...overlay, tip: overlay.lesson ?? null });
+    expect(root.querySelector('.hud-tip.is-visible')?.textContent).toBe(getSuffolkHint('TAKEOFF', 'keyboard'));
     for (const row of overlay.primaryObjectives) {
       expect(row.label).not.toContain('Shift/F');
       expect(row.detail).not.toContain('Shift/F');
@@ -291,7 +292,7 @@ describe('Wave 21 #4/#5: clean objective rows & touch HUD stacking', () => {
       });
 
       const render = buildWorldRenderState(state, 1);
-      hud.update(render, lowOverlay);
+      hud.update(render, { ...lowOverlay, tip: lowOverlay.lesson ?? null });
       expect(tip.classList.contains('is-visible')).toBe(true);
       expect(tip.textContent).toBe(getSuffolkHint('WAYPOINTS', 'touch'));
       expect(waypoint.classList.contains('is-visible')).toBe(true);
@@ -308,7 +309,7 @@ describe('Wave 21 #4/#5: clean objective rows & touch HUD stacking', () => {
       expect(movedLabel.top).toBeGreaterThanOrEqual(4);
       expect(movedLabel.left).toBe(defaultLabel.left);
 
-      hud.update(render, centerOverlay);
+      hud.update(render, { ...centerOverlay, tip: centerOverlay.lesson ?? null });
       expect(label.getBoundingClientRect().top).toBe(labelBox(baseTop).top);
       expect(label.classList.contains('is-under-chrome')).toBe(false);
     } finally {

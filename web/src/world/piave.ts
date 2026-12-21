@@ -34,6 +34,7 @@ function disposeGroupResources(group: THREE.Object3D): void {
 export function createPiaveRiverAndBridge(
   assetLoader?: AssetLoader,
   sunDir?: THREE.Vector3,
+  onSpansLoaded?: (mesh: THREE.InstancedMesh) => void,
 ): THREE.Group {
   const group = new THREE.Group();
 
@@ -62,7 +63,7 @@ export function createPiaveRiverAndBridge(
   group.userData.riverUniforms = riverUniforms;
 
   group.add(createPiaveRiverRibbon(riverUniforms));
-  group.add(createPiaveRailwayBridge(assetLoader));
+  group.add(createPiaveRailwayBridge(assetLoader, onSpansLoaded));
   group.add(createEndlessRailway());
 
   return group;
@@ -386,8 +387,12 @@ function createPiaveRiverRibbon(riverUniforms: RiverWaterUniforms): THREE.Mesh {
   const material = new THREE.ShaderMaterial({
     name: 'piave_alpine_river',
     fog: false,
-    uniforms: riverUniforms as unknown as Record<string, THREE.IUniform>,
+    lights: true,
+    uniforms: { ...THREE.UniformsUtils.clone(THREE.UniformsLib.lights), ...riverUniforms },
     vertexShader: /* glsl */ `
+      #include <common>
+      #include <shadowmap_pars_vertex>
+
       attribute vec4 aRiverData;
       varying vec3 vWorldPos;
       varying vec3 vNormal;
@@ -395,16 +400,24 @@ function createPiaveRiverRibbon(riverUniforms: RiverWaterUniforms): THREE.Mesh {
       varying float vFogDepth;
 
       void main() {
-        vec4 world = modelMatrix * vec4(position, 1.0);
-        vec4 mv = viewMatrix * world;
-        vWorldPos = world.xyz;
+        vec4 worldPosition = modelMatrix * vec4(position, 1.0);
+        vec4 mv = viewMatrix * worldPosition;
+        vWorldPos = worldPosition.xyz;
         vNormal = normalize(mat3(modelMatrix) * normal);
         vRiverData = aRiverData;
         vFogDepth = -mv.z;
         gl_Position = projectionMatrix * mv;
+        vec3 transformedNormal = normalMatrix * normal;
+        #include <shadowmap_vertex>
       }
     `,
     fragmentShader: /* glsl */ `
+      #include <common>
+      #include <packing>
+      #include <shadowmap_pars_fragment>
+      uniform bool receiveShadow;
+      #include <shadowmask_pars_fragment>
+
       uniform float uTime;
       uniform vec3 uSunDir;
       uniform vec3 uSkyZenith;
@@ -489,20 +502,23 @@ function createPiaveRiverRibbon(riverUniforms: RiverWaterUniforms): THREE.Mesh {
         float capX = (vnoise(capUV + vec2(0.2, 0.0)) - vnoise(capUV)) * 0.45 * detailFade;
         float capZ = (vnoise(capUV + vec2(0.0, 0.2)) - vnoise(capUV)) * 0.45 * detailFade;
 
+        float bridgeDist = abs(vWorldPos.x - uBridgeX);
+        float shelter = (1.0 - isSecondary) * (1.0 - smoothstep(90.0, 420.0, bridgeDist));
+        float ripple = 1.0 - 0.48 * shelter;
         float waveStrength = mix(1.55, mix(1.48, 0.92, isPond), isSecondary);
         vec3 waveN = normalize(vec3(
-          (h0 - hx) * waveStrength + capX,
+          ((h0 - hx) * waveStrength + capX) * ripple,
           1.0,
-          (h0 - hz) * waveStrength + capZ
+          ((h0 - hz) * waveStrength + capZ) * ripple
         ));
 
         // Alpine Piave depth gradient vs deep blue-teal secondary streams/ponds (#1F4459 -> #346670).
         float depthNoise = (fbm2(vWorldPos.xz * 0.011) - 0.5) * 0.24 * mix(1.0, 0.45, isSecondary);
         float depth = clamp(vRiverData.y * 0.92 + depthNoise, 0.0, 1.0);
-        vec3 deepAlpine = vec3(0.017, 0.062, 0.108);
-        vec3 midAlpine = vec3(0.032, 0.116, 0.185);
-        vec3 shallowJade = vec3(0.075, 0.194, 0.194);
-        vec3 piaveWater = mix(shallowJade, mix(midAlpine, deepAlpine, smoothstep(0.35, 0.95, depth)), smoothstep(0.05, 0.65, depth));
+        vec3 deepAlpine = vec3(0.027, 0.093, 0.138);
+        vec3 midAlpine = vec3(0.043, 0.126, 0.148);
+        vec3 shallowJade = vec3(0.074, 0.171, 0.156);
+        vec3 piaveWater = mix(shallowJade, mix(midAlpine, deepAlpine, smoothstep(0.35, 0.95, depth)), smoothstep(0.16, 0.65, depth));
         vec3 secDeep = vec3(0.015, 0.044, 0.056);
         vec3 secShallow = vec3(0.030, 0.068, 0.062);
         vec3 secWater = mix(secShallow, secDeep, smoothstep(0.08, 0.52, depth));
@@ -518,7 +534,7 @@ function createPiaveRiverRibbon(riverUniforms: RiverWaterUniforms): THREE.Mesh {
         float sunReflGlow = pow(max(dot(refl, sunDir), 0.0), 8.0);
         skyRefl += uSunColor * sunReflGlow * 0.36;
 
-        float fresnelBoost = mix(0.88, 0.56, isSecondary);
+        float fresnelBoost = mix(0.88 - 0.66 * shelter, 0.56, isSecondary);
         vec3 waterCol = mix(waterBase, skyRefl, clamp(fresnel * fresnelBoost, 0.06, mix(0.86, 0.62, isSecondary)));
 
         // Dual-lobe animated morning sun specular sparkle path across wave normals.
@@ -526,10 +542,10 @@ function createPiaveRiverRibbon(riverUniforms: RiverWaterUniforms): THREE.Mesh {
         float NdotH = max(dot(waveN, halfVec), 0.0);
         float specBroad = pow(NdotH, 38.0) * 0.46;
         float specSparkle = pow(NdotH, 240.0) * (1.35 + detailFade * 0.75);
-        waterCol += uSunColor * (specBroad + specSparkle);
+        waterCol += uSunColor * (specBroad + specSparkle) * (1.0 - 0.88 * shelter);
 
         // Animated whitewater foam: downstream V-wakes strictly on main Piave bridge span + shoreline lapping.
-        float bridgeWakeZone = (1.0 - isSecondary) * (1.0 - step(180.0, abs(vWorldPos.x - uBridgeX)));
+        float bridgeWakeZone = (1.0 - isSecondary) * (1.0 - step(180.0, bridgeDist));
         float wake = max(
           pierWake(vWorldPos.xz, uPierZ.x, uTime),
           max(pierWake(vWorldPos.xz, uPierZ.y, uTime), pierWake(vWorldPos.xz, uPierZ.z, uTime))
@@ -538,7 +554,7 @@ function createPiaveRiverRibbon(riverUniforms: RiverWaterUniforms): THREE.Mesh {
         float shoreFoamBand = smoothstep(0.38, 0.52, waterEdge) * (1.0 - smoothstep(0.54, 0.74, waterEdge));
         float foamTex = fbm2(vWorldPos.xz * 0.14 + vec2(-uTime * 0.7 * flowSpeed, 0.0));
         float shoreFoam = shoreFoamBand * smoothstep(0.38, 0.76, foamTex + lapWave * 0.25) * 0.62;
-        shoreFoam *= mix(1.0, mix(0.32, 0.06, isPond), isSecondary);
+        shoreFoam *= mix(0.55, mix(0.32, 0.06, isPond), isSecondary);
         float foam = clamp(wake * 0.92 + shoreFoam, 0.0, 0.95);
         vec3 foamCol = vec3(0.84, 0.86, 0.84);
         waterCol = mix(waterCol, foamCol, foam);
@@ -547,20 +563,22 @@ function createPiaveRiverRibbon(riverUniforms: RiverWaterUniforms): THREE.Mesh {
         float pebble = fbm2(vWorldPos.xz * 0.22) * 0.65 + vnoise(vWorldPos.xz * 0.048) * 0.35;
         vec3 wetShingle = vec3(0.145, 0.128, 0.101);
         vec3 wetMudBank = vec3(0.076, 0.061, 0.039);
-        vec3 dryGravelA = vec3(0.575, 0.532, 0.445);
-        vec3 dryGravelB = vec3(0.456, 0.418, 0.352);
+        vec3 dryGravelA = vec3(0.515, 0.474, 0.405);
+        vec3 dryGravelB = vec3(0.410, 0.382, 0.318);
         vec3 grassBank = mix(vec3(0.156, 0.198, 0.068), vec3(0.109, 0.130, 0.044), isSecondary);
         vec3 dryShingle = mix(dryGravelB, dryGravelA, smoothstep(0.25, 0.78, pebble));
         float wetMask = smoothstep(0.14, 0.42, waterEdge);
-        vec3 piaveBank = mix(dryShingle, wetShingle, wetMask);
+        vec3 piaveBank = mix(dryShingle, wetShingle, smoothstep(0.08, 0.36, waterEdge));
         vec3 secBank = mix(grassBank * 0.85, wetMudBank, clamp(wetMask + (1.0 - vRiverData.z) * 0.45, 0.0, 1.0));
         vec3 bankAlbedo = mix(piaveBank, secBank, isSecondary);
         bankAlbedo = mix(bankAlbedo, grassBank, smoothstep(0.16, 0.84, vRiverData.z + edgeNoise * 0.35 * isSecondary));
 
         float NdotL = max(dot(normalize(vNormal), sunDir), 0.0);
-        vec3 bankLit = bankAlbedo * (0.48 + NdotL * 0.92 * uSunColor);
+        float bankSun = 1.0;
+        if (isSecondary == 0.0 && waterMask < 1.0) bankSun = getShadowMask();
+        vec3 bankLit = bankAlbedo * (0.48 + NdotL * 0.92 * uSunColor * bankSun);
         float wetSpec = pow(max(dot(normalize(vNormal), halfVec), 0.0), 24.0) * wetMask * mix(0.18, 0.06, isSecondary);
-        bankLit += uSunColor * wetSpec;
+        bankLit += uSunColor * wetSpec * bankSun;
 
         vec3 finalLinear = mix(bankLit, waterCol, waterMask);
         gl_FragColor = vec4(finalLinear, 1.0);
@@ -581,6 +599,7 @@ function createPiaveRiverRibbon(riverUniforms: RiverWaterUniforms): THREE.Mesh {
   const mesh = new THREE.Mesh(geometry, material);
   mesh.name = 'piave_river_ribbon';
   mesh.frustumCulled = false;
+  mesh.receiveShadow = true;
   return mesh;
 }
 
@@ -672,7 +691,10 @@ function createProxyBridgeSpans(deckY: number, deckWidth: number, spanLength: nu
   return spansGroup;
 }
 
-function createPiaveRailwayBridge(assetLoader?: AssetLoader): THREE.Group {
+function createPiaveRailwayBridge(
+  assetLoader?: AssetLoader,
+  onSpansLoaded?: (mesh: THREE.InstancedMesh) => void,
+): THREE.Group {
   const bridge = new THREE.Group();
   const { x: bx, z: bz } = WORLD_CONFIG.landmarks.piaveBridgePos;
   bridge.position.set(bx, 0, bz);
@@ -745,8 +767,12 @@ function createPiaveRailwayBridge(assetLoader?: AssetLoader): THREE.Group {
       {
         name: 'piave_bridge_spans',
         matteClamp: false,
-        frustumCulled: false,
-        onLoaded: () => {
+        frustumCulled: true,
+        onLoaded: (mesh) => {
+          // Offset the warm base map (mean sRGB #5d554b) without tinting the shared material.
+          const ironTint = new THREE.Color(0.69, 0.88, 1.2);
+          for (let i = 0; i < mesh.count; i++) mesh.setColorAt(i, ironTint);
+          onSpansLoaded?.(mesh);
           bridge.remove(proxySpans);
           disposeGroupResources(proxySpans);
         },

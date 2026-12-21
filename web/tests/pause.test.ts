@@ -1,3 +1,4 @@
+import { PerspectiveCamera } from 'three';
 import { describe, expect, it } from 'vitest';
 import { SoundEngine } from '../src/audio/soundEngine.ts';
 import { FIXED_DT } from '../src/core/clock.ts';
@@ -8,6 +9,7 @@ import { RADIO_LINES } from '../src/mission/missionFlow.ts';
 import { createMissionSession, type MissionSession } from '../src/mission/session.ts';
 import { SaveManager } from '../src/save/saveManager.ts';
 import { MemoryStorage } from '../src/save/storage.ts';
+import { buildHudOverlay } from '../src/ui/hudData.ts';
 
 const FIXED_NOW = 1_700_000_000;
 
@@ -395,6 +397,11 @@ describe('Pause menu actions', () => {
     expect(session.continueFromMenu()).toBe(true);
     expect(state.mission.screen).toBe('briefing');
     expect(state.mission.paused).toBe(false);
+    session.launchMission();
+    expect(session.flow.state).toBe('FORM_UP');
+    const overlay = buildHudOverlay(state, session.combat, session.flow, new PerspectiveCamera(), 640, 320, 0);
+    expect(overlay.task).toEqual({ label: 'Entrar em formação', detail: '' });
+    expect(overlay.primaryObjectives.find(({ id }) => id === 'takeoff')?.done).toBe(true);
   });
 });
 

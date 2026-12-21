@@ -1,9 +1,10 @@
+// @vitest-environment happy-dom
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { bombReleaseState, predictBallisticImpact } from '../src/combat/weapons.ts';
 import { FIXED_DT } from '../src/core/clock.ts';
 import { createRng } from '../src/core/rng.ts';
-import { createInitialGameState, type GameState } from '../src/core/state.ts';
+import { buildWorldRenderState, createInitialGameState, type GameState } from '../src/core/state.ts';
 import {
   createSuffolkCombatState,
   damageSuffolkPanel,
@@ -13,6 +14,8 @@ import {
 import { SUFFOLK_CONFIG, SUFFOLK_RADIO_LINES } from '../src/mission/suffolkConfig.ts';
 import { createSuffolkFlowState, playSuffolkRadio, showSuffolkBanner } from '../src/mission/suffolkFlow.ts';
 import { getSuffolkHint, buildSuffolkHudOverlay } from '../src/ui/suffolkHud.ts';
+import { bombReleaseReady, bombSightLabelText } from '../src/ui/hudData.ts';
+import { HudShell } from '../src/ui/hud.ts';
 
 function placePlayer(state: GameState, x: number, y: number, z: number, yaw = 180): void {
   const p = state.player;
@@ -57,7 +60,7 @@ describe('Suffolk combat systems (guns, bullseye bomb)', () => {
     expect(combat.events.some((e) => e.type === 'explosion' && e.kind === 'truck')).toBe(true);
   });
 
-  it('bomb impact records distance/direct flags against the layout bullseye radii', () => {
+  it('recommends only a current Suffolk circle solution and clears guidance on release', () => {
     const state = createInitialGameState();
     const combat = createSuffolkCombatState();
     const rng = createRng(3);
@@ -71,9 +74,26 @@ describe('Suffolk combat systems (guns, bullseye bomb)', () => {
       releaseZ += bz - impact.pos.z;
     }
     placePlayer(state, bx, 140, releaseZ);
+    const flow = createSuffolkFlowState();
+    const camera = new THREE.PerspectiveCamera();
+    const build = () => buildSuffolkHudOverlay(state, combat, flow, camera, 844, 390, 0, false, {
+      mode: 'gamepad', brand: 'playstation',
+    });
+    flow.phase = 'GUNNERY';
+    expect(build().bombSight).toBeNull();
+    flow.phase = 'DIVE_BOMB';
+    expect(build().task).toEqual({ label: 'Acertar o círculo', detail: '0/1' });
+    expect(bombSightLabelText(build().bombSight!)).toBe('CÍRCULO · PRESSIONE ○');
+    placePlayer(state, bx + SUFFOLK_CONFIG.bullseyeQualifyRadius * 2, 140, releaseZ);
+    expect(bombReleaseReady(build().bombSight)).toBe(false);
+    placePlayer(state, bx, 140, releaseZ);
+    expect(bombReleaseReady(build().bombSight)).toBe(true);
+
     stepSuffolkCombat(state, combat, { fire: false, bomb: true }, FIXED_DT, rng);
     expect(combat.bombsRemaining).toBe(1);
     expect(combat.stats.bombsDropped).toBe(1);
+    expect(bombReleaseReady(build().bombSight)).toBe(false);
+    expect(build().tip?.text).toBe('Puxe para cima');
     for (let i = 0; i < Math.round(10 / FIXED_DT); i += 1) {
       placePlayer(state, bx, 140, releaseZ);
       stepSuffolkCombat(state, combat, { fire: false, bomb: false }, FIXED_DT, rng);
@@ -86,6 +106,13 @@ describe('Suffolk combat systems (guns, bullseye bomb)', () => {
     expect(impact.distance).toBeLessThanOrEqual(SUFFOLK_CONFIG.bullseyeDirectRadius);
     expect(combat.events.some((e) => e.type === 'bullseye_impact' && e.impact === impact)).toBe(true);
     expect(combat.stats.bullseyeHits).toBe(1);
+    flow.bombDrop = { impact, qualified: true, recovered: false };
+    expect(build().bombSight).toBeNull();
+    expect(build().tip?.text).toBe('Puxe para cima');
+    expect(build().task).toEqual({ label: 'Recuperar altitude', detail: '' });
+    flow.bombDrop.recovered = true;
+    flow.phase = 'CLEARANCE';
+    expect(build().task).toEqual({ label: 'Passar pelo portão de liberação', detail: '' });
   });
 
   it('bomb blast damage also destroys gunnery panels near the impact', () => {
@@ -101,21 +128,18 @@ describe('Suffolk tutorial HUD helpers', () => {
   it('adapts control hints per phase and input mode (keyboard, gamepad, touch)', () => {
     expect(getSuffolkHint('TAKEOFF', 'keyboard')).toContain('Shift/F');
     expect(getSuffolkHint('TAKEOFF', 'keyboard')).toContain('S/W');
-    expect(getSuffolkHint('TAKEOFF', 'keyboard')).toContain('Esc');
     expect(getSuffolkHint('TAKEOFF', 'touch')).toContain('MANETE');
     expect(getSuffolkHint('TAKEOFF', 'touch')).toContain('VOAR');
     expect(getSuffolkHint('TAKEOFF', 'gamepad', 'playstation')).toContain('R2/L2');
     expect(getSuffolkHint('TAKEOFF', 'gamepad', 'xbox')).toContain('RT/LT');
     expect(getSuffolkHint('GUNNERY', 'keyboard')).toContain('Espaço');
     expect(getSuffolkHint('GUNNERY', 'touch')).toContain('FOGO');
-    expect(getSuffolkHint('DIVE_BOMB', 'keyboard')).toContain('B/G');
-    expect(getSuffolkHint('DIVE_BOMB', 'touch')).toContain('BOMBA');
-    expect(getSuffolkHint('WAYPOINTS', 'keyboard')).toContain('A/D');
-    expect(getSuffolkHint('CLEARANCE', 'keyboard')).toContain('Shift/F');
+    expect(getSuffolkHint('DIVE_BOMB', 'keyboard')).toBe('Ponha o losango no círculo');
+    expect(getSuffolkHint('WAYPOINTS', 'keyboard')).toBe('Alinhe com o portão');
+    expect(getSuffolkHint('CLEARANCE', 'keyboard')).toBe('Alinhe com o portão de liberação');
     expect(getSuffolkHint('DEBRIEF', 'keyboard')).toBe('');
-    // Every phase hint names the pause control.
-    for (const phase of ['TAKEOFF', 'WAYPOINTS', 'GUNNERY', 'DIVE_BOMB', 'CLEARANCE'] as const) {
-      expect(getSuffolkHint(phase, 'keyboard')).toContain('Esc');
+    for (const phase of ['TAKEOFF', 'WAYPOINTS', 'GUNNERY', 'CLEARANCE'] as const) {
+      expect(getSuffolkHint(phase, 'keyboard')).not.toContain('Esc');
     }
   });
 
@@ -160,13 +184,13 @@ describe('Suffolk tutorial HUD helpers', () => {
     expect(overlay.primaryObjectives[2]!.detail).toBe('0/6 (mín. 3)');
     expect(overlay.primaryObjectives[3]!.done).toBe(false);
     expect(overlay.radio?.text).toBe(SUFFOLK_RADIO_LINES.suf_rings.text);
-    expect(overlay.banner?.title).toBe('OBJETIVO');
-    expect(overlay.tip?.text).toBe(getSuffolkHint('WAYPOINTS', 'keyboard'));
+    expect(overlay.banner).toBeNull();
+    expect(overlay.lesson?.text).toBe(getSuffolkHint('WAYPOINTS', 'keyboard'));
     expect(overlay.waypoint?.label).toBe('PORTÃO 2');
     // Bomb sight only appears during the bombing pass (no ghost IMPACTO label during WAYPOINTS).
     expect(overlay.bombSight).toBeNull();
     expect(overlay.primaryObjectives[3]!.detail).toBe('0/1');
-    expect(overlay.controlsHint).toContain('Shift/F');
+    expect(overlay.task).toEqual({ label: 'Passar pelos portões', detail: '1/4' });
     expect(overlay.maxBombs).toBe(2);
 
     // DIVE_BOMB with a bomb over the bullseye marks the bomb sight on target.
@@ -193,7 +217,13 @@ describe('Suffolk tutorial HUD helpers', () => {
     });
     expect(diveOverlay.bombSight?.onTarget).toBe(true);
     expect(diveOverlay.waypoint?.label).toBe('CÍRCULO DE BOMBARDEIO');
-    expect(diveOverlay.tip?.text).toContain('BOMBA');
+    expect(diveOverlay.tip).toBeNull();
+    expect(diveOverlay.lesson).toBeNull();
+    const root = document.createElement('div');
+    const hud = new HudShell(root);
+    hud.update(buildWorldRenderState(state, 1), diveOverlay);
+    expect(root.querySelector('.hud-bombsight.is-visible.is-on-target .hud-bombsight-label')?.textContent)
+      .toBe('CÍRCULO · TOQUE BOMBA');
     expect(diveOverlay.objectives[1]!.done).toBe(true);
   });
 });

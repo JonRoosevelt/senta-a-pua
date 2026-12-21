@@ -220,11 +220,11 @@ export function resolveInputMode(opts: {
   touch: boolean;
 }): InputMode {
   const stored = parseStoredInputMode(opts.stored);
-  if (stored && opts.available.includes(stored)) return stored;
+  if (stored && opts.available.includes(stored) && (stored !== 'gamepad' || opts.connected)) return stored;
   if (opts.connected && opts.available.includes('gamepad')) return 'gamepad';
   if (opts.touch && opts.available.includes('touch')) return 'touch';
   if (opts.available.includes('keyboard')) return 'keyboard';
-  return opts.available[0] ?? 'keyboard';
+  return opts.available.includes('touch') ? 'touch' : 'keyboard';
 }
 
 export function nextInputMode(current: InputMode, available: readonly InputMode[]): InputMode {

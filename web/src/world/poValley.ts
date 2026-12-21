@@ -156,7 +156,7 @@ export function createPoValleyTerrain(): THREE.Mesh {
   const cLimestone = new THREE.Color(0x9a9282);
   const cMistSrgb = new THREE.Color(PALETTE.valleyMist).convertLinearToSRGB();
 
-  material.customProgramCacheKey = () => 'po-valley-veneto-relief-v15';
+  material.customProgramCacheKey = () => 'po-valley-veneto-relief-v17';
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uWheat = { value: cWheat };
     shader.uniforms.uOchre = { value: cOchre };
@@ -226,7 +226,7 @@ vec4 evalParcelScale(vec2 worldXZ, vec2 rotCS, vec2 scaleM, float seedOff) {
   vec2 warp = vec2(
     pvNoise(worldXZ * 0.0018 + vec2(11.3 + seedOff, 4.1)) - 0.5,
     pvNoise(worldXZ * 0.0018 + vec2(-7.2, 15.8 + seedOff)) - 0.5
-  ) * 32.0;
+  ) * mix(32.0, 105.0, smoothstep(300.0, 900.0, worldXZ.y));
   vec2 p = rotP + warp;
   vec2 cellUV = p / scaleM;
   vec2 cellId = floor(cellUV);
@@ -282,14 +282,18 @@ if (pHash < 0.25) {
 }
 
 float soilPatch = (pvNoise(wxz * 0.0085 + vec2(parcel.w * 11.0, 2.3)) - 0.5) * 0.075;
-float parcelTone = (parcel.w - 0.5) * 0.06;
+float valleyGrade = smoothstep(300.0, 900.0, wxz.y);
+vec3 crop = pHash < 0.62 ? uValleyFloor : uOlive;
+fieldCol = mix(fieldCol, crop, valleyGrade * mix(0.58, 0.91, parcel.w));
+float parcelTone = (parcel.w - 0.5) * mix(0.06, 0.28, valleyGrade);
 float furrowFade = 1.0 - smoothstep(700.0, 1700.0, camDist);
 float furrowAmp = (pHash < 0.62 ? 0.045 : 0.022) * furrowFade;
 float furrow = sin(parcel.z * 0.72) * furrowAmp;
 float microSoil = (pvNoise(wxz * 0.16) - 0.5) * 0.04 * furrowFade;
 fieldCol *= (1.0 + soilPatch + parcelTone + furrow + microSoil);
 
-float hedgeHalfW = 1.85 + pvNoise(wxz * 0.045) * 0.90;
+float hedgeNoise = pvNoise(wxz * 0.045);
+float hedgeHalfW = 1.85 + hedgeNoise * 0.90;
 float pixelFootprintM = clamp(max(fwidth(wxz.x), fwidth(wxz.y)) * 1.15, 0.35, 6.0);
 float hedgeMask = 1.0 - smoothstep(hedgeHalfW - pixelFootprintM, hedgeHalfW + pixelFootprintM, edgeDistM);
 hedgeMask *= 1.0 - smoothstep(2400.0, 4600.0, camDist) * 0.45;

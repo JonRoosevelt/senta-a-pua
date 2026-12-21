@@ -536,7 +536,7 @@ export class CombatVisuals {
   private readonly prevWingTips = new Map<string, { lx: number; ly: number; lz: number; rx: number; ry: number; rz: number; valid: boolean }>();
   private flakGlbNodes: THREE.Object3D[] | null = null;
   private locoGlbNode: THREE.Group | null = null;
-  private boxcarGlbNodes: THREE.Group[] | null = null;
+  private boxcarModelMatrix: THREE.Matrix4 | null = null;
   private readonly piers: THREE.InstancedMesh | null;
   private readonly pierBaseMatrices: THREE.Matrix4[] = [];
   private readonly pillarHidden: boolean[] = [false, false, false];
@@ -575,10 +575,8 @@ export class CombatVisuals {
       playerTracerMat,
       WEAPONS_CONFIG.bulletPoolSize,
     );
-    this.playerTracers.frustumCulled = false;
     this.playerTracers.renderOrder = 5;
-    this.zeroAll(this.playerTracers);
-    scene.add(this.playerTracers);
+    this.addPool('player_tracers', this.playerTracers);
 
     const enemyTracerMat = new THREE.MeshBasicMaterial({
       color: 0xff5a2a,
@@ -592,10 +590,8 @@ export class CombatVisuals {
       enemyTracerMat,
       WEAPONS_CONFIG.enemyBulletPoolSize,
     );
-    this.enemyTracers.frustumCulled = false;
     this.enemyTracers.renderOrder = 5;
-    this.zeroAll(this.enemyTracers);
-    scene.add(this.enemyTracers);
+    this.addPool('enemy_tracers', this.enemyTracers);
 
     const bombMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
@@ -604,26 +600,18 @@ export class CombatVisuals {
       metalness: 0.12,
     });
     this.bombs = new THREE.InstancedMesh(createBombGeometry(), bombMat, BOMB_CONFIG.poolSize);
-    this.bombs.frustumCulled = false;
-    this.zeroAll(this.bombs);
-    scene.add(this.bombs);
+    this.addPool('bombs', this.bombs);
 
     const billboardGeo = createSmokeBillboardGeometry();
     const puffMat = createExplosionBillboardMaterial(sunDir);
     this.explosionPuffs = new THREE.InstancedMesh(billboardGeo, puffMat, EXPLOSION_PUFF_CAPACITY);
-    this.explosionPuffs.frustumCulled = false;
     this.explosionPuffs.renderOrder = 4;
-    this.zeroAll(this.explosionPuffs);
-    this.initInstanceColors(this.explosionPuffs);
-    scene.add(this.explosionPuffs);
+    this.addPool('explosion_puffs', this.explosionPuffs);
 
     const flakPuffMat = createSmokePlumeMaterial(sunDir, true);
     this.flakFx = new THREE.InstancedMesh(billboardGeo, flakPuffMat, FLAK_FX_CAPACITY);
-    this.flakFx.frustumCulled = false;
     this.flakFx.renderOrder = 3;
-    this.zeroAll(this.flakFx);
-    this.initInstanceColors(this.flakFx);
-    scene.add(this.flakFx);
+    this.addPool('flak_fx', this.flakFx);
 
     // Rising ground-to-air AA tracer streaks + radial burst shrapnel needles (replaces warnRings).
     const aaTracerMat = new THREE.MeshBasicMaterial({
@@ -633,11 +621,8 @@ export class CombatVisuals {
       depthWrite: false,
     });
     this.aaTracers = new THREE.InstancedMesh(tracerGeo, aaTracerMat, AA_TRACER_CAPACITY);
-    this.aaTracers.frustumCulled = false;
     this.aaTracers.renderOrder = 5;
-    this.zeroAll(this.aaTracers);
-    this.initInstanceColors(this.aaTracers);
-    scene.add(this.aaTracers);
+    this.addPool('aa_tracers', this.aaTracers);
 
     // Spiky white-orange detonation flash cores + Flak battery muzzle flashes.
     const flashGeo = new THREE.OctahedronGeometry(1, 0);
@@ -648,42 +633,30 @@ export class CombatVisuals {
       depthWrite: false,
     });
     this.flakFlash = new THREE.InstancedMesh(flashGeo, flashMat, FLAK_FLASH_CAPACITY);
-    this.flakFlash.frustumCulled = false;
     this.flakFlash.renderOrder = 6;
-    this.zeroAll(this.flakFlash);
-    this.initInstanceColors(this.flakFlash);
-    scene.add(this.flakFlash);
+    this.addPool('flak_flash', this.flakFlash);
 
     const fireCoreGeo = createFireCoreGeometry();
     const fireCoreMat = createFireCoreMaterial();
     this.fireCores = new THREE.InstancedMesh(fireCoreGeo, fireCoreMat, FIRE_CORE_CAPACITY);
-    this.fireCores.frustumCulled = false;
     this.fireCores.renderOrder = 4;
-    this.zeroAll(this.fireCores);
-    this.initInstanceColors(this.fireCores);
-    scene.add(this.fireCores);
+    this.addPool('fire_cores', this.fireCores);
 
     this.smokePuffs = new THREE.InstancedMesh(
       billboardGeo,
       createSmokePlumeMaterial(sunDir, false),
       SMOKE_PUFF_CAPACITY,
     );
-    this.smokePuffs.frustumCulled = false;
     this.smokePuffs.renderOrder = 3;
-    this.zeroAll(this.smokePuffs);
-    this.initInstanceColors(this.smokePuffs);
-    scene.add(this.smokePuffs);
+    this.addPool('smoke_puffs', this.smokePuffs);
 
     this.emberSparks = new THREE.InstancedMesh(
       createEmberSparkGeometry(),
       createEmberSparkMaterial(),
       EMBER_SPARK_CAPACITY,
     );
-    this.emberSparks.frustumCulled = false;
     this.emberSparks.renderOrder = 5;
-    this.zeroAll(this.emberSparks);
-    this.initInstanceColors(this.emberSparks);
-    scene.add(this.emberSparks);
+    this.addPool('ember_sparks', this.emberSparks);
 
     this.piaveEntitiesGroup.name = 'piave_combat_entities';
     scene.add(this.piaveEntitiesGroup);
@@ -750,14 +723,10 @@ export class CombatVisuals {
       gunMat,
       TRAIN_CONFIG.boxcarCount,
     );
-    this.trainBoxcars.frustumCulled = false;
-    this.zeroAll(this.trainBoxcars);
-    this.piaveEntitiesGroup.add(this.trainBoxcars);
+    this.addPool('train_boxcars', this.trainBoxcars);
 
     this.trucks = new THREE.InstancedMesh(createTruckGeometry(), gunMat, TRUCKS_CONFIG.count);
-    this.trucks.frustumCulled = false;
-    this.zeroAll(this.trucks);
-    this.piaveEntitiesGroup.add(this.trucks);
+    this.addPool('trucks', this.trucks);
 
     // Wingmen (Ala 2 & Ala 3) reuse the cached p47.glb template (zero extra texture VRAM).
     for (let i = 0; i < WINGMEN_CONFIG.defs.length; i += 1) {
@@ -779,10 +748,8 @@ export class CombatVisuals {
       propDiscMat,
       WINGMEN_CONFIG.defs.length,
     );
-    this.wingPropBlurs.frustumCulled = false;
     this.wingPropBlurs.renderOrder = 3;
-    this.zeroAll(this.wingPropBlurs);
-    scene.add(this.wingPropBlurs);
+    this.addPool('wing_prop_blurs', this.wingPropBlurs);
 
     const contrailMat = new THREE.MeshBasicMaterial({
       color: 0xe8eef5,
@@ -791,10 +758,8 @@ export class CombatVisuals {
       depthWrite: false,
     });
     this.contrails = new THREE.InstancedMesh(tracerGeo, contrailMat, CONTRAIL_CAPACITY);
-    this.contrails.frustumCulled = false;
     this.contrails.renderOrder = 4;
-    this.zeroAll(this.contrails);
-    scene.add(this.contrails);
+    this.addPool('contrails', this.contrails);
 
     const bf109Mat = new THREE.MeshStandardMaterial({
       vertexColors: true,
@@ -877,9 +842,6 @@ export class CombatVisuals {
           node.rotation.set(0, -Math.PI / 2 + (i === 0 ? 0.25 : -0.35), 0);
           node.scale.setScalar(1.4);
           node.visible = !this.flakHidden[i];
-          node.traverse((child) => {
-            if (child instanceof THREE.Mesh) child.frustumCulled = false;
-          });
           this.piaveEntitiesGroup.add(node);
           nodes.push(node);
         }
@@ -914,33 +876,44 @@ export class CombatVisuals {
       .loadAssetOrProxy('boxcar', () => new THREE.Group())
       .then((loaded) => {
         if (loaded.source !== 'glb') return;
-        const nodes: THREE.Group[] = [];
-        for (let i = 0; i < TRAIN_CONFIG.boxcarCount; i += 1) {
-          const wrapper = new THREE.Group();
-          wrapper.visible = false;
-          wrapper.rotation.order = 'YXZ';
-          const model = i === 0 ? loaded.object : loaded.object.clone(true);
-          // boxcar.glb is 10.53 x 4.98 x 3.62 m along X with bottom at Y = 0; scale to 13.9 m
-          // length and 5.08 m height to match TRAIN_CONFIG.boxcarSpacing (15.8 m) and locomotive.
-          model.position.set(0, 0, 0);
-          model.rotation.set(0, -Math.PI / 2, 0);
-          model.scale.set(1.32, 1.02, 1.15);
-          model.traverse((child) => {
-            if (child instanceof THREE.Mesh) child.frustumCulled = false;
-          });
-          wrapper.add(model);
-          this.piaveEntitiesGroup.add(wrapper);
-          nodes.push(wrapper);
-        }
-        this.boxcarGlbNodes = nodes;
-        this.piaveEntitiesGroup.remove(this.trainBoxcars);
-        this.trainBoxcars.geometry.dispose();
+        const model = loaded.object;
+        const meshes = model.getObjectsByProperty('isMesh', true);
+        const mesh = meshes[0];
+        if (meshes.length !== 1 || !(mesh instanceof THREE.Mesh)) return;
+
+        model.position.set(0, 0, 0);
+        model.rotation.set(0, -Math.PI / 2, 0);
+        model.scale.set(1.32, 1.02, 1.15);
+        model.updateMatrixWorld(true);
+        this.boxcarModelMatrix = mesh.matrixWorld;
+
+        const batch = this.trainBoxcars;
+        this.submitPool(batch, 0);
+        batch.geometry.dispose();
+        batch.geometry = mesh.geometry;
+        batch.material = mesh.material;
+        batch.castShadow = mesh.castShadow;
+        batch.receiveShadow = mesh.receiveShadow;
       });
   }
 
   setPiaveEntitiesVisible(visible: boolean): void {
     this.piaveEntitiesGroup.visible = visible;
-    this.smokePuffs.visible = visible;
+  }
+
+  private addPool(name: string, mesh: THREE.InstancedMesh): void {
+    mesh.name = name;
+    mesh.frustumCulled = false;
+    this.submitPool(mesh, 0);
+    this.piaveEntitiesGroup.add(mesh);
+  }
+
+  private submitPool(mesh: THREE.InstancedMesh, count: number): void {
+    mesh.count = count;
+    mesh.visible = count > 0;
+    if (!mesh.visible) return;
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
   }
 
   private zeroAll(mesh: THREE.InstancedMesh): void {
@@ -950,17 +923,10 @@ export class CombatVisuals {
     mesh.instanceMatrix.needsUpdate = true;
   }
 
-  private initInstanceColors(mesh: THREE.InstancedMesh): void {
-    for (let i = 0; i < mesh.count; i += 1) {
-      mesh.setColorAt(i, tmpColor.setRGB(1, 1, 1));
-    }
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-  }
-
   setPropBlurOpacity(maxOpacity: number): void {
     const mat = this.wingPropBlurs.material as THREE.MeshBasicMaterial;
     mat.opacity = clamp(maxOpacity * 0.82, 0, 0.9);
-    this.wingPropBlurs.visible = maxOpacity > 0.005;
+    mat.visible = maxOpacity > 0.005;
   }
 
   sync(
@@ -1019,62 +985,40 @@ export class CombatVisuals {
       this.trainLoco.instanceMatrix.needsUpdate = true;
     }
 
-    if (this.boxcarGlbNodes) {
-      for (let i = 0; i < this.boxcarGlbNodes.length; i += 1) {
-        const car = train.boxcars[i];
-        const node = this.boxcarGlbNodes[i]!;
-        if (!car) {
-          node.visible = false;
-          continue;
-        }
-        const cx = lerp(car.prevPos.x, car.pos.x, alpha);
-        const cy = lerp(car.prevPos.y, car.pos.y, alpha);
-        const cz = lerp(car.prevPos.z, car.pos.z, alpha);
-        const visible = train.started && !car.destroyed && cz < TRAIN_HIDE_Z;
-        node.visible = visible;
-        if (visible) {
-          node.position.set(cx, railSurfaceYAtZ(cz, cy), cz);
-          node.rotation.set(railPitchAtS(car.s), car.headingRad, 0);
-        }
-      }
-    } else {
-      for (let i = 0; i < this.trainBoxcars.count; i += 1) {
-        const car = train.boxcars[i];
-        if (train.started && car && !car.destroyed && car.pos.z < TRAIN_HIDE_Z) {
-          const cx = lerp(car.prevPos.x, car.pos.x, alpha);
-          const cy = lerp(car.prevPos.y, car.pos.y, alpha);
-          const cz = lerp(car.prevPos.z, car.pos.z, alpha);
-          tmpObj.rotation.order = 'YXZ';
-          tmpObj.position.set(cx, railSurfaceYAtZ(cz, cy) + 1.3, cz);
-          tmpObj.rotation.set(railPitchAtS(car.s), car.headingRad, 0);
-          tmpObj.scale.set(1, 1, 1);
-          tmpObj.updateMatrix();
-          this.trainBoxcars.setMatrixAt(i, tmpObj.matrix);
-          tmpObj.rotation.order = 'XYZ';
-        } else {
-          this.trainBoxcars.setMatrixAt(i, ZERO_MATRIX);
-        }
-      }
-      this.trainBoxcars.instanceMatrix.needsUpdate = true;
+    const model = this.boxcarModelMatrix;
+    let count = 0;
+    for (let i = 0; i < this.trainBoxcars.instanceMatrix.count; i += 1) {
+      const car = train.boxcars[i];
+      if (!train.started || !car || car.destroyed) continue;
+      const cz = lerp(car.prevPos.z, car.pos.z, alpha);
+      if ((model ? cz : car.pos.z) >= TRAIN_HIDE_Z) continue;
+      const cx = lerp(car.prevPos.x, car.pos.x, alpha);
+      const cy = lerp(car.prevPos.y, car.pos.y, alpha);
+      tmpObj.position.set(cx, railSurfaceYAtZ(cz, cy) + (model ? 0 : 1.3), cz);
+      tmpObj.rotation.set(railPitchAtS(car.s), car.headingRad, 0, 'YXZ');
+      tmpObj.scale.set(1, 1, 1);
+      tmpObj.updateMatrix();
+      if (model) tmpObj.matrix.multiply(model);
+      this.trainBoxcars.setMatrixAt(count++, tmpObj.matrix);
     }
+    tmpObj.rotation.order = 'XYZ';
+    this.submitPool(this.trainBoxcars, count);
   }
 
   private syncTrucks(combat: CombatState, alpha: number): void {
-    for (let i = 0; i < this.trucks.count; i += 1) {
+    let cursor = 0;
+    for (let i = 0; i < this.trucks.instanceMatrix.count; i += 1) {
       const truck = combat.trucks[i];
-      if (!combat.trucksStarted || !truck || !truck.active || truck.destroyed) {
-        this.trucks.setMatrixAt(i, ZERO_MATRIX);
-        continue;
-      }
+      if (!combat.trucksStarted || !truck || !truck.active || truck.destroyed) continue;
       const tx = lerp(truck.prevPos.x, truck.pos.x, alpha);
       const tz = lerp(truck.prevPos.z, truck.pos.z, alpha);
       tmpObj.position.set(tx, samplePoValleyVisualY(tx, tz), tz);
       tmpObj.rotation.set(0, truck.headingRad, 0);
       tmpObj.scale.set(1, 1, 1);
       tmpObj.updateMatrix();
-      this.trucks.setMatrixAt(i, tmpObj.matrix);
+      this.trucks.setMatrixAt(cursor++, tmpObj.matrix);
     }
-    this.trucks.instanceMatrix.needsUpdate = true;
+    this.submitPool(this.trucks, cursor);
   }
 
   private syncTracers(combat: CombatState): void {
@@ -1087,36 +1031,29 @@ export class CombatVisuals {
     bullets: ReadonlyArray<{ active: boolean; pos: { x: number; y: number; z: number }; vel: { x: number; y: number; z: number } }>,
   ): void {
     const len = this.tracerLength;
-    for (let i = 0; i < mesh.count; i += 1) {
+    let cursor = 0;
+    for (let i = 0; i < mesh.instanceMatrix.count; i += 1) {
       const b = bullets[i];
-      if (!b || !b.active) {
-        mesh.setMatrixAt(i, ZERO_MATRIX);
-        continue;
-      }
+      if (!b || !b.active) continue;
       tmpDir.set(b.vel.x, b.vel.y, b.vel.z);
-      if (tmpDir.lengthSq() < 1e-6) {
-        mesh.setMatrixAt(i, ZERO_MATRIX);
-        continue;
-      }
+      if (tmpDir.lengthSq() < 1e-6) continue;
       tmpDir.normalize();
       tmpQuat.setFromUnitVectors(UNIT_Z, tmpDir);
       tmpObj.position.set(b.pos.x, b.pos.y, b.pos.z);
       tmpObj.quaternion.copy(tmpQuat);
       tmpObj.scale.set(0.17, 0.17, len);
       tmpObj.updateMatrix();
-      mesh.setMatrixAt(i, tmpObj.matrix);
+      mesh.setMatrixAt(cursor++, tmpObj.matrix);
     }
-    mesh.instanceMatrix.needsUpdate = true;
+    this.submitPool(mesh, cursor);
   }
 
   private syncBombs(combat: CombatState): void {
     const items = combat.bombs.items;
-    for (let i = 0; i < this.bombs.count; i += 1) {
+    let cursor = 0;
+    for (let i = 0; i < this.bombs.instanceMatrix.count; i += 1) {
       const b = items[i];
-      if (!b || !b.active) {
-        this.bombs.setMatrixAt(i, ZERO_MATRIX);
-        continue;
-      }
+      if (!b || !b.active) continue;
       tmpDir.set(b.vel.x, b.vel.y, b.vel.z);
       if (tmpDir.lengthSq() < 1e-6) tmpDir.set(0, -1, 0);
       tmpDir.normalize();
@@ -1125,9 +1062,9 @@ export class CombatVisuals {
       tmpObj.quaternion.copy(tmpQuat);
       tmpObj.scale.set(1.35, 1.35, 1.35);
       tmpObj.updateMatrix();
-      this.bombs.setMatrixAt(i, tmpObj.matrix);
+      this.bombs.setMatrixAt(cursor++, tmpObj.matrix);
     }
-    this.bombs.instanceMatrix.needsUpdate = true;
+    this.submitPool(this.bombs, cursor);
   }
 
   private resetTransientVfx(): void {
@@ -1135,6 +1072,8 @@ export class CombatVisuals {
     this.seenFlakIds.clear();
     this.burstPuffs.clear();
     this.flakResidues.length = 0;
+    this.contrailSegs.length = 0;
+    this.prevWingTips.clear();
     for (const r of this.explosionResidues) r.active = false;
     for (const e of this.ballisticEmbers) e.active = false;
   }
@@ -1207,7 +1146,7 @@ export class CombatVisuals {
   private syncExplosions(combat: CombatState, simTimeSec: number): void {
     this.liveExplosionIds.clear();
     let cursor = 0;
-    const capacity = this.explosionPuffs.count;
+    const capacity = this.explosionPuffs.instanceMatrix.count;
 
     for (const event of combat.explosions) {
       this.liveExplosionIds.add(event.id);
@@ -1253,11 +1192,7 @@ export class CombatVisuals {
       for (const puff of puffs) {
         if (cursor >= capacity) break;
         const age = event.ageSec - puff.delay;
-        if (age <= 0 || age >= puff.life) {
-          this.explosionPuffs.setMatrixAt(cursor, ZERO_MATRIX);
-          cursor += 1;
-          continue;
-        }
+        if (age <= 0 || age >= puff.life) continue;
         const t = age / puff.life;
         const easeOut = 1 - (1 - t) * (1 - t);
         const envelope = Math.min(1, t / 0.06) * (1 - smoothstep(0.62, 1, t));
@@ -1275,11 +1210,7 @@ export class CombatVisuals {
         cursor += 1;
       }
     }
-    for (let i = cursor; i < capacity; i += 1) {
-      this.explosionPuffs.setMatrixAt(i, ZERO_MATRIX);
-    }
-    this.explosionPuffs.instanceMatrix.needsUpdate = true;
-    if (this.explosionPuffs.instanceColor) this.explosionPuffs.instanceColor.needsUpdate = true;
+    this.submitPool(this.explosionPuffs, cursor);
 
     for (const id of this.burstPuffs.keys()) {
       if (!this.liveExplosionIds.has(id)) this.burstPuffs.delete(id);
@@ -1294,9 +1225,9 @@ export class CombatVisuals {
     let tracerCursor = 0;
     let flashCursor = 0;
     let puffCursor = 0;
-    const tracerCap = this.aaTracers.count;
-    const flashCap = this.flakFlash.count;
-    const puffCap = this.flakFx.count;
+    const tracerCap = this.aaTracers.instanceMatrix.count;
+    const flashCap = this.flakFlash.instanceMatrix.count;
+    const puffCap = this.flakFx.instanceMatrix.count;
 
     // Stage 0: Ground Flak battery muzzle flash + rising orange-red AA tracer streaks.
     for (const shell of combat.flakShells) {
@@ -1503,26 +1434,18 @@ export class CombatVisuals {
       }
     }
 
-    for (let i = tracerCursor; i < tracerCap; i += 1) this.aaTracers.setMatrixAt(i, ZERO_MATRIX);
-    this.aaTracers.instanceMatrix.needsUpdate = true;
-    if (this.aaTracers.instanceColor) this.aaTracers.instanceColor.needsUpdate = true;
-
-    for (let i = flashCursor; i < flashCap; i += 1) this.flakFlash.setMatrixAt(i, ZERO_MATRIX);
-    this.flakFlash.instanceMatrix.needsUpdate = true;
-    if (this.flakFlash.instanceColor) this.flakFlash.instanceColor.needsUpdate = true;
-
-    for (let i = puffCursor; i < puffCap; i += 1) this.flakFx.setMatrixAt(i, ZERO_MATRIX);
-    this.flakFx.instanceMatrix.needsUpdate = true;
-    if (this.flakFx.instanceColor) this.flakFx.instanceColor.needsUpdate = true;
+    this.submitPool(this.aaTracers, tracerCursor);
+    this.submitPool(this.flakFlash, flashCursor);
+    this.submitPool(this.flakFx, puffCursor);
   }
 
   private syncSmoke(combat: CombatState, simTimeSec: number): void {
     let cursor = 0;
-    const capacity = this.smokePuffs.count;
+    const capacity = this.smokePuffs.instanceMatrix.count;
     let fireCursor = 0;
-    const fireCap = this.fireCores.count;
+    const fireCap = this.fireCores.instanceMatrix.count;
     let emberCursor = 0;
-    const emberCap = this.emberSparks.count;
+    const emberCap = this.emberSparks.instanceMatrix.count;
 
     // 3-layer flickering flame tongues (#E2531D outer -> #FF9B26 mid -> #FFF0A8 core) + rising embers.
     const writeFireCore = (
@@ -1590,11 +1513,7 @@ export class CombatVisuals {
         const envelope = smoothstep(0, 0.08, phase) * (1 - smoothstep(0.76, 1, phase));
         const size = lerp(size0, size1, phase) * (0.45 + 0.55 * smoothstep(0, 0.12, phase));
         const alphaVal = clamp(envelope * 0.86, 0.0, 0.86);
-        if (size <= 0.05 || alphaVal <= 0.01) {
-          this.smokePuffs.setMatrixAt(cursor, ZERO_MATRIX);
-          cursor += 1;
-          continue;
-        }
+        if (size <= 0.05 || alphaVal <= 0.01) continue;
         const drift = phase * periodSec * 0.48;
         const curlAngle = phase * 6.283 + i * 1.3;
         const curlAmp = 3.4 * phase;
@@ -1716,11 +1635,7 @@ export class CombatVisuals {
         const envelope = smoothstep(0, 0.07, phase) * (1 - smoothstep(0.76, 1, phase));
         const size = lerp(2.1, 12.0, phase) * (0.45 + 0.55 * smoothstep(0, 0.1, phase));
         const alphaVal = clamp(envelope * 0.76, 0.0, 0.76);
-        if (size <= 0.05 || alphaVal <= 0.01) {
-          this.smokePuffs.setMatrixAt(cursor, ZERO_MATRIX);
-          cursor += 1;
-          continue;
-        }
+        if (size <= 0.05 || alphaVal <= 0.01) continue;
         const age = phase * periodSec;
         const trail = trailSpeed * age * 0.78;
         const windDrift = age * 0.36;
@@ -1830,23 +1745,9 @@ export class CombatVisuals {
       emberCursor += 1;
     }
 
-    for (let i = cursor; i < capacity; i += 1) {
-      this.smokePuffs.setMatrixAt(i, ZERO_MATRIX);
-    }
-    this.smokePuffs.instanceMatrix.needsUpdate = true;
-    if (this.smokePuffs.instanceColor) this.smokePuffs.instanceColor.needsUpdate = true;
-
-    for (let i = fireCursor; i < fireCap; i += 1) {
-      this.fireCores.setMatrixAt(i, ZERO_MATRIX);
-    }
-    this.fireCores.instanceMatrix.needsUpdate = true;
-    if (this.fireCores.instanceColor) this.fireCores.instanceColor.needsUpdate = true;
-
-    for (let i = emberCursor; i < emberCap; i += 1) {
-      this.emberSparks.setMatrixAt(i, ZERO_MATRIX);
-    }
-    this.emberSparks.instanceMatrix.needsUpdate = true;
-    if (this.emberSparks.instanceColor) this.emberSparks.instanceColor.needsUpdate = true;
+    this.submitPool(this.smokePuffs, cursor);
+    this.submitPool(this.fireCores, fireCursor);
+    this.submitPool(this.emberSparks, emberCursor);
   }
 
   private syncFighter(combat: CombatState, alpha: number, propDt: number): void {
@@ -1877,12 +1778,12 @@ export class CombatVisuals {
   }
 
   private syncWingmen(combat: CombatState, alpha: number, propDt: number): void {
+    let cursor = 0;
     for (let i = 0; i < this.wingmenGroups.length; i += 1) {
       const w = combat.wingmen[i];
       const group = this.wingmenGroups[i]!;
       if (!w || !w.active) {
         group.visible = false;
-        this.wingPropBlurs.setMatrixAt(i, ZERO_MATRIX);
         continue;
       }
       group.visible = true;
@@ -1914,12 +1815,10 @@ export class CombatVisuals {
         tmpObj.rotateZ(nextAngle * 0.72 + i * 1.7);
         tmpObj.scale.set(1, 1, 1);
         tmpObj.updateMatrix();
-        this.wingPropBlurs.setMatrixAt(i, tmpObj.matrix);
-      } else {
-        this.wingPropBlurs.setMatrixAt(i, ZERO_MATRIX);
+        this.wingPropBlurs.setMatrixAt(cursor++, tmpObj.matrix);
       }
     }
-    this.wingPropBlurs.instanceMatrix.needsUpdate = true;
+    this.submitPool(this.wingPropBlurs, cursor);
   }
 
   private syncContrails(
@@ -2004,19 +1903,12 @@ export class CombatVisuals {
       this.contrailSegs.splice(0, this.contrailSegs.length - CONTRAIL_CAPACITY);
     }
 
-    for (let i = 0; i < CONTRAIL_CAPACITY; i += 1) {
-      const seg = this.contrailSegs[i];
-      if (!seg) {
-        this.contrails.setMatrixAt(i, ZERO_MATRIX);
-        continue;
-      }
+    let cursor = 0;
+    for (const seg of this.contrailSegs) {
       const t = clamp((simTimeSec - seg.bornSec) / CONTRAIL_LIFE_SEC, 0, 1);
       tmpDir.set(seg.bx - seg.ax, seg.by - seg.ay, seg.bz - seg.az);
       const len = tmpDir.length();
-      if (len < 0.05) {
-        this.contrails.setMatrixAt(i, ZERO_MATRIX);
-        continue;
-      }
+      if (len < 0.05) continue;
       tmpDir.divideScalar(len);
       tmpQuat.setFromUnitVectors(UNIT_Z, tmpDir);
       const thickness = lerp(0.18, 0.03, t);
@@ -2028,9 +1920,9 @@ export class CombatVisuals {
       tmpObj.quaternion.copy(tmpQuat);
       tmpObj.scale.set(thickness, thickness, len * 1.08);
       tmpObj.updateMatrix();
-      this.contrails.setMatrixAt(i, tmpObj.matrix);
+      this.contrails.setMatrixAt(cursor++, tmpObj.matrix);
     }
-    this.contrails.instanceMatrix.needsUpdate = true;
+    this.submitPool(this.contrails, cursor);
   }
 
   private syncDestroyedTargets(combat: CombatState): void {

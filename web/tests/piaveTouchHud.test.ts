@@ -1,0 +1,644 @@
+// @vitest-environment happy-dom
+import * as THREE from 'three';
+import { expect, it, vi } from 'vitest';
+import { revealFlak } from '../src/combat/targets.ts';
+import { createFlightInput } from '../src/core/input.ts';
+import { MicroTipsController, TIPS_STORAGE_KEY, type MicroTipContext } from '../src/core/spotterGuidance.ts';
+import { buildWorldRenderState, createInitialGameState } from '../src/core/state.ts';
+import { createMissionFlowState, type MissionFlowState } from '../src/mission/missionFlow.ts';
+import { createMissionSession } from '../src/mission/session.ts';
+import { createSuffolkCombatState } from '../src/mission/suffolkCombat.ts';
+import { createSuffolkFlowState } from '../src/mission/suffolkFlow.ts';
+import { TouchControls } from '../src/platform/touchControls.ts';
+import { HudShell } from '../src/ui/hud.ts';
+import { buildSuffolkHudOverlay } from '../src/ui/suffolkHud.ts';
+import { bombReleaseReady, buildHudOverlay, labelRectsOverlap, targetLabelRect, touchControlRects } from '../src/ui/hudData.ts';
+
+const width = 844;
+const height = 390;
+
+function makeApproach(phase: MissionFlowState['state'], viewportWidth = width, viewportHeight = height, revealEast = false) {
+  const state = createInitialGameState();
+  state.mission.screen = 'mission';
+  state.mission.touchAssist = true;
+  state.player.isOnGround = false;
+  state.player.pos = { x: 80, y: 85.85369, z: 1417.38337 };
+  state.player.rotationDeg = { x: 2.49891, y: 180, z: 0 };
+  state.player.speed = 58.71168;
+  const pitch = THREE.MathUtils.degToRad(state.player.rotationDeg.x);
+  state.player.velocity = { x: 0, y: Math.sin(pitch) * state.player.speed, z: Math.cos(pitch) * state.player.speed };
+  const session = createMissionSession(state);
+  if (revealEast) revealFlak(session.combat, session.combat.flaks.find((flak) => flak.id === 'flak_east')!);
+  const flow = createMissionFlowState(phase);
+  flow.discovered.flak = true;
+  const camera = new THREE.PerspectiveCamera(49.60192997387166, viewportWidth / viewportHeight, 0.1, 12000);
+  camera.position.set(80.00070917190638, 89.02214823099865, 1398.3253279504554);
+  camera.quaternion.set(5.812793365335933e-8, 0.9999727662800059, -0.007380151507746494, 0.000007876037578968226);
+  const overlay = buildHudOverlay(state, session.combat, flow, camera, viewportWidth, viewportHeight, 0);
+  return { state, overlay };
+}
+
+it('discards a checkpoint notice interrupted by radio or pause without hiding the caption', () => {
+  const { state, overlay } = makeApproach('TARGET_RUN');
+  const root = document.createElement('div');
+  const hud = new HudShell(root);
+  const render = buildWorldRenderState(state, 1);
+  overlay.aimLock = null;
+  overlay.bombSight = null;
+  overlay.secondaryReveals = [];
+  overlay.checkpointNotice = 1;
+  hud.update(render, overlay);
+  const checkpoint = root.querySelector<HTMLElement>('.hud-checkpoint')!;
+  expect(checkpoint.hidden).toBe(false);
+
+  const text = 'Jambock, aqui Controle. Mantenha o rumo e procure pela ponte.';
+  overlay.radio = { speaker: 'Controle', text, remainingSec: 1, durationSec: 1 };
+  hud.update(render, overlay);
+  expect(checkpoint.hidden).toBe(true);
+  expect(root.querySelector('.hud-radio-text')?.textContent).toBe(text);
+  overlay.radio = null;
+  hud.update(render, overlay);
+  expect(checkpoint.hidden).toBe(true);
+
+  overlay.checkpointNotice = 2;
+  overlay.guidancePaused = true;
+  hud.update(render, overlay);
+  overlay.guidancePaused = false;
+  hud.update(render, overlay);
+  expect(checkpoint.hidden).toBe(true);
+});
+
+it('replaces the sole task on chapter handoff, discovery and attack', () => {
+  const { state, overlay } = makeApproach('TAKEOFF');
+  const root = document.createElement('div');
+  const hud = new HudShell(root);
+  const render = buildWorldRenderState(state, 1);
+  const labels = () => Array.from(root.querySelectorAll('.hud-objective-label'), (row) => row.textContent);
+  const suffolk = buildSuffolkHudOverlay(
+    state, createSuffolkCombatState(), createSuffolkFlowState(), new THREE.PerspectiveCamera(), width, height, 0,
+  );
+
+  hud.update(render, suffolk);
+  expect(labels()).toEqual(['Decolar']);
+  hud.update(render, overlay);
+  expect(labels()).toEqual(['Decolar']);
+  hud.update(render, makeApproach('TARGET_RUN').overlay);
+  expect(labels()).toEqual(['Localizar a ponte']);
+  hud.update(render, makeApproach('ATTACK_TARGET').overlay);
+  expect(labels()).toEqual(['Destruir pilares']);
+  expect(root.querySelector('.hud-objective-detail')?.textContent).toBe('0/2');
+  expect(root.querySelector('.hud-secondary-list')).toBeNull();
+});
+
+it('keeps the shifted 844 × 390 Piave range clear of a hidden sight and ignores hidden Flak captions', () => {
+  const { state, overlay } = makeApproach('TARGET_RUN');
+  const target = overlay.target!;
+  expect(target.onScreen).toBe(true);
+  expect(overlay.bombSight?.onScreen).toBe(false);
+  expect(Math.round(target.y)).toBe(228);
+  expect(Math.round(overlay.bombSight!.y)).toBe(306);
+  expect(Math.abs(target.y - overlay.bombSight!.y)).toBeLessThan(90);
+  expect(target.labelHidden).toBe(false);
+  expect(targetLabelRect(target).bottom).toBeLessThan(target.y - 15);
+  overlay.aimLock = null;
+
+  const root = document.createElement('div');
+  document.body.appendChild(root);
+  document.body.classList.add('is-touch', 'touch-active');
+  const viewport = [
+    vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(width),
+    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(height),
+  ];
+  try {
+    const hud = new HudShell(root);
+    const render = buildWorldRenderState(state, 1);
+    const marker = root.querySelector('.hud-target')!;
+    const flak = root.querySelector('.hud-flak-bracket-label')!;
+    const { left, top, right, bottom } = targetLabelRect(target);
+    const bounds = new DOMRect(left, top, right - left, bottom - top);
+    vi.spyOn(root.querySelector('.hud-target-label')!, 'getBoundingClientRect').mockReturnValue(bounds);
+    const flakBounds = vi.spyOn(flak, 'getBoundingClientRect').mockReturnValue(bounds);
+    expect(overlay.flakMarkers.length).toBeGreaterThan(0);
+
+    hud.update(render, overlay);
+    expect(marker.classList.contains('is-under-prompt')).toBe(false);
+    expect(flak.hasAttribute('hidden')).toBe(true);
+    expect(flakBounds).not.toHaveBeenCalled();
+    expect(flak.parentElement?.classList.contains('is-visible')).toBe(true);
+  } finally {
+    viewport.forEach((spy) => spy.mockRestore());
+    document.body.classList.remove('is-touch', 'touch-active');
+    root.remove();
+  }
+});
+
+it.each([
+  { width: 844, height: 390 },
+  { width: 1280, height: 720 },
+])('clears the lock ring and tag through their fade at $width × $height', ({ width, height }) => {
+  const { state, overlay } = makeApproach('TARGET_RUN', width, height);
+  expect(overlay.aimLock).not.toBeNull();
+  const root = document.createElement('div');
+  document.body.appendChild(root);
+  document.body.classList.add('is-touch', 'touch-active');
+  const viewport = [
+    vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(width),
+    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(height),
+  ];
+  try {
+    const hud = new HudShell(root);
+    const render = buildWorldRenderState(state, 1);
+    const lock = root.querySelector<HTMLElement>('.hud-aim-lock')!;
+    const tag = root.querySelector('.hud-aim-lock-tag')!;
+    const marker = root.querySelector('.hud-target')!;
+    const label = root.querySelector<HTMLElement>('.hud-target-label')!;
+    const flak = root.querySelectorAll('.hud-flak-bracket-label')[1]!;
+    const x = width / 2;
+    const y = height / 2;
+    const ringBounds = new DOMRect(x - 27, y - 27, 54, 54);
+    const tagBounds = new DOMRect(x + 35, y - 9, 55, 18);
+    const flakBounds = new DOMRect(x - 87, y + 10, 83, 14);
+    vi.spyOn(lock, 'getBoundingClientRect').mockReturnValue(ringBounds);
+    vi.spyOn(tag, 'getBoundingClientRect').mockReturnValue(tagBounds);
+    vi.spyOn(flak, 'getBoundingClientRect').mockReturnValue(flakBounds);
+    vi.spyOn(label, 'getBoundingClientRect').mockImplementation(() =>
+      new DOMRect(x - 83.6, y - 7 + (Number.parseFloat(label.style.translate.split(' ')[1] ?? '') || 0), 167.1, 15),
+    );
+    expect(labelRectsOverlap(label.getBoundingClientRect(), ringBounds, 0)).toBe(true);
+    expect(labelRectsOverlap(label.getBoundingClientRect(), tagBounds, 0)).toBe(true);
+
+    hud.update(render, overlay);
+    expect(label.textContent).toBe('PONTE PIAVE · 1.03 km');
+    expect(marker.classList.contains('is-under-prompt')).toBe(false);
+    expect(lock.classList.contains('is-visible')).toBe(true);
+    expect(tag.textContent).toBe('EM MIRA');
+    expect(flak.parentElement?.classList.contains('is-visible')).toBe(true);
+    expect(label.getBoundingClientRect().top).toBeGreaterThanOrEqual(4);
+    expect(label.getBoundingClientRect().bottom).toBeLessThan(ringBounds.top - 6);
+    expect(labelRectsOverlap(label.getBoundingClientRect(), tagBounds, 0)).toBe(false);
+    expect(labelRectsOverlap(label.getBoundingClientRect(), flakBounds, 0)).toBe(false);
+    const raisedTop = label.getBoundingClientRect().top;
+    hud.update(render, overlay);
+    expect(label.getBoundingClientRect().top).toBe(raisedTop);
+
+    const locked = overlay.aimLock;
+    overlay.aimLock = null;
+    lock.style.opacity = '0.425';
+    hud.update(render, overlay);
+    expect(lock.classList.contains('is-visible')).toBe(false);
+    expect(label.getBoundingClientRect().top).toBe(raisedTop);
+    expect(labelRectsOverlap(label.getBoundingClientRect(), ringBounds, 0)).toBe(false);
+    expect(labelRectsOverlap(label.getBoundingClientRect(), tagBounds, 0)).toBe(false);
+    lock.style.opacity = '0';
+    hud.update(render, overlay);
+    expect(label.style.translate).toBe('');
+    overlay.aimLock = locked;
+
+    overlay.target = { ...overlay.target!, onScreen: false, labelTopOffset: undefined };
+    hud.update(render, overlay);
+    expect(marker.classList.contains('is-offscreen')).toBe(true);
+    expect(label.style.translate).toBe('');
+    expect(lock.classList.contains('is-visible')).toBe(true);
+
+    overlay.aimLock = null;
+    hud.update(render, overlay);
+    expect(label.style.translate).toBe('');
+    expect(marker.classList.contains('is-under-prompt')).toBe(false);
+  } finally {
+    viewport.forEach((spy) => spy.mockRestore());
+    document.body.classList.remove('is-touch', 'touch-active');
+    root.remove();
+  }
+});
+
+it.each([
+  { width: 640, height: 320, touch: true, binding: 'FOGO' },
+  { width: 844, height: 390, touch: true, binding: 'FOGO' },
+  { width: 1280, height: 720, touch: false, binding: 'ESPAÇO' },
+])('keeps three brackets, selection and one pip tag at $width × $height in both approach phases', ({ width, height, touch, binding }) => {
+  const { state, overlay } = makeApproach('TARGET_RUN', width, height, true);
+  expect(overlay.flakMarkers).toHaveLength(3);
+  const root = document.createElement('div');
+  document.body.appendChild(root);
+  document.body.classList.toggle('is-touch', touch);
+  document.body.classList.toggle('touch-active', touch);
+  const viewport = [
+    vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(width),
+    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(height),
+  ];
+  try {
+    const hud = new HudShell(root);
+    const render = buildWorldRenderState(state, 1);
+    const visibleBrackets = () => [...root.querySelectorAll('.hud-flak-bracket.is-visible')];
+    let storedTips: string | null = null;
+    const storage = {
+      getItem: (key: string) => key === TIPS_STORAGE_KEY ? storedTips : null,
+      setItem: (_key: string, value: string) => { storedTips = value; },
+    };
+    const tips = new MicroTipsController(storage);
+    const ctx: MicroTipContext = {
+      missionState: 'TARGET_RUN',
+      isOnGround: false,
+      altitudeAgl: state.player.altitudeAgl,
+      speed: state.player.speed,
+      aimLocked: true,
+      bombOnTarget: false,
+      roundsFired: 0,
+      bombsDropped: 0,
+      isTouch: touch,
+      suppressed: false,
+    };
+    overlay.flakWarning = true;
+    overlay.stall = true;
+    const setLock = (index: number | null, firing = false) => {
+      overlay.aimLock = index === null ? null : { ...overlay.flakMarkers[index]!, firing };
+      overlay.flakMarkers.forEach((marker, i) => { marker.locked = i === index; });
+    };
+    const expectApproach = (selection: number, caption = 'EM MIRA', danger = true) => {
+      const brackets = visibleBrackets();
+      expect(brackets).toHaveLength(3);
+      expect(brackets.map((bracket) => bracket.classList.contains('is-locked'))).toEqual(
+        brackets.map((_, i) => i === selection),
+      );
+      expect(root.querySelectorAll('.hud-flak-bracket.is-visible .hud-flak-bracket-box')).toHaveLength(3);
+      expect(root.querySelectorAll('.hud-flak-bracket.is-visible :is(.hud-flak-bracket-label, .hud-flak-bracket-tag):not([hidden])')).toHaveLength(0);
+      expect(root.querySelectorAll('.hud-aim-lock.is-visible .hud-aim-lock-tag')).toHaveLength(1);
+      expect(root.querySelector('.hud-aim-lock.is-visible .hud-aim-lock-tag')?.textContent).toBe(caption);
+      expect(root.querySelector('.hud-target-label')?.textContent).toMatch(/^PONTE PIAVE · /);
+      expect(Boolean(root.querySelector('.hud-warning--flak.is-visible'))).toBe(danger);
+      expect(Boolean(root.querySelector('.hud-warning--stall.is-visible'))).toBe(danger);
+    };
+
+    setLock(0);
+    overlay.flakWarning = false;
+    overlay.stall = false;
+    overlay.tip = tips.update(ctx, 1 / 60);
+    hud.update(render, overlay);
+    expectApproach(0, `SEGURE ${binding}`, false);
+    expect(root.querySelector('.hud-tip.is-visible')).toBeNull();
+
+    setLock(0, true);
+    overlay.tip = tips.update({ ...ctx, roundsFired: 1 }, 1 / 60);
+    hud.update(render, overlay);
+    expect(root.querySelector('.hud-aim-lock.is-firing')).not.toBeNull();
+    expect(root.querySelector('.hud-tip.is-visible')).toBeNull();
+
+    setLock(null);
+    hud.update(render, overlay);
+    expect(root.querySelector('.hud-aim-lock.is-visible')).toBeNull();
+    expect(root.querySelector('.hud-flak-bracket.is-locked')).toBeNull();
+
+    setLock(1);
+    overlay.flakWarning = true;
+    overlay.stall = true;
+    const veteran = new MicroTipsController(storage);
+    for (const phase of ['TARGET_RUN', 'SUPPRESS_DEFENSES'] as const) {
+      overlay.state = phase;
+      overlay.tip = veteran.update({ ...ctx, missionState: phase }, 1 / 60);
+      hud.update(render, overlay);
+      expectApproach(1);
+      expect(root.querySelector('.hud-tip.is-visible')).toBeNull();
+    }
+
+    overlay.state = 'ATTACK_TARGET';
+    hud.update(render, overlay);
+    expect(root.querySelectorAll('.hud-flak-bracket.is-visible .hud-flak-bracket-label:not([hidden])')).toHaveLength(3);
+    expect(root.querySelector('.hud-flak-bracket.is-locked .hud-flak-bracket-tag:not([hidden])')).toBeNull();
+  } finally {
+    viewport.forEach((spy) => spy.mockRestore());
+    document.body.classList.remove('is-touch', 'touch-active');
+    root.remove();
+  }
+});
+
+it('keeps the Piave distance and three Flak brackets visible through checkpoint and gun lock transitions at 640 × 320', () => {
+  const viewportWidth = 640;
+  const viewportHeight = 320;
+  const { state, overlay } = makeApproach('TARGET_RUN', viewportWidth, viewportHeight, true);
+  expect(overlay.aimLock).not.toBeNull();
+  expect(overlay.flakMarkers.map(({ id }) => id)).toEqual(['flak:flak_south', 'flak:flak_north', 'flak:flak_east']);
+  overlay.flakMarkers[0]!.locked = true;
+  overlay.banner = { seq: 1, title: 'CHECKPOINT', text: 'CORRIDA AO ALVO' };
+  overlay.radio = { speaker: 'Controle', text: 'Jambock, aqui Controle.', remainingSec: 1, durationSec: 2 };
+  overlay.tip = { id: 'flakLock', text: 'ALVO NO CONE · SEGURE FOGO' };
+
+  const root = document.createElement('div');
+  document.body.appendChild(root);
+  document.body.classList.add('is-touch', 'touch-active');
+  const viewport = [
+    vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(viewportWidth),
+    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(viewportHeight),
+  ];
+  try {
+    const hud = new HudShell(root);
+    const label = root.querySelector<HTMLElement>('.hud-target-label')!;
+    const marker = label.parentElement!;
+    const bannerEl = root.querySelector<HTMLElement>('.hud-banner')!;
+    const lockEl = root.querySelector<HTMLElement>('.hud-aim-lock')!;
+    let baseLeft = 236.45;
+    let baseTop = 145.5;
+    vi.spyOn(label, 'getBoundingClientRect').mockImplementation(() =>
+      marker.classList.contains('is-label-suppressed') ? new DOMRect() :
+        new DOMRect(baseLeft, baseTop + (Number.parseFloat(label.style.translate.split(' ')[1] ?? '') || 0), 167.1, 15),
+    );
+    const ring = new DOMRect(293, 133, 54, 54);
+    const banner = new DOMRect(180, 84, 280, 53);
+    const obstacles = {
+      '.hud-aim-lock': ring,
+      '.hud-aim-lock-tag': new DOMRect(355, 150.5, 54.55, 19),
+      '.hud-flak-bracket-box': new DOMRect(340, 168, 22, 22),
+      '.hud-banner': banner,
+      '.hud-radio': new DOMRect(179, 10, 282, 69),
+      '.hud-state': new DOMRect(14, 52, 248, 112),
+      '.hud-tip': new DOMRect(241, 261, 158, 23),
+      '.hud-flight': new DOMRect(124, 287, 392, 23),
+    };
+    let bannerBounds = banner;
+    let radioBounds = obstacles['.hud-radio'];
+    let lockBounds = ring;
+    for (const [selector, rect] of Object.entries(obstacles)) {
+      const element = root.querySelector(selector)!;
+      vi.spyOn(element, 'getBoundingClientRect').mockImplementation(() => {
+        if (selector === '.hud-banner') return bannerBounds;
+        if (selector === '.hud-radio') return element.classList.contains('is-visible') ? radioBounds : new DOMRect();
+        if (selector === '.hud-aim-lock') return lockBounds;
+        return rect;
+      });
+    }
+    const flakLabels = root.querySelectorAll('.hud-flak-bracket-label');
+    const hiddenTextBounds = [...flakLabels, root.querySelector('.hud-flak-bracket-tag')!].map((element) =>
+      vi.spyOn(element, 'getBoundingClientRect').mockReturnValue(new DOMRect(236, 4, 168, 312)),
+    );
+    const initial = label.getBoundingClientRect();
+    const raised = new DOMRect(initial.left, ring.top - 10 - initial.height, initial.width, initial.height);
+    expect(labelRectsOverlap(initial, ring, 0)).toBe(true);
+    expect(labelRectsOverlap(raised, banner, 0)).toBe(true);
+
+    const render = buildWorldRenderState(state, 1);
+    hud.update(render, overlay);
+
+    expect(label.textContent).toBe('PONTE PIAVE · 1.03 km');
+    expect(marker.classList.contains('is-visible')).toBe(true);
+    expect(marker.matches('.is-label-suppressed, .is-under-controls, .is-under-prompt')).toBe(false);
+    expect(root.querySelector('.hud-aim-lock.is-visible')).not.toBeNull();
+    expect(root.querySelector('.hud-banner.is-visible')).not.toBeNull();
+    expect([...flakLabels].every((flak) => flak.parentElement?.classList.contains('is-visible'))).toBe(true);
+    const placed = label.getBoundingClientRect();
+    expect(placed.top).toBeGreaterThan(ring.bottom + 6);
+    for (const rect of [...Object.values(obstacles), ...touchControlRects(viewportWidth, viewportHeight)]) {
+      expect(labelRectsOverlap(placed, rect, 0)).toBe(false);
+    }
+    hiddenTextBounds.forEach((bounds) => expect(bounds).not.toHaveBeenCalled());
+
+    overlay.tip = { id: 'takeoff', text: 'Use as metralhadoras' };
+    hud.update(render, overlay);
+    expect(root.querySelector('.hud-tip.is-visible')?.textContent).toBe(overlay.tip.text);
+    expect(marker.classList.contains('is-under-prompt')).toBe(false);
+    expect(labelRectsOverlap(label.getBoundingClientRect(), obstacles['.hud-tip'], 0)).toBe(false);
+
+    const checkpoint = overlay.banner;
+    const lock = overlay.aimLock;
+    const radio = overlay.radio!;
+    const expectClear = (...activeChrome: DOMRect[]) => {
+      hud.update(render, overlay);
+      expect(marker.matches('.is-label-suppressed, .is-under-controls, .is-under-prompt')).toBe(false);
+      expect(label.getBoundingClientRect().width).toBeGreaterThan(0);
+      expect(root.querySelectorAll('.hud-flak-bracket.is-visible')).toHaveLength(3);
+      for (const rect of [...activeChrome, obstacles['.hud-flak-bracket-box'], ...touchControlRects(viewportWidth, viewportHeight)]) {
+        expect(labelRectsOverlap(label.getBoundingClientRect(), rect, 0)).toBe(false);
+      }
+    };
+    const lockTag = obstacles['.hud-aim-lock-tag'];
+    const tip = obstacles['.hud-tip'];
+    const lockFootprint = () => new DOMRect(lockBounds.left - 6, lockBounds.top - 6, lockBounds.width + 12, lockBounds.height + 12);
+
+    // The screenshot's unshifted caption hits the checkpoint before it reaches the lock ring.
+    baseTop = 108;
+    overlay.target!.y = 148;
+    const unshifted = new DOMRect(baseLeft, baseTop, 167.1, 15);
+    expect(labelRectsOverlap(unshifted, ring, 0)).toBe(false);
+    expect(labelRectsOverlap(unshifted, banner, 0)).toBe(true);
+    overlay.banner = null;
+    overlay.aimLock = null;
+    overlay.radio = null;
+    expectClear(tip);
+    bannerBounds = new DOMRect(183, 79, 274, 52);
+    overlay.banner = { ...checkpoint!, seq: 2 };
+    overlay.radio = radio;
+    expectClear(bannerBounds, radioBounds, tip);
+
+    bannerBounds = banner;
+    radioBounds = new DOMRect(179, 10, 282, 91);
+    overlay.aimLock = lock;
+    expectClear(bannerBounds, radioBounds, lockFootprint(), lockTag, tip);
+    overlay.aimLock = { ...lock!, firing: true };
+    expectClear(bannerBounds, radioBounds, lockFootprint(), lockTag, tip);
+
+    overlay.banner = null;
+    overlay.aimLock = null;
+    overlay.flakMarkers[0]!.locked = false;
+    overlay.radio = null;
+    baseLeft = 267;
+    overlay.target!.x = baseLeft + 167.1 / 2;
+    bannerEl.style.opacity = '0.5';
+    lockEl.style.opacity = '0.4';
+    lockBounds = new DOMRect(291, 131, 58, 58);
+    expectClear(bannerBounds, lockFootprint(), lockTag, tip);
+    lockEl.style.opacity = '0';
+    expectClear(bannerBounds, tip);
+    bannerEl.style.opacity = '0';
+    expectClear(tip);
+    expect(label.getBoundingClientRect().top).toBe(baseTop);
+
+    radioBounds = new DOMRect(179, 10, 282, 109);
+    overlay.radio = { ...radio, text: 'Jambock, aqui Controle. Inteligência informa movimentação ferroviária inimiga sobre o Rio Piave.' };
+    expectClear(radioBounds, tip);
+    expect(label.getBoundingClientRect().top).toBeGreaterThan(radioBounds.bottom);
+    overlay.radio = null;
+    expectClear(tip);
+    expect(label.getBoundingClientRect().top).toBe(baseTop);
+  } finally {
+    viewport.forEach((spy) => spy.mockRestore());
+    document.body.classList.remove('is-touch', 'touch-active');
+    root.remove();
+  }
+});
+
+it.each([
+  { viewportWidth: 844, viewportHeight: 390, sideInset: 0 },
+  { viewportWidth: 640, viewportHeight: 320, sideInset: 44 },
+])('keeps the ready cue and released countdown readable at $viewportWidth × $viewportHeight with $sideInset px insets', ({
+  viewportWidth, viewportHeight, sideInset,
+}) => {
+  const { state, overlay } = makeApproach('ATTACK_TARGET', viewportWidth, viewportHeight);
+  expect(overlay.flakMarkers.length).toBeGreaterThan(0);
+  expect(overlay.flakWarning).toBe(false);
+  overlay.aimLock = null;
+  overlay.target = { ...overlay.target!, x: viewportWidth / 2, y: 206, onScreen: true, labelHidden: false };
+  overlay.bombSight = {
+    x: viewportWidth / 2, y: viewportHeight - 84, onScreen: false, angleRad: Math.PI / 2,
+    onTarget: true, releaseCommand: 'PILAR · TOQUE BOMBA', released: false,
+    timeSec: 4.3, showImpactDiamond: true, pillarImpact: 'lethal',
+  };
+  const root = document.createElement('div');
+  root.id = 'hud-root';
+  const touchRoot = document.createElement('div');
+  touchRoot.id = 'touch-root';
+  document.body.append(root, touchRoot);
+  document.body.classList.add('is-touch');
+  const viewport = [
+    vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(viewportWidth),
+    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(viewportHeight),
+  ];
+  const touch = new TouchControls(touchRoot, {
+    base: { sample: createFlightInput },
+    getThrottle: () => 0.834,
+    getOnGround: () => false,
+  });
+  try {
+    touch.setVisible(true);
+    const hud = new HudShell(root);
+    const throttle = touchRoot.querySelector('.touch-throttle')!;
+    const ring = root.querySelector('.hud-bombsight-ring')!;
+    const label = root.querySelector('.hud-bombsight-label')!;
+    const tip = root.querySelector('.hud-tip')!;
+    const center = viewportWidth / 2;
+    const throttleLeft = viewportWidth - Math.max(18, sideInset) - 78 - 20 - 64;
+    const throttleBounds = new DOMRect(throttleLeft, viewportHeight - 146, 64, 124);
+    const tipBounds = new DOMRect(center - 80, viewportHeight - 59, 160, 23);
+    const clearRing = new DOMRect(center - 12, 176, 24, 24);
+    const clearLabel = new DOMRect(center - 55, 152, 110, 16);
+    vi.spyOn(throttle, 'getBoundingClientRect').mockReturnValue(throttleBounds);
+    vi.spyOn(tip, 'getBoundingClientRect').mockReturnValue(tipBounds);
+    const ringBounds = vi.spyOn(ring, 'getBoundingClientRect').mockReturnValue(clearRing);
+    const labelBounds = vi.spyOn(label, 'getBoundingClientRect').mockReturnValue(clearLabel);
+    const render = buildWorldRenderState(state, 1);
+    const pointer = {
+      pointerId: 1, pointerType: 'touch', clientX: throttleBounds.left + 32, clientY: throttleBounds.top + 51, bubbles: true,
+    };
+    const sight = overlay.bombSight;
+    const bombButton = touchRoot.querySelector('.touch-btn--bomb')!;
+    const expectReadyCue = (fallback: boolean) => {
+      hud.update(render, overlay);
+      touch.setHudLockHighlights(overlay);
+      expect(bombButton.classList.contains('is-locked')).toBe(true);
+      expect(ring.parentElement?.matches('.has-impact-diamond.is-on-target')).toBe(true);
+      expect(tip.classList.contains('is-visible')).toBe(fallback);
+      expect(label.classList.contains('is-under-chrome')).toBe(fallback);
+      if (fallback) {
+        expect(tip.textContent).toBe('PILAR · TOQUE BOMBA');
+        expect(labelRectsOverlap(tipBounds, throttleBounds)).toBe(false);
+      } else {
+        expect(label.textContent).toBe('PILAR · TOQUE BOMBA');
+      }
+    };
+
+    throttle.dispatchEvent(new PointerEvent('pointerdown', pointer));
+    expect(touch.sample(1 / 60).throttleDelta).toBeLessThan(0);
+    expectReadyCue(true);
+    sight.onScreen = true;
+    expectReadyCue(false);
+    expect(ring.classList.contains('is-under-chrome')).toBe(false);
+
+    for (const blocked of ['flakWarning', 'stall', 'outOfBounds', 'criticalTip', 'guidancePaused'] as const) {
+      overlay[blocked] = true;
+      hud.update(render, overlay);
+      touch.setHudLockHighlights(overlay);
+      expect(bombButton.classList.contains('is-locked')).toBe(false);
+      expect(ring.parentElement?.matches('.has-impact-diamond:not(.is-on-target)')).toBe(true);
+      expect(label.textContent).toBe('IMPACTO 4.3s');
+      expect(tip.classList.contains('is-visible')).toBe(false);
+      if (blocked === 'flakWarning') {
+        expect(root.querySelector('.hud-warning--flak.is-visible')).not.toBeNull();
+      }
+      overlay[blocked] = false;
+      expectReadyCue(false);
+    }
+
+    labelBounds.mockReturnValue(throttleBounds);
+    expectReadyCue(true);
+    expect(ring.classList.contains('is-under-chrome')).toBe(false);
+    ringBounds.mockReturnValue(throttleBounds);
+    expectReadyCue(true);
+    expect(ring.classList.contains('is-under-chrome')).toBe(true);
+
+    sight.onScreen = false;
+    expectReadyCue(true);
+    throttle.dispatchEvent(new PointerEvent('pointerup', pointer));
+    expectReadyCue(true);
+    ringBounds.mockReturnValue(clearRing);
+    labelBounds.mockReturnValue(clearLabel);
+    sight.onScreen = true;
+    expectReadyCue(false);
+
+    sight.onScreen = false;
+    expect(bombReleaseReady(sight)).toBe(true);
+    for (const [impact, text] of [['partial', 'MIRE NO PILAR'], ['none', 'DANO PREVISTO']] as const) {
+      sight.pillarImpact = impact;
+      hud.update(render, overlay);
+      touch.setHudLockHighlights(overlay);
+      expect(bombReleaseReady(sight)).toBe(false);
+      expect(bombButton.classList.contains('is-locked')).toBe(false);
+      expect(tip.classList.contains('is-visible')).toBe(false);
+      expect(label.textContent).toBe(text);
+      expect(ring.parentElement?.matches('.has-impact-diamond:not(.is-on-target)')).toBe(true);
+    }
+
+    sight.pillarImpact = 'lethal';
+    const command = sight.releaseCommand;
+    sight.releaseCommand = null;
+    overlay.tip = { id: 'bombLock', text: 'PILAR · TOQUE BOMBA' };
+    hud.update(render, overlay);
+    touch.setHudLockHighlights(overlay);
+    expect(tip.textContent).toBe('');
+    expect(bombButton.classList.contains('is-locked')).toBe(false);
+    sight.releaseCommand = command;
+    expectReadyCue(true);
+
+    Object.assign(sight, { released: true, showInFlightLabel: true, showImpactDiamond: false, onScreen: true });
+    const bridgeBounds = new DOMRect(center - 5, 201, 10, 10);
+    const diamond = root.querySelector('.hud-target-diamond')!;
+    const bridgeLabelBounds = new DOMRect(center - 80, 220, 160, 15);
+    vi.spyOn(diamond, 'getBoundingClientRect').mockReturnValue(bridgeBounds);
+    vi.spyOn(root.querySelector('.hud-target-label')!, 'getBoundingClientRect').mockReturnValue(bridgeLabelBounds);
+    const marker = root.querySelector('.hud-target')!;
+    const expectReleasedCaption = (occluded: boolean, text: string) => {
+      hud.update(render, overlay);
+      touch.setHudLockHighlights(overlay);
+      expect(bombReleaseReady(sight)).toBe(false);
+      expect(tip.classList.contains('is-visible')).toBe(false);
+      expect(bombButton.classList.contains('is-locked')).toBe(false);
+      expect(label.textContent).toBe(text);
+      expect(label.classList.contains('is-under-chrome')).toBe(occluded);
+      expect(ring.classList.contains('is-under-chrome')).toBe(false);
+      expect(marker.matches('.is-label-suppressed, .is-under-controls, .is-under-prompt')).toBe(false);
+      expect(diamond.classList.contains('is-under-bomb-prompt')).toBe(false);
+    };
+
+    labelBounds.mockReturnValue(bridgeBounds);
+    expectReleasedCaption(true, 'EM VOO');
+    expect(ring.parentElement?.matches('.is-in-flight:not(.is-on-target)')).toBe(true);
+
+    Object.assign(sight, { showInFlightLabel: false, onTarget: false });
+    expectReleasedCaption(true, 'IMPACTO 4.3s');
+    for (const obstacle of [bridgeLabelBounds, throttleBounds]) {
+      labelBounds.mockReturnValue(clearLabel);
+      expectReleasedCaption(false, 'IMPACTO 4.3s');
+      labelBounds.mockReturnValue(obstacle);
+      expectReleasedCaption(true, 'IMPACTO 4.3s');
+    }
+    labelBounds.mockReturnValue(clearLabel);
+    expectReleasedCaption(false, 'IMPACTO 4.3s');
+
+    Object.assign(sight, { showInFlightLabel: true, onTarget: true });
+    expectReleasedCaption(false, 'EM VOO');
+    labelBounds.mockReturnValue(throttleBounds);
+    expectReleasedCaption(true, 'EM VOO');
+  } finally {
+    touch.dispose();
+    viewport.forEach((spy) => spy.mockRestore());
+    document.body.classList.remove('is-touch');
+    root.remove();
+    touchRoot.remove();
+  }
+});

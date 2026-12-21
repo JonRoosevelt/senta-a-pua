@@ -7,7 +7,6 @@ import {
   damageTrainCar,
   getAimCandidates,
   isTrainCarTargetable,
-  nearestBombAssistTarget,
   resetCombatState,
   stepTrain,
   trainCars,
@@ -97,7 +96,6 @@ describe('Continuous train on railPath (Wave 5)', () => {
     getAimCandidates(combat, { x: 0, y: 100, z: 1600 }, candidates);
     expect(candidates.some((c) => c.id === 'train:loco')).toBe(true);
     expect(candidates.some((c) => c.id === 'train:boxcar_1')).toBe(true);
-    expect(nearestBombAssistTarget(combat, { x: 0, y: 0, z: train.loco.pos.z })).not.toBeNull();
 
     const z0 = train.loco.pos.z;
     stepTrain(combat, FIXED_DT);

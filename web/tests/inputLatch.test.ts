@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { BOMB_CONFIG, WEAPONS_CONFIG } from '../src/combat/config.ts';
 import { FIXED_DT } from '../src/core/clock.ts';
-import { createFlightInput, type FlightInput } from '../src/core/input.ts';
+import { createFlightInput, GamepadUiTracker, type FlightInput } from '../src/core/input.ts';
 import { createInitialGameState, type GameState } from '../src/core/state.ts';
 import { createMissionSession, type MissionSession } from '../src/mission/session.ts';
+import { BrowserInputSource } from '../src/platform/browserInput.ts';
 import { SaveManager } from '../src/save/saveManager.ts';
 import { MemoryStorage } from '../src/save/storage.ts';
 
@@ -70,6 +71,88 @@ function setupAirborne(): { state: GameState; session: MissionSession } {
   teleportAir(session, 0, 120, 600);
   return { state, session };
 }
+
+describe.each(['prologue', 'suffolk'] as const)('%s pause ordnance', (chapter) => {
+  it.each([
+    { action: 'resume', beforePause: [0] },
+    { action: 'resume', beforePause: [] },
+    { action: 'resume', beforePause: [0, 2] },
+    { action: 'restart', beforePause: [0] },
+    { action: 'restart', beforePause: [0, 2] },
+  ])('blocks A and X after $action with $beforePause held before pause', ({ action, beforePause }) => {
+    const { state, session } = makeSession();
+    session.newGame(chapter);
+    session.launchMission();
+    state.mission.invincible = true;
+    const combat = chapter === 'prologue' ? session.prologue.combat : session.suffolk.combat;
+    const stageBombingPass = (): void => {
+      if (chapter === 'prologue') session.prologue.flow.phase = 'HANGAR_ATTACK';
+      else session.suffolk.flow.phase = 'DIVE_BOMB';
+      teleportAir(session, -600, chapter === 'prologue' ? 125 : 100, 1000);
+    };
+    const ordnance = () => ({
+      volleys: combat.stats.volleysFired,
+      ammo: state.player.ammo,
+      drops: combat.stats.bombsDropped,
+      stock: combat.bombsRemaining,
+    });
+    const pad = {
+      axes: [0, 0, 0, 0],
+      buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })),
+    };
+    const ui = new GamepadUiTracker();
+    const source = new BrowserInputSource(new EventTarget() as Window, () => [pad]);
+    const stepPad = (pressed: number[], seconds = FIXED_DT): void => {
+      for (const [index, button] of pad.buttons.entries()) {
+        button.pressed = pressed.includes(index);
+        button.value = Number(button.pressed);
+      }
+      if (ui.sample(source.getActiveGamepad()).pause) {
+        expect(state.mission.paused ? session.resume() : session.pause()).toBe(true);
+        source.clearHeldActions();
+      }
+      stepFor(session, seconds, source.sample(FIXED_DT));
+    };
+    try {
+      stageBombingPass();
+      stepPad([]);
+      stepPad(beforePause);
+      expect(combat.stats.volleysFired).toBe(Number(beforePause.includes(0)));
+      expect(combat.stats.bombsDropped).toBe(Number(beforePause.includes(2)));
+      stepPad([...beforePause, 9]);
+      const paused = ordnance();
+      stepPad([0, 2], 0.3);
+      expect(ordnance()).toEqual(paused);
+      expect(state.mission.paused).toBe(true);
+
+      if (action === 'restart') {
+        const writes = state.save.writeCount;
+        expect(session.restartCheckpointFromPause()).toBe(true);
+        expect(state.save.writeCount).toBe(writes);
+        expect(combat.stats.bombsDropped).toBe(0);
+        stageBombingPass();
+      }
+      const beforeResume = ordnance();
+      stepPad(action === 'resume' ? [0, 2, 9] : [0, 2], 0.3);
+      expect(state.mission.paused).toBe(false);
+      expect(ordnance()).toEqual(beforeResume);
+
+      stepPad([], 6);
+      expect(ordnance()).toEqual(beforeResume);
+      expect(combat.bombs.items.some((bomb) => bomb.active)).toBe(false);
+      stageBombingPass();
+      stepPad([0, 2]);
+      expect(ordnance()).toEqual({
+        volleys: beforeResume.volleys + 1,
+        ammo: beforeResume.ammo - WEAPONS_CONFIG.roundsPerVolley,
+        drops: beforeResume.drops + 1,
+        stock: beforeResume.stock - 1,
+      });
+    } finally {
+      source.dispose();
+    }
+  });
+});
 
 describe('post-respawn fire latch (held input never drains ammo involuntarily)', () => {
   it('holding FOGO across death and respawn fires 0 bullets until a fresh press', () => {

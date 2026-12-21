@@ -4,7 +4,6 @@ import type { GameState } from '../core/state.ts';
 import { BOMB_CONFIG, ENEMY_CONFIG, WEAPONS_CONFIG } from './config.ts';
 import { activateFighter, stepEnemyFighter } from './enemyFighter.ts';
 import {
-  applyBombAssist,
   getAimCandidates,
   startTrucks,
   stepBombsAndBlasts,
@@ -87,8 +86,7 @@ export function stepCombat(
   combat.prevFire = input.fire;
 
   if (input.bomb && !combat.prevBomb && canFire && combat.bombsRemaining > 0) {
-    const bomb = spawnBomb(combat.bombs, player);
-    if (touchAssist) applyBombAssist(combat, bomb, groundHeightAt);
+    spawnBomb(combat.bombs, player, touchAssist);
     combat.bombsRemaining -= 1;
     combat.stats.bombsDropped += 1;
   }

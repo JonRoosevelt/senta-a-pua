@@ -1,3 +1,4 @@
+import { FIXED_DT } from '../core/clock.ts';
 import {
   distVec3,
   lenVec3,
@@ -22,15 +23,16 @@ import {
 import { RAIL_POINTS, railPoseAt, sAtZ } from './railPath.ts';
 import { createWingmen } from './wingmen.ts';
 import {
+  advanceBomb,
   advanceBullets,
   blastDamageAt,
   createBombPool,
   createBulletPool,
-  predictBallisticImpact,
   resetBombPool,
   resetBulletPool,
   stepBombs,
   type AimCandidate,
+  type BallisticImpact,
   type BombPool,
   type BombState,
   type BulletPool,
@@ -790,6 +792,14 @@ export function truckVelocity(): Vec3 {
   return { x: dir.x * TRUCKS_CONFIG.speed, y: 0, z: dir.z * TRUCKS_CONFIG.speed };
 }
 
+function blastDamageForTarget(
+  center: Vec3, target: Vec3, radius: number, maxDamage: number, minRatio: number, touchMargin: number,
+): number {
+  const distance = distVec3(center, target);
+  if (distance < radius) return blastDamageAt(distance, radius, maxDamage, minRatio);
+  return distance < radius + touchMargin ? maxDamage * minRatio : 0;
+}
+
 export function applyBlastDamage(
   combat: CombatState,
   center: Vec3,
@@ -797,25 +807,32 @@ export function applyBlastDamage(
   maxDamage: number,
   minRatio: number,
   source: DamageSource,
+  touchMargin = 0,
+  apply = true,
 ): boolean {
   let anyHit = false;
+  const damageAt = (target: Vec3) => blastDamageForTarget(center, target, radius, maxDamage, minRatio, touchMargin);
   for (const pillar of combat.pillars) {
     if (pillar.destroyed) continue;
-    const dmg = blastDamageAt(distVec3(center, pillar.pos), radius, maxDamage, minRatio);
+    const dmg = damageAt(pillar.pos);
     if (dmg > 0) {
+      if (!apply) return true;
       damagePillar(combat, pillar, dmg, source);
       anyHit = true;
     }
   }
   for (const flak of combat.flaks) {
-    if (flak.destroyed || flak.hidden) continue;
+    if (flak.destroyed || (flak.hidden && (
+      apply || source !== 'bomb' || flak.revealed || distVec3(center, flak.pos) > FLAK_CONFIG.revealStrikeRange
+    ))) continue;
     const center2 = {
       x: flak.pos.x,
       y: flak.pos.y + FLAK_CONFIG.hitOffsetY,
       z: flak.pos.z,
     };
-    const dmg = blastDamageAt(distVec3(center, center2), radius, maxDamage, minRatio);
+    const dmg = damageAt(center2);
     if (dmg > 0) {
+      if (!apply) return true;
       damageFlak(combat, flak, dmg);
       anyHit = true;
     }
@@ -823,8 +840,9 @@ export function applyBlastDamage(
   if (!combat.train.escaped) {
     for (const car of trainCars(combat.train)) {
       if (car.destroyed) continue;
-      const dmg = blastDamageAt(distVec3(center, car.pos), radius, maxDamage, minRatio);
+      const dmg = damageAt(car.pos);
       if (dmg > 0) {
+        if (!apply) return true;
         damageTrainCar(combat, car, dmg, source);
         anyHit = true;
       }
@@ -838,8 +856,9 @@ export function applyBlastDamage(
         y: truck.pos.y + TRUCKS_CONFIG.hitOffsetY,
         z: truck.pos.z,
       };
-      const dmg = blastDamageAt(distVec3(center, center2), radius, maxDamage, minRatio);
+      const dmg = damageAt(center2);
       if (dmg > 0) {
+        if (!apply) return true;
         damageTruck(combat, truck, dmg, source);
         anyHit = true;
       }
@@ -1041,7 +1060,7 @@ export function stepEnemyBullets(
   }, groundHeightAt);
 }
 
-function detonateBomb(combat: CombatState, pos: Vec3, playerPos?: Vec3): void {
+function detonateBomb(combat: CombatState, pos: Vec3, touchMargin: number, playerPos?: Vec3): void {
   const cfg = BOMB_CONFIG;
   pushExplosion(combat, 'bomb', pos);
   const bridge = TARGETS_CONFIG.bridgePos;
@@ -1060,85 +1079,143 @@ function detonateBomb(combat: CombatState, pos: Vec3, playerPos?: Vec3): void {
     if (!flak.hidden) continue;
     if (distVec3(pos, flak.pos) <= FLAK_CONFIG.revealStrikeRange) revealFlak(combat, flak);
   }
-  if (applyBlastDamage(combat, pos, cfg.blastRadius, cfg.maxDamage, cfg.minDamageRatio, 'bomb')) {
+  if (applyBlastDamage(combat, pos, cfg.blastRadius, cfg.maxDamage, cfg.minDamageRatio, 'bomb', touchMargin)) {
     combat.stats.bombsHit += 1;
   }
 }
 
-export interface BombAssistTarget {
-  id: string;
-  pos: Vec3;
-  dist: number;
+function deckContactT(p0: Vec3, p1: Vec3): number {
+  const { bridgePos, deckHalfWidth, deckHalfLength, deckHitY } = TARGETS_CONFIG;
+  let enter = 0;
+  let exit = 1;
+  for (const [start, end, min, max] of [
+    [p0.x, p1.x, bridgePos.x - deckHalfWidth, bridgePos.x + deckHalfWidth],
+    [p0.z, p1.z, bridgePos.z - deckHalfLength, bridgePos.z + deckHalfLength],
+    [p0.y, p1.y, -Infinity, deckHitY],
+  ] as const) {
+    const delta = end - start;
+    if (delta === 0) {
+      if (start < min || start > max) return Infinity;
+      continue;
+    }
+    const a = (min - start) / delta;
+    const b = (max - start) / delta;
+    enter = Math.max(enter, Math.min(a, b));
+    exit = Math.min(exit, Math.max(a, b));
+    if (enter > exit) return Infinity;
+  }
+  return enter;
 }
 
-// Nearest ground/bridge/train/truck target to a predicted bomb impact (horizontal distance).
-export function nearestBombAssistTarget(combat: CombatState, pos: Vec3): BombAssistTarget | null {
-  let best: BombAssistTarget | null = null;
-  const consider = (id: string, target: Vec3): void => {
-    const dist = Math.hypot(pos.x - target.x, pos.z - target.z);
-    if (!best || dist < best.dist) best = { id, pos: { x: target.x, y: target.y, z: target.z }, dist };
-  };
+function bombContact(
+  combat: CombatState,
+  bomb: BombState,
+  groundY: number,
+  groundHeightAt?: (x: number, z: number) => number,
+): { pos: Vec3; t: number } | null {
+  const cfg = BOMB_CONFIG;
+  const p0 = bomb.prevPos;
+  const p1 = bomb.pos;
+  const floorAt = (p: Vec3): number => Math.max(groundY, groundHeightAt?.(p.x, p.z) ?? groundY) + 0.2;
+  const groundHere = floorAt(p1);
+
+  let bestT = 2;
   for (const pillar of combat.pillars) {
-    if (!pillar.destroyed) consider(`pillar:${pillar.id}`, pillar.pos);
+    if (pillar.destroyed) continue;
+    const h = segmentSphereHit(p0, p1, pillar.pos, pillar.radius + cfg.radius);
+    if (h.hit && h.t < bestT) bestT = h.t;
   }
   for (const flak of combat.flaks) {
-    if (!flak.destroyed && !flak.hidden) {
-      consider(`flak:${flak.id}`, {
-        x: flak.pos.x,
-        y: flak.pos.y + FLAK_CONFIG.hitOffsetY,
-        z: flak.pos.z,
-      });
-    }
+    if (flak.destroyed || flak.hidden) continue;
+    const c = { x: flak.pos.x, y: flak.pos.y + FLAK_CONFIG.hitOffsetY, z: flak.pos.z };
+    const h = segmentSphereHit(p0, p1, c, FLAK_CONFIG.hitRadius + cfg.radius);
+    if (h.hit && h.t < bestT) bestT = h.t;
   }
   if (!combat.train.escaped) {
     for (const car of trainCars(combat.train)) {
-      if (!car.destroyed) consider(`train:${car.id}`, car.pos);
+      if (car.destroyed) continue;
+      const h = segmentSphereHit(p0, p1, car.pos, car.radius + cfg.radius);
+      if (h.hit && h.t < bestT) bestT = h.t;
     }
   }
   if (combat.trucksStarted) {
     for (const truck of combat.trucks) {
-      if (truck.active && !truck.destroyed) {
-        consider(`truck:${truck.id}`, {
-          x: truck.pos.x,
-          y: truck.pos.y + TRUCKS_CONFIG.hitOffsetY,
-          z: truck.pos.z,
-        });
-      }
+      if (!truck.active || truck.destroyed) continue;
+      const c = { x: truck.pos.x, y: truck.pos.y + TRUCKS_CONFIG.hitOffsetY, z: truck.pos.z };
+      const h = segmentSphereHit(p0, p1, c, TRUCKS_CONFIG.hitRadius + cfg.radius);
+      if (h.hit && h.t < bestT) bestT = h.t;
     }
   }
-  const bridge = TARGETS_CONFIG.bridgePos;
-  consider('bridge', { x: bridge.x, y: TARGETS_CONFIG.deckHitY, z: bridge.z });
-  return best;
+
+  bestT = Math.min(bestT, deckContactT(p0, p1));
+  if (p1.y <= groundHere) {
+    const clearance = Math.max(0, p0.y - floorAt(p0));
+    const below = groundHere - p1.y;
+    bestT = Math.min(bestT, clearance + below > 0 ? clearance / (clearance + below) : 0);
+  }
+  if (bestT <= 1) {
+    return {
+      t: bestT,
+      pos: {
+        x: p0.x + (p1.x - p0.x) * bestT,
+        y: p0.y + (p1.y - p0.y) * bestT,
+        z: p0.z + (p1.z - p0.z) * bestT,
+      },
+    };
+  }
+  return bomb.ttl <= 0
+    ? { t: 1, pos: { x: p1.x, y: Math.max(p1.y, groundHere), z: p1.z } }
+    : null;
 }
 
-// Touch bomb assist: nudges a freshly released bomb's velocity toward the nearest target it would narrowly miss.
-export function applyBombAssist(
+export type PiavePillarImpact = 'lethal' | 'partial' | 'none';
+
+export function predictPiaveBombImpact(
   combat: CombatState,
-  bomb: BombState,
+  release: { pos: Vec3; vel: Vec3 },
+  touchAssist: boolean,
+  groundY: number,
   groundHeightAt?: (x: number, z: number) => number,
-): boolean {
-  const cfg = BOMB_CONFIG;
-  const impact = predictBallisticImpact(
-    bomb.pos,
-    bomb.vel,
-    TARGETS_CONFIG.pillarCenterY,
-    cfg.ttlSec,
-    groundHeightAt,
-  );
-  const target = nearestBombAssistTarget(combat, impact.pos);
-  if (!target || target.dist > cfg.touchAssistRadius) return false;
-  const t = Math.max(0.5, impact.timeSec);
-  let dvx = ((target.pos.x - impact.pos.x) * cfg.touchAssistPull) / t;
-  let dvz = ((target.pos.z - impact.pos.z) * cfg.touchAssistPull) / t;
-  const mag = Math.hypot(dvx, dvz);
-  if (mag > cfg.touchAssistMaxDeltaSpeed) {
-    const scale = cfg.touchAssistMaxDeltaSpeed / mag;
-    dvx *= scale;
-    dvz *= scale;
+  ttl: number = BOMB_CONFIG.ttlSec,
+): (BallisticImpact & { onTarget: boolean; pillarImpact: PiavePillarImpact }) | null {
+  const bomb: BombState = {
+    active: true, pos: { ...release.pos }, prevPos: { ...release.pos }, vel: { ...release.vel },
+    ttl, touchAssist,
+  };
+  // Only moving targets need copies. Prediction assumes no future shots or damage.
+  const projected = { ...combat, train: structuredClone(combat.train), trucks: structuredClone(combat.trucks) };
+  for (let elapsed = 0; bomb.ttl > 0; elapsed += FIXED_DT) {
+    stepTrain(projected, FIXED_DT);
+    if (projected.strikeStarted && !projected.trucksStarted) startTrucks(projected, groundHeightAt);
+    stepTrucks(projected, FIXED_DT, groundHeightAt);
+    advanceBomb(bomb, FIXED_DT);
+    const contact = bombContact(projected, bomb, groundY, groundHeightAt);
+    if (!contact) continue;
+    const cfg = BOMB_CONFIG;
+    const margin = touchAssist ? cfg.touchHitMargin : 0;
+    let pillarImpact: PiavePillarImpact = 'none';
+    for (const pillar of projected.pillars) {
+      if (pillar.destroyed) continue;
+      const damage = blastDamageForTarget(
+        contact.pos, pillar.pos, cfg.blastRadius, cfg.maxDamage, cfg.minDamageRatio, margin,
+      );
+      if (damage <= 0) continue;
+      if (damage >= pillar.health) {
+        pillarImpact = 'lethal';
+        break;
+      }
+      pillarImpact = 'partial';
+    }
+    return {
+      pos: contact.pos,
+      timeSec: elapsed + contact.t * FIXED_DT,
+      pillarImpact,
+      onTarget: pillarImpact !== 'none' || applyBlastDamage(
+        projected, contact.pos, cfg.blastRadius, cfg.maxDamage, cfg.minDamageRatio, 'bomb', margin, false,
+      ),
+    };
   }
-  bomb.vel.x += dvx;
-  bomb.vel.z += dvz;
-  return true;
+  return null;
 }
 
 export function stepBombsAndBlasts(
@@ -1148,73 +1225,11 @@ export function stepBombsAndBlasts(
   playerPos?: Vec3,
   groundHeightAt?: (x: number, z: number) => number,
 ): void {
-  const cfg = BOMB_CONFIG;
-  const deck = TARGETS_CONFIG;
-  stepBombs(combat.bombs, dt, groundY, (b, p0, p1) => {
-    const groundHere = groundHeightAt
-      ? Math.max(groundY, groundHeightAt(p1.x, p1.z))
-      : groundY;
-    if (b.ttl <= 0) {
-      detonateBomb(combat, { x: p1.x, y: Math.max(p1.y, groundHere + 0.2), z: p1.z }, playerPos);
-      return true;
-    }
-
-    let bestT = 2;
-    for (const pillar of combat.pillars) {
-      if (pillar.destroyed) continue;
-      const h = segmentSphereHit(p0, p1, pillar.pos, pillar.radius + cfg.radius);
-      if (h.hit && h.t < bestT) bestT = h.t;
-    }
-    for (const flak of combat.flaks) {
-      if (flak.destroyed || flak.hidden) continue;
-      const c = { x: flak.pos.x, y: flak.pos.y + FLAK_CONFIG.hitOffsetY, z: flak.pos.z };
-      const h = segmentSphereHit(p0, p1, c, FLAK_CONFIG.hitRadius + cfg.radius);
-      if (h.hit && h.t < bestT) bestT = h.t;
-    }
-    if (!combat.train.escaped) {
-      for (const car of trainCars(combat.train)) {
-        if (car.destroyed) continue;
-        const h = segmentSphereHit(p0, p1, car.pos, car.radius + cfg.radius);
-        if (h.hit && h.t < bestT) bestT = h.t;
-      }
-    }
-    if (combat.trucksStarted) {
-      for (const truck of combat.trucks) {
-        if (!truck.active || truck.destroyed) continue;
-        const c = { x: truck.pos.x, y: truck.pos.y + TRUCKS_CONFIG.hitOffsetY, z: truck.pos.z };
-        const h = segmentSphereHit(p0, p1, c, TRUCKS_CONFIG.hitRadius + cfg.radius);
-        if (h.hit && h.t < bestT) bestT = h.t;
-      }
-    }
-    if (bestT <= 1) {
-      detonateBomb(
-        combat,
-        {
-          x: p0.x + (p1.x - p0.x) * bestT,
-          y: p0.y + (p1.y - p0.y) * bestT,
-          z: p0.z + (p1.z - p0.z) * bestT,
-        },
-        playerPos,
-      );
-      return true;
-    }
-
-    const bx = deck.bridgePos.x;
-    const bz = deck.bridgePos.z;
-    if (
-      p1.y <= deck.deckHitY &&
-      Math.abs(p1.x - bx) <= deck.deckHalfWidth &&
-      Math.abs(p1.z - bz) <= deck.deckHalfLength
-    ) {
-      detonateBomb(combat, { x: p1.x, y: deck.deckHitY, z: p1.z }, playerPos);
-      return true;
-    }
-
-    if (p1.y <= groundHere + 0.2) {
-      detonateBomb(combat, { x: p1.x, y: groundHere + 0.2, z: p1.z }, playerPos);
-      return true;
-    }
-    return false;
+  stepBombs(combat.bombs, dt, groundY, (bomb) => {
+    const contact = bombContact(combat, bomb, groundY, groundHeightAt);
+    if (!contact) return false;
+    detonateBomb(combat, contact.pos, bomb.touchAssist ? BOMB_CONFIG.touchHitMargin : 0, playerPos);
+    return true;
   }, groundHeightAt);
 }
 

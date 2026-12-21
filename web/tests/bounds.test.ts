@@ -15,6 +15,7 @@ import {
   isOutsideOperationsArea,
   returnHeadingDeg,
 } from '../src/mission/bounds.ts';
+import { clearRadio, playRadio, RADIO_LINES } from '../src/mission/missionFlow.ts';
 import { createMissionSession, type MissionSession } from '../src/mission/session.ts';
 import { SaveManager } from '../src/save/saveManager.ts';
 import { MemoryStorage } from '../src/save/storage.ts';
@@ -120,8 +121,9 @@ describe('Operations area bounds (Wave 6)', () => {
     });
   });
 
-  it('starts the 10 s warning with a one-shot urgent callout and clears on re-entry', () => {
+  it('starts the 10 s warning with a one-shot callout on an idle radio and clears on re-entry', () => {
     const { state, session } = makeSession();
+    clearRadio(session.flow);
     teleportAir(session, -2600, 300, 1200, 180);
     session.step(FIXED_DT, makeInput());
     expect(state.mission.outOfBounds).toBe(true);
@@ -156,13 +158,48 @@ describe('Operations area bounds (Wave 6)', () => {
       teleportAir(session, 0, 300, 1200, 180);
       session.step(FIXED_DT, makeInput());
     }
-    expect(session.flow.radio?.id).not.toBe('out_of_bounds');
+    const activeRadio = session.flow.radio;
+    expect(activeRadio?.id).toBe(RADIO_LINES.formUp.id);
     const serialBeforeReexit = session.flow.radioSerial;
     teleportAir(session, -2600, 300, 1200, 180);
     session.step(FIXED_DT, makeInput());
-    expect(state.mission.outOfBounds).toBe(true);
-    expect(session.flow.radio?.id).toBe('out_of_bounds');
+    const overlay = buildHudOverlay(state, session.combat, session.flow, new THREE.PerspectiveCamera(), 640, 320, 0);
+    expect(overlay.outOfBounds).toBe(true);
+    expect(overlay.outOfBoundsCountdownSec).toBeCloseTo(OPERATIONS_BOUNDS.countdownSec - FIXED_DT, 5);
+    expect(overlay.returnHeadingDeg).toBeCloseTo(bearingDegTo(state.player.pos, OPERATIONS_CENTER), 3);
+    expect(session.flow.radio).toBe(activeRadio);
+    expect(session.flow.radioSerial).toBe(serialBeforeReexit);
+    expect(session.flow.queuedRadio[0]).toBe(RADIO_LINES.outOfBounds);
+
+    holdOutOfBounds(
+      session,
+      RADIO_LINES.formUp.durationSec + FIXED_DT,
+      () => session.flow.radio?.id === RADIO_LINES.outOfBounds.id,
+    );
+    expect(session.flow.radio?.id).toBe(RADIO_LINES.outOfBounds.id);
     expect(session.flow.radioSerial).toBe(serialBeforeReexit + 1);
+  });
+
+  it('shows the boundary warning immediately and drops pending speech when the pilot returns', () => {
+    const { state, session } = makeSession();
+    clearRadio(session.flow);
+    playRadio(session.flow, RADIO_LINES.formUp);
+    holdOutOfBounds(session, FIXED_DT);
+    const overlay = buildHudOverlay(state, session.combat, session.flow, new THREE.PerspectiveCamera(), 640, 320, 0);
+    expect(overlay.outOfBounds).toBe(true);
+    expect(overlay.outOfBoundsCountdownSec).toBeLessThan(OPERATIONS_BOUNDS.countdownSec);
+    expect(session.flow.radio?.id).toBe(RADIO_LINES.formUp.id);
+    expect(session.flow.queuedRadio).toContain(RADIO_LINES.outOfBounds);
+
+    teleportAir(session, 0, 300, 1200, 180);
+    session.step(FIXED_DT, makeInput());
+    expect(state.mission.outOfBounds).toBe(false);
+    expect(session.flow.queuedRadio).not.toContain(RADIO_LINES.outOfBounds);
+    expect(session.flow.radio?.id).toBe(RADIO_LINES.formUp.id);
+
+    holdOutOfBounds(session, RADIO_LINES.formUp.durationSec + FIXED_DT);
+    expect(state.mission.outOfBounds).toBe(true);
+    expect(session.flow.radio?.id).toBe(RADIO_LINES.outOfBounds.id);
   });
 
   it('penalizes after 10 s out: respawns at the active checkpoint, preserves destroyed targets and refills ordnance', () => {

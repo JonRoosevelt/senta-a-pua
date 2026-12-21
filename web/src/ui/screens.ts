@@ -10,6 +10,7 @@ import { DEBUG_GATE } from '../debug/gate.ts';
 import { PILOTS, getMissionDefById, type ChapterId } from '../mission/catalog.ts';
 import { getChapter } from '../mission/chapter.ts';
 import { MISSION_RULES } from '../mission/rules.ts';
+import { SUFFOLK_CONFIG } from '../mission/suffolkConfig.ts';
 import type { DebriefSummary } from '../mission/session.ts';
 import type { SuffolkDebriefView } from '../mission/suffolkSession.ts';
 import {
@@ -22,6 +23,7 @@ import {
   type BriefingSlide,
   type FlashbackSlide,
 } from './briefingScript.ts';
+import type { HudOverlayData } from './hudData.ts';
 import './screens.css';
 
 export interface ScreenCallbacks {
@@ -55,13 +57,19 @@ export interface ScreenCallbacks {
   onSuffolkContinue?: () => void;
 }
 
+type PauseDetails = Pick<HudOverlayData, 'task' | 'primaryObjectives' | 'secondaryReveals' | 'pauseInstruction'> & {
+  recentRadio: readonly { speaker: string; text: string }[];
+};
+
 export interface ScreenSyncExtras {
+  pauseDetails?: PauseDetails;
   flashbackActive?: boolean;
   suffolkDebrief?: SuffolkDebriefView | null;
 }
 
 export interface InputModeUi {
   mode: InputMode;
+  preferredMode?: InputMode;
   brand: ControllerBrand;
   connected: boolean;
   available: InputMode[];
@@ -156,6 +164,9 @@ function q<T extends HTMLElement>(root: HTMLElement, selector: string): T {
   return node as T;
 }
 
+const SUFFOLK_RECOVERY_INSTRUCTION =
+  `Após acertar o círculo, suba até pelo menos ${SUFFOLK_CONFIG.diveRecoverMinAltitudeAgl} m do solo.`;
+
 const TACTICAL_KEYS: Partial<Record<string, readonly [string, ...string[]]>> = {
   prologue_brief_02: [
     'Depósitos camuflados — Suzzara',
@@ -173,7 +184,7 @@ const TACTICAL_KEYS: Partial<Record<string, readonly [string, ...string[]]>> = {
     'Faixa de tiro e bombardeio — Suffolk',
     'Alvos da faixa de tiro: rajadas curtas de calibre .50.',
     'Mergulho de 35° até o alvo quadriculado.',
-    'Solte a bomba de 500 lb e puxe para acima de 150 m.',
+    SUFFOLK_RECOVERY_INSTRUCTION,
   ],
   flashback_05_northbound: [
     'Rumo ao norte',
@@ -207,7 +218,7 @@ function name_farewell(farewellActive: boolean, screen: GameState['mission']['sc
 }
 
 function modeKey(ui: InputModeUi): string {
-  return `${ui.mode}|${ui.brand}|${ui.connected ? 'on' : 'off'}|${ui.available.join(',')}`;
+  return `${ui.mode}|${ui.preferredMode}|${ui.brand}|${ui.connected ? 'on' : 'off'}|${ui.available.join(',')}`;
 }
 
 export class AppScreens {
@@ -247,6 +258,7 @@ export class AppScreens {
   private readonly cutsceneAudioPromptBtn: HTMLButtonElement;
   private readonly cutsceneNextBtn: HTMLButtonElement;
   private readonly cutsceneLaunchBtn: HTMLButtonElement;
+  private readonly cutscenePauseHintEl: HTMLParagraphElement;
   private readonly pilotLineEl: HTMLDivElement;
   private readonly debriefTitleEl: HTMLDivElement;
   private readonly debriefGradeEl: HTMLDivElement;
@@ -264,7 +276,6 @@ export class AppScreens {
   private readonly pauseSubtitleEl: HTMLDivElement;
   private readonly pauseRulesTitleEl: HTMLDivElement;
   private readonly pauseRulesLinesEl: HTMLDivElement;
-  private readonly pauseRulesCompactEl: HTMLDivElement;
   private readonly gameoverTextEl: HTMLDivElement;
   private readonly ordnancePillarsEl: HTMLSpanElement;
   private readonly ordnanceAmmoEl: HTMLSpanElement;
@@ -274,11 +285,17 @@ export class AppScreens {
   private readonly pauseInputModeBtn: HTMLButtonElement;
   private readonly menuFooterEl: HTMLDivElement;
   private readonly pauseLegendEl: HTMLDivElement;
+  private readonly pauseInstructionEl: HTMLParagraphElement;
+  private readonly pauseTaskEl: HTMLParagraphElement;
+  private readonly pauseObjectivesEl: HTMLUListElement;
+  private readonly pauseTargetsEl: HTMLUListElement;
+  private readonly pauseRadioEl: HTMLDivElement;
+  private readonly briefingPauseHintEl: HTMLParagraphElement;
   private readonly soundToggleEl: HTMLButtonElement;
   private readonly invertToggleEl: HTMLButtonElement;
 
   private focusIndex = -1;
-  private focusList: HTMLButtonElement[] = [];
+  private focusList: HTMLElement[] = [];
   private active: ScreenName | null = null;
   private lastKey = '';
   private farewellActive = false;
@@ -309,6 +326,12 @@ export class AppScreens {
     this.callbacks = callbacks;
     root.classList.add('screens-root');
     root.innerHTML = '';
+    root.addEventListener('focusin', (event) => {
+      if (event.target !== this.focusList[this.focusIndex]) this.clearGamepadFocus();
+    });
+    root.addEventListener('focusout', (event) => {
+      if (!root.contains(event.relatedTarget as Node | null)) this.clearGamepadFocus();
+    });
 
     // Static default copy is Piave (Mission 1); chapter-specific views overwrite it via applyChapterView.
     const mission = getMissionDefById('piave')!;
@@ -377,7 +400,8 @@ export class AppScreens {
         <div class="cutscene-stamp" data-role="cutscene-stamp" hidden></div>
         <div class="cutscene-bottom">
           <div class="cutscene-caption" data-role="cutscene-caption" aria-live="polite"></div>
-          <div class="cutscene-bottom-actions">
+          <div class="cutscene-bottom-actions cutscene-briefing-actions">
+            <p class="cutscene-pause-hint" data-role="cutscene-pause-hint" hidden></p>
             <button type="button" class="screen-btn cutscene-next-btn" data-action="cutscene-next" data-role="cutscene-next">PRÓXIMO</button>
             <button type="button" class="screen-btn screen-btn--primary cutscene-launch-btn" data-action="launch" data-role="cutscene-launch" hidden>DECOLAR</button>
           </div>
@@ -419,6 +443,7 @@ export class AppScreens {
           </div>
         </details>
         <div class="briefing-pilot-line" data-role="pilot-line"></div>
+        <p class="briefing-pilot-line" data-role="briefing-pause-hint"></p>
         <div class="screen-btn-row briefing-btn-row">
           <button type="button" class="screen-btn screen-btn--primary" data-action="launch">DECOLAR</button>
           <button type="button" class="screen-btn" data-action="replay-briefing">REVER BRIEFING</button>
@@ -556,26 +581,36 @@ export class AppScreens {
         <h1 class="screen-title pause-title">PAUSADO</h1>
         <div class="screen-subtitle" data-role="pause-subtitle">${mission.title} · ${mission.subtitle}</div>
         <div class="screen-rule"></div>
-        <div class="pause-rules">
-          <div class="pause-rules-title" data-role="pause-rules-title">REGRAS DA MISSÃO</div>
-          <div class="pause-rules-lines" data-role="pause-rules-lines">
-            <div><strong>Vitória:</strong> ${v.pillarsToDestroy} de ${v.pillarsTotal} pilares + volta à base</div>
-            <div><strong>Falha:</strong> ${f.pilotsTotal} pilotos perdidos ou munição esgotada</div>
-            <div><strong>Pilotos:</strong> ${f.deathsPerPilot} quedas no mesmo checkpoint = 1 piloto (${f.pilotsTotal})</div>
-            <div><strong>Nota:</strong> 1★ a 5★ · ponte, oportunidade, casco, pilotos e munição</div>
+        <button type="button" class="screen-btn screen-btn--primary pause-resume" data-action="resume">CONTINUAR VOO</button>
+        <div class="pause-details">
+          <button type="button" class="screen-btn" data-action="pause-details" aria-controls="pause-mission" aria-expanded="true">Missão</button>
+          <div class="pause-panel" id="pause-mission">
+            <p data-role="pause-task" data-pause-focus tabindex="-1"></p>
+            <ul data-role="pause-objectives" data-pause-focus tabindex="-1"></ul>
+            <section hidden>
+              <h2>Alvos de oportunidade</h2>
+              <ul data-role="pause-targets" data-pause-focus tabindex="-1"></ul>
+            </section>
+            <div class="pause-rules">
+              <div class="pause-rules-title" data-role="pause-rules-title"></div>
+              <div class="pause-rules-lines" data-role="pause-rules-lines" data-pause-focus tabindex="-1"></div>
+            </div>
           </div>
-          <div class="pause-rules-compact" data-role="pause-rules-compact">${v.pillarsToDestroy} de ${v.pillarsTotal} pilares + voltar · ${f.deathsPerPilot} quedas = 1 piloto (${f.pilotsTotal}) · sem munição = missão comprometida</div>
+          <button type="button" class="screen-btn" data-action="pause-details" aria-controls="pause-controls" aria-expanded="false">Controles</button>
+          <div class="pause-panel" id="pause-controls" data-pause-focus tabindex="-1" hidden>
+            <p data-role="pause-instruction" hidden></p>
+            <div data-role="pause-legend"></div>
+          </div>
+          <button type="button" class="screen-btn" data-action="pause-details" aria-controls="pause-radio" aria-expanded="false">Rádio</button>
+          <div class="pause-panel" id="pause-radio" hidden></div>
         </div>
         <div class="pause-actions">
-          <button type="button" class="screen-btn screen-btn--primary" data-action="resume">CONTINUAR VOO</button>
           <button type="button" class="screen-btn" data-action="restart-checkpoint">REINICIAR CHECKPOINT</button>
           <button type="button" class="screen-btn" data-action="toggle-sound" data-role="sound-toggle">SOM: LIGADO</button>
           <button type="button" class="screen-btn" data-action="toggle-invert" data-role="invert-toggle">INVERTER ARFAGEM: NÃO</button>
           <button type="button" class="screen-btn screen-btn--mode" data-action="toggle-input-mode" data-role="pause-input-mode">CONTROLES: TECLADO</button>
           <button type="button" class="screen-btn screen-btn--danger" data-action="pause-menu">MENU PRINCIPAL</button>
         </div>
-        <div class="pause-controls" data-role="pause-legend"></div>
-        <div class="pause-hint">ESC CONTINUA · M ALTERNA O SOM</div>
       </div>`;
 
     // Flashback cutscene "A Vida Num Instante" (6 slides, distinct destination -> Suffolk briefing)
@@ -653,6 +688,7 @@ export class AppScreens {
     );
     this.cutsceneNextBtn = q<HTMLButtonElement>(briefing, '[data-role="cutscene-next"]');
     this.cutsceneLaunchBtn = q<HTMLButtonElement>(briefing, '[data-role="cutscene-launch"]');
+    this.cutscenePauseHintEl = q<HTMLParagraphElement>(briefing, '[data-role="cutscene-pause-hint"]');
     this.cutsceneEyebrowEl = q<HTMLSpanElement>(briefing, '[data-role="cutscene-eyebrow"]');
     this.cardEyebrowEl = q<HTMLDivElement>(briefing, '[data-role="card-eyebrow"]');
     this.cardTitleEl = q<HTMLHeadingElement>(briefing, '[data-role="card-title"]');
@@ -694,7 +730,6 @@ export class AppScreens {
     this.pauseSubtitleEl = q<HTMLDivElement>(pause, '[data-role="pause-subtitle"]');
     this.pauseRulesTitleEl = q<HTMLDivElement>(pause, '[data-role="pause-rules-title"]');
     this.pauseRulesLinesEl = q<HTMLDivElement>(pause, '[data-role="pause-rules-lines"]');
-    this.pauseRulesCompactEl = q<HTMLDivElement>(pause, '[data-role="pause-rules-compact"]');
     this.gameoverTextEl = q<HTMLDivElement>(gameover, '[data-role="gameover-text"]');
     this.ordnancePillarsEl = q<HTMLSpanElement>(ordnance, '[data-role="ordnance-pillars"]');
     this.ordnanceAmmoEl = q<HTMLSpanElement>(ordnance, '[data-role="ordnance-ammo"]');
@@ -704,6 +739,12 @@ export class AppScreens {
     this.pauseInputModeBtn = q<HTMLButtonElement>(pause, '[data-role="pause-input-mode"]');
     this.menuFooterEl = q<HTMLDivElement>(menu, '[data-role="menu-footer"]');
     this.pauseLegendEl = q<HTMLDivElement>(pause, '[data-role="pause-legend"]');
+    this.pauseInstructionEl = q<HTMLParagraphElement>(pause, '[data-role="pause-instruction"]');
+    this.pauseTaskEl = q<HTMLParagraphElement>(pause, '[data-role="pause-task"]');
+    this.pauseObjectivesEl = q<HTMLUListElement>(pause, '[data-role="pause-objectives"]');
+    this.pauseTargetsEl = q<HTMLUListElement>(pause, '[data-role="pause-targets"]');
+    this.pauseRadioEl = q<HTMLDivElement>(pause, '#pause-radio');
+    this.briefingPauseHintEl = q<HTMLParagraphElement>(briefing, '[data-role="briefing-pause-hint"]');
     this.soundToggleEl = q<HTMLButtonElement>(pause, '[data-role="sound-toggle"]');
     this.invertToggleEl = q<HTMLButtonElement>(pause, '[data-role="invert-toggle"]');
 
@@ -713,7 +754,7 @@ export class AppScreens {
       const btn = target?.closest<HTMLElement>('[data-action]');
       if (btn) {
         event.preventDefault();
-        this.handleAction(btn.dataset.action ?? '');
+        this.handleAction(btn.dataset.action ?? '', btn);
         return;
       }
       if (this.active === 'flashback' && target?.closest('[data-role="flashback-cutscene"]')) {
@@ -732,7 +773,7 @@ export class AppScreens {
     this.applyInputModeUi(DEFAULT_INPUT_MODE_UI);
   }
 
-  private handleAction(action: string): void {
+  private handleAction(action: string, button: HTMLElement): void {
     switch (action) {
       case 'continue':
         this.callbacks.onContinue();
@@ -791,6 +832,12 @@ export class AppScreens {
       case 'resume':
         this.callbacks.onResume();
         break;
+      case 'pause-details': {
+        const panel = this.screens.pause.querySelector<HTMLElement>(`#${button.getAttribute('aria-controls')}`)!;
+        panel.hidden = !panel.hidden;
+        button.setAttribute('aria-expanded', String(!panel.hidden));
+        break;
+      }
       case 'restart-checkpoint':
         this.callbacks.onRestartCheckpoint();
         break;
@@ -1148,6 +1195,7 @@ export class AppScreens {
 
     this.cutsceneNextBtn.hidden = isLast;
     this.cutsceneLaunchBtn.hidden = !isLast;
+    this.cutscenePauseHintEl.hidden = !isLast;
 
     const initialCaption = getCaptionAtTime(slide, 0);
     this.lastCaptionText = initialCaption;
@@ -1188,6 +1236,7 @@ export class AppScreens {
       this.cutsceneStampEl.hidden = false;
     }
     this.cutsceneLaunchBtn.hidden = false;
+    this.cutscenePauseHintEl.hidden = false;
     this.cutsceneNextBtn.hidden = true;
   }
 
@@ -1254,7 +1303,16 @@ export class AppScreens {
       node.classList.toggle('is-visible', on);
       node.hidden = !on;
     }
-    if (screen === 'briefing') {
+    if (screen === 'pause') {
+      const pause = this.screens.pause;
+      for (const button of pause.querySelectorAll<HTMLButtonElement>('[data-action="pause-details"]')) {
+        const panel = pause.querySelector<HTMLElement>(`#${button.getAttribute('aria-controls')}`)!;
+        panel.hidden = panel.id !== 'pause-mission';
+        button.setAttribute('aria-expanded', String(!panel.hidden));
+      }
+      q<HTMLElement>(pause, '.pause-card').scrollTop = 0;
+      q<HTMLButtonElement>(pause, '[data-action="resume"]').focus({ preventScroll: true });
+    } else if (screen === 'briefing') {
       this.enterCutsceneSlide(0);
     } else if (screen === 'flashback') {
       this.fbCompleted = false;
@@ -1274,11 +1332,11 @@ export class AppScreens {
     }
   }
 
-  private visibleActionButtons(): HTMLButtonElement[] {
+  private visibleActionButtons(): HTMLElement[] {
     if (!this.active) return [];
     const node = this.screens[this.active];
-    const list = Array.from(node.querySelectorAll<HTMLButtonElement>('button[data-action]'));
-    return list.filter((b) => !b.hidden && !b.disabled && b.closest('[hidden]') === null);
+    const list = Array.from(node.querySelectorAll<HTMLElement>('button[data-action], [data-pause-focus]'));
+    return list.filter((item) => item.closest('[hidden]') === null && !item.matches(':disabled'));
   }
 
   private clearGamepadFocus(): void {
@@ -1301,10 +1359,12 @@ export class AppScreens {
       this.clearGamepadFocus();
       this.focusList = list;
     }
+    if (this.active === 'pause') this.focusIndex = list.indexOf(document.activeElement as HTMLElement);
     const step = deltaY > 0 ? 1 : -1;
     if (this.focusIndex < 0) this.focusIndex = step > 0 ? 0 : list.length - 1;
     else this.focusIndex = (this.focusIndex + step + list.length) % list.length;
     this.paintGamepadFocus();
+    if (this.active === 'pause') this.focusList[this.focusIndex]?.focus();
   }
 
   handleGamepadConfirm(): boolean {
@@ -1313,13 +1373,14 @@ export class AppScreens {
     }
     const list = this.visibleActionButtons();
     if (list.length === 0) return false;
-    if (this.focusIndex < 0 || this.focusIndex >= list.length) {
+    if (this.active === 'pause' || this.focusIndex < 0 || this.focusIndex >= list.length) {
       this.clearGamepadFocus();
       this.focusList = list;
-      this.focusIndex = 0;
+      this.focusIndex = this.active === 'pause' ? Math.max(0, list.indexOf(document.activeElement as HTMLElement)) : 0;
     }
     const btn = list[this.focusIndex]!;
     this.paintGamepadFocus();
+    if (!btn.matches('button[data-action]')) return false;
     btn.click();
     return true;
   }
@@ -1385,7 +1446,16 @@ export class AppScreens {
       return;
     }
     const restartBriefing = chapterChanged && name === 'briefing' && this.active === 'briefing';
+    const openingPause = name === 'pause' && this.active !== 'pause';
     this.show(name);
+    if (name === 'pause') {
+      if (openingPause || chapterChanged) this.updatePauseDetails(extras.pauseDetails);
+      const instruction = extras.pauseDetails?.pauseInstruction ?? '';
+      if (this.pauseInstructionEl.textContent !== instruction) {
+        this.pauseInstructionEl.textContent = instruction;
+        this.pauseInstructionEl.hidden = !instruction;
+      }
+    }
     if (restartBriefing) {
       this.enterCutsceneSlide(0);
       this.lastKey = '';
@@ -1398,8 +1468,13 @@ export class AppScreens {
     if (key === this.lastKey && this.active === name) return;
     this.lastKey = key;
     if (name === 'menu') this.updateMenu(state, modeUi);
-    else if (name === 'briefing') this.updateBriefing(state, muted);
-    else if (name === 'flashback') this.updateFlashback(muted);
+    else if (name === 'briefing') {
+      this.updateBriefing(state, muted);
+      const pauseKey = getControlHints(modeUi.mode, modeUi.brand).rows.find(({ action }) => action === 'Pausa')?.keys;
+      const pauseHint = `Pausa para ver objetivos e controles (${pauseKey}).`;
+      this.briefingPauseHintEl.textContent = pauseHint;
+      this.cutscenePauseHintEl.textContent = pauseHint;
+    } else if (name === 'flashback') this.updateFlashback(muted);
     else if (name === 'debrief') this.updateDebrief(state, summary);
     else if (name === 'suffolk_debrief') this.updateSuffolkDebrief(state, extras.suffolkDebrief ?? null);
     else if (name === 'game_over') this.updateGameOver(state, summary);
@@ -1420,7 +1495,7 @@ export class AppScreens {
       case 'menu':
         return `menu|${m.screen}|${state.save.continueVisible}|${state.save.invalidSaveNotice}|${state.save.completedNotice}|${modeKey(modeUi)}`;
       case 'briefing':
-        return `briefing|${this.chapter}|${m.pilotIndex}|${m.pilotsRemaining}|${m.missionIndex}|${muted ? 'mudo' : 'ligado'}`;
+        return `briefing|${this.chapter}|${m.pilotIndex}|${m.pilotsRemaining}|${m.missionIndex}|${muted ? 'mudo' : 'ligado'}|${modeKey(modeUi)}`;
       case 'flashback':
         return `flashback|${muted ? 'mudo' : 'ligado'}`;
       case 'debrief':
@@ -1464,7 +1539,6 @@ export class AppScreens {
     subtitle: string;
     rulesTitle: string;
     lines: string[];
-    compact: string;
   } {
     const v = MISSION_RULES.victory;
     const f = MISSION_RULES.failure;
@@ -1480,7 +1554,6 @@ export class AppScreens {
           `<strong>Pilotos:</strong> ${f.deathsPerPilot} quedas no mesmo checkpoint = 1 piloto (${f.pilotsTotal})`,
           '<strong>Nota:</strong> 1★ a 5★ · ponte, oportunidade, casco, pilotos e munição',
         ],
-        compact: `${v.pillarsToDestroy} de ${v.pillarsTotal} pilares + voltar · ${f.deathsPerPilot} quedas = 1 piloto (${f.pilotsTotal}) · sem munição = missão comprometida`,
       };
     }
     if (chapter === 'prologue') {
@@ -1492,9 +1565,7 @@ export class AppScreens {
           '<strong>Objetivo:</strong> silenciar 2 Flak do perímetro, desativar 2 caminhões de apoio e bombardear o depósito de Suzzara',
           `<strong>Pilotos:</strong> ${f.deathsPerPilot} quedas no mesmo checkpoint = 1 piloto (${f.pilotsTotal})`,
           '<strong>Explosão:</strong> o impacto no depósito dispara a nuvem de óleo no canopy e o flashback — pilote até o alvo',
-          '<strong>Controles:</strong> Shift/F manete · S/W arfagem · A/D rolagem · Espaço metralhar · B/G bomba · Esc pausa',
         ],
-        compact: `2 Flak + 2 caminhões + depósito · ${f.deathsPerPilot} quedas = 1 piloto (${f.pilotsTotal})`,
       };
     }
     return {
@@ -1504,11 +1575,37 @@ export class AppScreens {
       lines: [
         '<strong>Portões:</strong> decole da pista e atravesse os 4 portões costeiros em ordem',
         '<strong>Faixa de tiro:</strong> rajadas curtas de .50 cal para destruir ao menos 3 dos 6 alvos de madeira',
-        '<strong>Bombardeio:</strong> solte a bomba de 500 lb no círculo quadriculado e recupere acima de 50 m',
+        `<strong>Bombardeio:</strong> Solte a bomba de 500 lb no círculo quadriculado. ${SUFFOLK_RECOVERY_INSTRUCTION}`,
         '<strong>Liberação:</strong> passe pelo portão final para concluir o treinamento e seguir ao briefing do Piave',
       ],
-      compact: '4 portões · 3 alvos · bomba no círculo · portão final',
     };
+  }
+
+  private updatePauseDetails(details?: PauseDetails): void {
+    const task = details?.task;
+    this.pauseTaskEl.textContent = task ? [task.label, task.detail].filter(Boolean).join(' · ') : '';
+    this.pauseTaskEl.hidden = !task;
+    const item = (parts: string[]): HTMLLIElement => {
+      const li = document.createElement('li');
+      li.textContent = parts.filter(Boolean).join(' · ');
+      return li;
+    };
+    this.pauseObjectivesEl.replaceChildren(...(details?.primaryObjectives ?? []).map((row) =>
+      item([row.label, row.detail, row.done ? 'Concluído' : ''])));
+    const reveals = details?.secondaryReveals ?? [];
+    this.pauseTargetsEl.parentElement!.hidden = reveals.length === 0;
+    this.pauseTargetsEl.replaceChildren(...reveals.map((row) =>
+      item([row.label, row.countLabel, row.done ? 'Concluído' : row.missed ? 'Perdido' : ''])));
+    const lines = details?.recentRadio ?? [];
+    this.pauseRadioEl.replaceChildren(...lines.map(({ speaker, text }) => {
+      const line = document.createElement('p');
+      line.dataset.pauseFocus = '';
+      line.tabIndex = -1;
+      const attributed = /^(Controle|Ala (?:Dois|Três|2|3)|Instrutor|Líder):/.test(text);
+      line.textContent = attributed ? text : `${speaker}: ${text}`;
+      return line;
+    }));
+    if (!lines.length) this.pauseRadioEl.textContent = 'Nenhuma mensagem recente.';
   }
 
   private updatePause(muted: boolean, invertPitch: boolean, modeUi: InputModeUi, chapter: ChapterId = 'piave'): void {
@@ -1517,7 +1614,6 @@ export class AppScreens {
     this.pauseSubtitleEl.textContent = copy.subtitle;
     this.pauseRulesTitleEl.textContent = copy.rulesTitle;
     this.pauseRulesLinesEl.innerHTML = copy.lines.map((line) => `<div>${line}</div>`).join('');
-    this.pauseRulesCompactEl.textContent = copy.compact;
     this.soundToggleEl.textContent = muted ? 'SOM: MUDO' : 'SOM: LIGADO';
     this.soundToggleEl.setAttribute('aria-pressed', String(muted));
     this.invertToggleEl.textContent = invertPitch ? 'INVERTER ARFAGEM: SIM' : 'INVERTER ARFAGEM: NÃO';
@@ -1527,8 +1623,9 @@ export class AppScreens {
 
   private applyInputModeUi(ui: InputModeUi): void {
     const hints = getControlHints(ui.mode, ui.brand);
+    const preferredMode = ui.preferredMode ?? ui.mode;
     const buttonText = inputModeButtonText(
-      ui.mode,
+      preferredMode,
       ui.brand,
       ui.connected,
       ui.available.length,
@@ -1540,9 +1637,14 @@ export class AppScreens {
     this.pauseInputModeBtn.textContent = buttonText;
     this.menuInputModeBtn.setAttribute('aria-label', `${buttonText} (alternar)`);
     this.pauseInputModeBtn.setAttribute('aria-label', `${buttonText} (alternar)`);
-    const disconnected = ui.mode === 'gamepad' && !ui.connected ? ' · CONTROLE DESCONECTADO' : '';
-    this.pauseLegendEl.textContent = `${hints.footer}${disconnected}`;
-    this.menuFooterEl.textContent = `${hints.footer}${disconnected}${DEBUG_GATE ? ' · F9 CHECKPOINTS' : ''}`;
+    const disconnected = preferredMode === 'gamepad' && !ui.connected ? 'Controle desconectado' : '';
+    const rows = hints.rows.map(({ action, keys }) => {
+      const line = document.createElement('p');
+      line.textContent = `${action} · ${keys}`;
+      return line;
+    });
+    this.pauseLegendEl.replaceChildren(...(disconnected ? [disconnected, ...rows] : rows));
+    this.menuFooterEl.textContent = `${hints.footer}${disconnected ? ` · ${disconnected}` : ''}${DEBUG_GATE ? ' · F9 CHECKPOINTS' : ''}`;
   }
 
   private updateMenu(state: GameState, modeUi: InputModeUi): void {

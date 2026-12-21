@@ -14,7 +14,11 @@ export const RECON_VANTAGE_LOOK: Vec3 = { x: 100, y: 12, z: 2420 };
 export const TIPS_STORAGE_KEY = 'senta_pua_tips_v1';
 export const TIP_MAX_DURATION_SEC = 5.5;
 
-export type MicroTipId = 'takeoff' | 'flakLock' | 'bombLock';
+const MICRO_TIP_IDS = [
+  'takeoff', 'flakLock', 'bombLock', 'prologueDepot',
+  'suffolkTakeoff', 'suffolkWaypoints', 'suffolkGunnery', 'suffolkBomb', 'suffolkClearance',
+] as const;
+export type MicroTipId = typeof MICRO_TIP_IDS[number];
 
 export interface ActiveMicroTip {
   id: MicroTipId;
@@ -37,6 +41,8 @@ export interface MicroTipContext {
   bombsDropped: number;
   isTouch: boolean;
   suppressed: boolean;
+  paused?: boolean;
+  lesson?: ActiveMicroTip | null;
   inputMode?: InputMode;
   controllerBrand?: ControllerBrand;
 }
@@ -126,6 +132,7 @@ export function getMicroTipCopy(
   id: MicroTipId,
   mode: InputMode = 'keyboard',
   brand: ControllerBrand = 'generic',
+  pillarAttack = false,
 ): string {
   const ps = brand === 'playstation';
   switch (id) {
@@ -138,9 +145,11 @@ export function getMicroTipCopy(
       if (mode === 'gamepad') return ps ? 'ALVO NO CONE · SEGURE ✕' : 'ALVO NO CONE · SEGURE A';
       return 'ALVO NO CONE · SEGURE ESPAÇO';
     case 'bombLock':
-      if (mode === 'touch') return 'ALVO TRAVADO · TOQUE BOMBA';
+      if (mode === 'touch') return pillarAttack ? 'PILAR · TOQUE BOMBA' : 'ALVO TRAVADO · TOQUE BOMBA';
       if (mode === 'gamepad') return ps ? 'ALVO TRAVADO · TOQUE ○' : 'ALVO TRAVADO · TOQUE B';
       return 'SOLTE BOMBA (B)';
+    default:
+      return '';
   }
 }
 
@@ -149,6 +158,7 @@ export class MicroTipsController {
   private readonly seen = new Set<MicroTipId>();
   private activeId: MicroTipId | null = null;
   private activeAgeSec = 0;
+  private activePhase: MissionState | null = null;
   private roundsAtShow = 0;
   private bombsAtShow = 0;
 
@@ -165,7 +175,7 @@ export class MicroTipsController {
       const parsed = JSON.parse(raw) as unknown;
       if (Array.isArray(parsed)) {
         for (const item of parsed) {
-          if (item === 'takeoff' || item === 'flakLock' || item === 'bombLock') {
+          if (MICRO_TIP_IDS.includes(item)) {
             this.seen.add(item);
           }
         }
@@ -197,7 +207,15 @@ export class MicroTipsController {
   }
 
   update(ctx: MicroTipContext, realDtSec: number): ActiveMicroTip | null {
-    if (ctx.suppressed) return null;
+    if (ctx.paused) return null;
+    if (ctx.suppressed) {
+      this.dismissCurrent();
+      return null;
+    }
+    if (this.activePhase !== ctx.missionState) {
+      this.dismissCurrent();
+      this.activePhase = ctx.missionState;
+    }
     const dt = Number.isFinite(realDtSec) && realDtSec > 0 ? Math.min(realDtSec, 0.1) : 0;
 
     if (this.activeId) {
@@ -206,14 +224,25 @@ export class MicroTipsController {
         (this.activeId === 'takeoff' && (!ctx.isOnGround || ctx.altitudeAgl > 3)) ||
         (this.activeId === 'flakLock' && ctx.roundsFired > this.roundsAtShow) ||
         (this.activeId === 'bombLock' && ctx.bombsDropped > this.bombsAtShow);
-      if (completed || this.activeAgeSec >= TIP_MAX_DURATION_SEC) {
+      const lostContext =
+        (this.activeId === 'flakLock' && !ctx.aimLocked) ||
+        (this.activeId !== 'takeoff' && this.activeId !== 'flakLock' &&
+          this.activeId !== 'bombLock' && this.activeId !== ctx.lesson?.id);
+      if (completed || lostContext) {
+        this.dismissCurrent();
+      } else if (this.activeId === 'bombLock' && !ctx.bombOnTarget) {
+        this.activeId = null;
+        this.activeAgeSec = 0;
+      } else if (this.activeAgeSec >= TIP_MAX_DURATION_SEC) {
         this.dismissCurrent();
       }
     }
 
     if (!this.activeId) {
       let next: MicroTipId | null = null;
-      if (ctx.missionState === 'TAKEOFF' && ctx.isOnGround && !this.seen.has('takeoff')) {
+      if (ctx.lesson && !this.seen.has(ctx.lesson.id)) {
+        next = ctx.lesson.id;
+      } else if (ctx.missionState === 'TAKEOFF' && ctx.isOnGround && !this.seen.has('takeoff')) {
         next = 'takeoff';
       } else if (ctx.aimLocked && !this.seen.has('flakLock')) {
         next = 'flakLock';
@@ -231,9 +260,10 @@ export class MicroTipsController {
 
     if (!this.activeId) return null;
     const mode = ctx.inputMode ?? (ctx.isTouch ? 'touch' : 'keyboard');
+    if (ctx.lesson?.id === this.activeId) return ctx.lesson;
     return {
       id: this.activeId,
-      text: getMicroTipCopy(this.activeId, mode, ctx.controllerBrand ?? 'generic'),
+      text: getMicroTipCopy(this.activeId, mode, ctx.controllerBrand ?? 'generic', ctx.missionState === 'ATTACK_TARGET'),
     };
   }
 }

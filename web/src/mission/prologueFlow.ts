@@ -104,12 +104,6 @@ export function playPrologueRadio(flow: PrologueFlowState, line: PrologueRadioLi
     flow.radioSerial += 1;
     return;
   }
-  if (line.priority) {
-    flow.queuedRadio = [];
-    flow.radio = { ...line, remainingSec: line.durationSec };
-    flow.radioSerial += 1;
-    return;
-  }
   if (flow.queuedRadio.length < 4) flow.queuedRadio.push(line);
 }
 
@@ -154,7 +148,9 @@ export function stepPrologueFlow(
   dt: number,
 ): PrologueFlowStepResult {
   const none: PrologueFlowStepResult = { transition: null, previous: null, natural: false };
+  const previousRadio = flow.radio;
   tickTimers(flow, dt);
+  const promotedRadio = flow.radio !== previousRadio ? flow.radio : null;
   if (flow.phase === 'DONE' || inputs.playerDead) return none;
 
   flow.stateTimerSec += dt;
@@ -165,6 +161,8 @@ export function stepPrologueFlow(
     const previous = flow.phase;
     flow.phase = next;
     flow.stateTimerSec = 0;
+    flow.queuedRadio.length = 0;
+    if (flow.radio === promotedRadio) flow.radio = null;
     if (next === 'BLAST') {
       flow.blastTriggered = true;
       flow.blastTimerSec = 0;

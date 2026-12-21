@@ -562,7 +562,10 @@ function seededRand(seed: number): () => number {
   };
 }
 
-export function createAutumnFoliage(placements?: WorldPropPlacements): THREE.Group {
+export function createAutumnFoliage(
+  placements?: WorldPropPlacements,
+  groundOverlays?: THREE.Object3D[],
+): THREE.Group {
   const group = new THREE.Group();
   const rand = seededRand(19441106);
 
@@ -572,6 +575,8 @@ export function createAutumnFoliage(placements?: WorldPropPlacements): THREE.Gro
     z: number;
     scale: number;
     kind: TreeKind;
+    berm?: boolean;
+    groundY?: number;
   }
 
   const spots: TreeSpot[] = [];
@@ -767,6 +772,7 @@ export function createAutumnFoliage(placements?: WorldPropPlacements): THREE.Gro
         z: tz,
         scale: kind === 'poplar' ? randPoplarScale() : randOakScale(),
         kind,
+        berm: true,
       });
     }
   }
@@ -893,8 +899,10 @@ export function createAutumnFoliage(placements?: WorldPropPlacements): THREE.Gro
   const fruits = spots.filter((s) => s.kind === 'fruit');
   const cypresses = spots.filter((s) => s.kind === 'cypress');
 
-  const trunkGeo = new THREE.CylinderGeometry(0.32, 0.52, 4.4, 5, 1, true);
-  trunkGeo.translate(0, 1.85, 0);
+  const trunkHeight = 4.4;
+  const trunkInset = 0.35;
+  const trunkGeo = new THREE.CylinderGeometry(0.32, 0.52, trunkHeight, 5, 1, true);
+  trunkGeo.translate(0, trunkHeight * 0.5 - trunkInset, 0);
   const trunkMat = new THREE.MeshStandardMaterial({
     color: PALETTE.trunkBrown,
     roughness: 0.94,
@@ -952,10 +960,10 @@ export function createAutumnFoliage(placements?: WorldPropPlacements): THREE.Gro
     new THREE.Color(0x9e8b4b),
   ];
 
+  const groundRay = new THREE.Raycaster(new THREE.Vector3(), new THREE.Vector3(0, -1, 0));
   for (let i = 0; i < spots.length; i += 1) {
     const s = spots[i]!;
-    const groundY = samplePoValleyVisualY(s.x, s.z);
-    dummy.position.set(s.x, groundY, s.z);
+    let groundY = samplePoValleyVisualY(s.x, s.z);
     dummy.rotation.set(0, rand() * Math.PI * 2, 0);
     if (s.kind === 'oak') {
       dummy.scale.set(s.scale * 1.08, s.scale * 0.74, s.scale * 1.08);
@@ -966,6 +974,18 @@ export function createAutumnFoliage(placements?: WorldPropPlacements): THREE.Gro
     } else {
       dummy.scale.set(s.scale * 0.82, s.scale * 0.78, s.scale * 0.82);
     }
+    if (s.berm && groundOverlays) {
+      const carvedY = samplePoValleyVisualY(s.x, s.z, true);
+      if (groundY - trunkInset * dummy.scale.y > carvedY) {
+        groundRay.ray.origin.set(s.x, groundY + 100, s.z);
+        groundRay.far = groundRay.ray.origin.y - carvedY;
+        if (groundRay.intersectObjects(groundOverlays, false).length === 0) {
+          groundY = carvedY;
+        }
+      }
+    }
+    s.groundY = groundY;
+    dummy.position.set(s.x, groundY, s.z);
     dummy.updateMatrix();
     trunksMesh.setMatrixAt(i, dummy.matrix);
   }
@@ -973,7 +993,7 @@ export function createAutumnFoliage(placements?: WorldPropPlacements): THREE.Gro
 
   let crownIdx = 0;
   for (const p of poplars) {
-    const groundY = samplePoValleyVisualY(p.x, p.z);
+    const groundY = p.groundY!;
     const colA = poplarPalette[Math.floor(rand() * poplarPalette.length)]!;
     const colB = poplarPalette[Math.floor(rand() * poplarPalette.length)]!;
 
@@ -999,7 +1019,7 @@ export function createAutumnFoliage(placements?: WorldPropPlacements): THREE.Gro
   }
 
   for (const o of oaks) {
-    const groundY = samplePoValleyVisualY(o.x, o.z);
+    const groundY = o.groundY!;
     const colMain = oakPalette[Math.floor(rand() * oakPalette.length)]!;
     const colSideA = oakPalette[Math.floor(rand() * oakPalette.length)]!;
     const colSideB = oakPalette[Math.floor(rand() * oakPalette.length)]!;
@@ -1041,7 +1061,7 @@ export function createAutumnFoliage(placements?: WorldPropPlacements): THREE.Gro
   }
 
   for (const f of fruits) {
-    const groundY = samplePoValleyVisualY(f.x, f.z);
+    const groundY = f.groundY!;
     const colA = fruitPalette[Math.floor(rand() * fruitPalette.length)]!;
     const colB = fruitPalette[Math.floor(rand() * fruitPalette.length)]!;
     const yaw = rand() * Math.PI * 2;
@@ -1072,7 +1092,7 @@ export function createAutumnFoliage(placements?: WorldPropPlacements): THREE.Gro
 
   for (let i = 0; i < cypresses.length; i += 1) {
     const c = cypresses[i]!;
-    const groundY = samplePoValleyVisualY(c.x, c.z);
+    const groundY = c.groundY!;
     dummy.position.set(c.x, groundY - 0.3, c.z);
     dummy.rotation.set(0, rand() * Math.PI * 2, 0);
     dummy.scale.set(c.scale * 0.84, c.scale, c.scale * 0.84);

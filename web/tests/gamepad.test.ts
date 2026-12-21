@@ -317,6 +317,15 @@ describe('input mode availability, defaults and persistence', () => {
     expect(resolveInputMode({ stored: 'keyboard', available: mobile, connected: false, touch: true })).toBe('touch');
   });
 
+  it('falls back to available controls and restores the preferred pad on reconnect', () => {
+    const desktop = { stored: 'gamepad', available: availableInputModes({ keyboard: true, touch: false }), touch: false };
+    const phone = { stored: 'gamepad', available: availableInputModes({ keyboard: false, touch: true }), touch: true };
+    expect(resolveInputMode({ ...desktop, connected: false })).toBe('keyboard');
+    expect(resolveInputMode({ ...phone, connected: false })).toBe('touch');
+    expect(resolveInputMode({ ...desktop, connected: true })).toBe('gamepad');
+    expect(resolveInputMode({ ...phone, connected: true })).toBe('gamepad');
+  });
+
   it('parses stored mode/brand values and exposes stable storage keys', () => {
     expect(INPUT_MODE_STORAGE_KEY).toBe('senta_pua_input_mode_v1');
     expect(CONTROLLER_BRAND_STORAGE_KEY).toBe('senta_pua_controller_brand_v1');

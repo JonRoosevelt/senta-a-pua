@@ -2,7 +2,7 @@ import type * as THREE from 'three';
 import { BOMB_CONFIG, WEAPONS_CONFIG } from '../combat/config.ts';
 import { bombReleaseState, predictBallisticImpact } from '../combat/weapons.ts';
 import { WORLD_CONFIG } from '../core/config.ts';
-import { getControlHints } from '../core/input.ts';
+import { type ControllerBrand, type InputMode } from '../core/input.ts';
 import type { ActiveMicroTip } from '../core/spotterGuidance.ts';
 import type { GameState, Vec3 } from '../core/state.ts';
 import { FLIGHT_CONFIG, hudSpeedMph } from '../flight/config.ts';
@@ -20,6 +20,8 @@ import {
 import { PROLOGUE_CONFIG, PROLOGUE_STATE_BY_PHASE } from '../mission/prologueConfig.ts';
 import type { PrologueFlowState } from '../mission/prologueFlow.ts';
 import {
+  bombReleaseCommand,
+  bombReleaseReady,
   shouldSuppressTargetLabel,
   targetLabelOverlapsTouchControls,
   waypointLabelOverlapsTouchChrome,
@@ -31,8 +33,8 @@ import {
 import { HUD_EDGE_PADDING_PX, projectHudPoint } from './hudProjection.ts';
 
 export interface PrologueHudExtras {
-  tip?: ActiveMicroTip | null;
-  controlsHint?: string;
+  mode?: InputMode;
+  brand?: ControllerBrand;
 }
 
 function lockLabel(lockedTargetId: string): string {
@@ -97,6 +99,16 @@ export function buildPrologueHudOverlay(
       detail: hangar ? '1/1' : '0/1',
     },
   ];
+
+  const task = {
+    APPROACH: { label: 'Seguir para o vale', detail: '' },
+    SUPPRESS_FLAK: { label: 'Silenciar baterias', detail: objectives[1]!.detail },
+    DISABLE_SUPPORT: { label: 'Desativar caminhões', detail: objectives[2]!.detail },
+    HANGAR_ATTACK: { label: 'Bombardear o depósito', detail: objectives[3]!.detail },
+    BLAST: null,
+    FLASHBACK_LIFE: null,
+    DONE: null,
+  }[flow.phase];
 
   const flightPhase =
     flow.phase === 'APPROACH' ||
@@ -184,8 +196,9 @@ export function buildPrologueHudOverlay(
 
   let bombSight: HudOverlayData['bombSight'] = null;
   const flakWarning = flightPhase && !player.isDead && combat.flaks.some((f) => f.pendingBurst !== null);
-  let tip = flightPhase ? (extras.tip ?? null) : null;
-  if (flakWarning) tip = { id: 'takeoff', text: 'FLAK · MUDE O RUMO' };
+  let tip: ActiveMicroTip | null = null;
+  let lesson: ActiveMicroTip | null = null;
+  let criticalTip = false;
   if (flow.phase === 'HANGAR_ATTACK' && !player.isDead && !player.isOnGround) {
     const activeBomb = combat.bombs.items.find((b) => b.active);
     const tooLow = player.altitudeAgl < PROLOGUE_CONFIG.minBombReleaseAgl;
@@ -195,34 +208,41 @@ export function buildPrologueHudOverlay(
       const impact = predictBallisticImpact(from.pos, from.vel, 0, ttl, prologueGroundHeight);
       const margin = state.mission.touchAssist ? HUD_EDGE_PADDING_PX : undefined;
       const p = projectHudPoint(impact.pos, camera, width, height, margin, margin);
+      const onTarget = impact.timeSec < ttl && prologueHangarImpactQualifies(
+        impact.pos, combat.hangar, activeBomb ? combat.bombTouchAssist : state.mission.touchAssist,
+      );
       bombSight = {
         x: p.x,
         y: p.y,
         onScreen: p.onScreen,
         angleRad: p.angleRad,
-        onTarget: (activeBomb !== undefined || !tooLow) && impact.timeSec < ttl &&
-          prologueHangarImpactQualifies(
-            impact.pos, combat.hangar, activeBomb ? combat.bombTouchAssist : state.mission.touchAssist,
-          ),
+        onTarget,
+        releaseCommand: !tooLow && !combat.hangar.destroyed && !state.mission.paused
+          ? bombReleaseCommand('DEPÓSITO', extras.mode, extras.brand) : null,
         released: Boolean(activeBomb),
         timeSec: impact.timeSec,
         showImpactDiamond: true,
+        showInFlightLabel: Boolean(activeBomb && onTarget),
       };
     }
-    if (activeBomb) tip = { id: 'takeoff', text: 'AGUARDE O IMPACTO' };
-    else if (combat.bombsRemaining === 0) {
+    if (!activeBomb && combat.bombsRemaining === 0) {
       tip = { id: 'takeoff', text: `SEM BOMBAS · AFASTE-SE ${PROLOGUE_CONFIG.rearmDistance} M` };
-    } else if (tooLow) tip = { id: 'takeoff', text: `SUBA A ${PROLOGUE_CONFIG.minBombReleaseAgl} M DO SOLO` };
-    else tip = {
-      id: 'takeoff',
-      text: bombSight?.onTarget ? 'Soltar bomba!' : 'Ponha o losango amarelo cheio sobre o depósito',
-    };
+    } else if (!activeBomb && tooLow) {
+      tip = { id: 'takeoff', text: `SUBA A ${PROLOGUE_CONFIG.minBombReleaseAgl} M DO SOLO` };
+      criticalTip = true;
+    } else if (!activeBomb && !combat.hangar.destroyed && !bombReleaseReady(bombSight)) {
+      lesson = { id: 'prologueDepot', text: 'Mire no depósito' };
+    }
   }
-  if (flightPhase && !player.isDead && combat.notice && combat.timeSec < combat.notice.untilSec) {
+  if (!criticalTip && flightPhase && !player.isDead && combat.notice && combat.timeSec < combat.notice.untilSec) {
     tip = { id: 'takeoff', text: combat.notice.text };
   } else if ((flow.phase === 'SUPPRESS_FLAK' || flow.phase === 'DISABLE_SUPPORT') &&
     player.ammo < WEAPONS_CONFIG.roundsPerVolley) {
     tip = { id: 'takeoff', text: `SEM MUNIÇÃO · AFASTE-SE ${PROLOGUE_CONFIG.rearmDistance} M` };
+  }
+  if (flakWarning) {
+    tip = { id: 'takeoff', text: 'FLAK · MUDE O RUMO' };
+    criticalTip = true;
   }
 
   if (target && bombSight && shouldSuppressTargetLabel(target, bombSight)) {
@@ -237,15 +257,12 @@ export function buildPrologueHudOverlay(
 
   const radio = flow.radio
     ? {
+        speaker: flow.radio.speaker,
         text: flow.radio.text,
         remainingSec: Math.max(0, flow.radio.remainingSec),
         durationSec: flow.radio.durationSec,
       }
     : null;
-  const banner =
-    flow.banner && flow.banner.remainingSec > 0
-      ? { title: flow.banner.title, text: flow.banner.text, seq: flow.banner.seq }
-      : null;
   const stateEnum = PROLOGUE_STATE_BY_PHASE[flow.phase];
   return {
     state: stateEnum,
@@ -260,6 +277,7 @@ export function buildPrologueHudOverlay(
     health: player.health,
     maxHealth: player.maxHealth,
     radio,
+    task,
     objectives,
     primaryObjectives: objectives,
     secondaryGroups: [],
@@ -279,15 +297,18 @@ export function buildPrologueHudOverlay(
     waypoint,
     secondary: [],
     tip,
+    lesson,
+    criticalTip,
     bombSight,
     flakWarning,
     hitMarker: combat.hitMarkerSec > 0 && !player.isDead,
     stall: !player.isOnGround && !player.isDead && player.speed < FLIGHT_CONFIG.liftFullSpeed - 6,
     dead: player.isDead,
     respawnSec: Math.max(0, respawnSec),
-    banner,
+    banner: flow.banner?.title === 'IMPACTO' && flow.banner.remainingSec > 0
+      ? { title: flow.banner.title, text: flow.banner.text, seq: flow.banner.seq }
+      : null,
     muted,
-    controlsHint: extras.controlsHint ?? getControlHints('keyboard').footer,
   };
 }
 

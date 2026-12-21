@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
+import { FIXED_DT } from '../src/core/clock.ts';
+import { createRng } from '../src/core/rng.ts';
 import { createInitialGameState, type GameState } from '../src/core/state.ts';
 import { createMissionFlowState } from '../src/mission/missionFlow.ts';
 import {
@@ -7,12 +9,16 @@ import {
   flakCenter,
   hangarCenter,
   prologueGroundHeight,
+  stepPrologueCombat,
   truckCenter,
 } from '../src/mission/prologueCombat.ts';
 import { createPrologueFlowState } from '../src/mission/prologueFlow.ts';
+import { PROLOGUE_CONFIG } from '../src/mission/prologueConfig.ts';
 import { createMissionSession } from '../src/mission/session.ts';
 import { predictBallisticImpact } from '../src/combat/weapons.ts';
 import {
+  bombReleaseReady,
+  bombSightLabelText,
   buildHudOverlay,
   targetLabelOverlapsTouchControls,
   touchControlRects,
@@ -68,6 +74,7 @@ describe('Wave 19C Prologue HUD parity (target, aim lock, bomb sight, waypoint)'
     const overlay = buildPrologueHudOverlay(state, combat, flow, camera, 1280, 720, 0, false);
     expect(overlay.target).toBeNull();
     expect(overlay.waypoint).not.toBeNull();
+    expect(overlay.task).toEqual({ label: 'Seguir para o vale', detail: '' });
     expect(overlay.waypoint!.label).toBe('VALE DE SUZZARA');
     expect(overlay.waypoint!.onScreen).toBe(true);
     expect(overlay.waypoint!.distanceM).toBeGreaterThan(600);
@@ -86,6 +93,7 @@ describe('Wave 19C Prologue HUD parity (target, aim lock, bomb sight, waypoint)'
     combat.fireCooldownSec = 0.05;
     const overlay = buildPrologueHudOverlay(state, combat, flow, camera, 1280, 720, 0, false);
     expect(overlay.target).not.toBeNull();
+    expect(overlay.task).toEqual({ label: 'Silenciar baterias', detail: '0/2' });
     expect(overlay.target!.label).toBe('FLAK');
     expect(overlay.target!.onScreen).toBe(true);
     expect(overlay.target!.locked).toBe(true);
@@ -107,6 +115,7 @@ describe('Wave 19C Prologue HUD parity (target, aim lock, bomb sight, waypoint)'
     state.mission.stateLabel = 'Desativar Apoio';
     const truckCam = cameraLookingAt({ x: 0, y: 95, z: 1630 }, truck);
     const truckOverlay = buildPrologueHudOverlay(state, combat, flow, truckCam, 1280, 720, 0, false);
+    expect(truckOverlay.task).toEqual({ label: 'Desativar caminhões', detail: '0/2' });
     expect(truckOverlay.target?.label).toBe('CAMINHÃO');
     expect(truckOverlay.aimLock).toBeNull();
 
@@ -115,11 +124,12 @@ describe('Wave 19C Prologue HUD parity (target, aim lock, bomb sight, waypoint)'
     state.mission.stateLabel = 'Ataque ao Depósito';
     const hangarCam = cameraLookingAt({ x: 0, y: 150, z: 1650 }, hangar);
     const hangarOverlay = buildPrologueHudOverlay(state, combat, flow, hangarCam, 1280, 720, 0, false);
+    expect(hangarOverlay.task).toEqual({ label: 'Bombardear o depósito', detail: '0/1' });
     expect(hangarOverlay.target?.label).toBe('DEPÓSITO');
     expect(hangarOverlay.target?.onScreen).toBe(true);
   });
 
-  it('predicts the bomb sight on target when a released bomb will land on the munitions depot', () => {
+  it('recommends a depot drop only during a legal Suzzara bombing pass', () => {
     const combat = createPrologueCombatState();
     const flow = createPrologueFlowState();
     flow.phase = 'HANGAR_ATTACK';
@@ -137,13 +147,32 @@ describe('Wave 19C Prologue HUD parity (target, aim lock, bomb sight, waypoint)'
     const state = airState(hangar.x, 140, releaseZ);
     state.mission.stateLabel = 'Ataque ao Depósito';
     const camera = cameraLookingAt({ x: hangar.x, y: 145, z: releaseZ - 10 }, { x: hangar.x, y: 0, z: hangar.z });
-    const overlay = buildPrologueHudOverlay(state, combat, flow, camera, 1280, 720, 0, false);
+    const build = () => buildPrologueHudOverlay(state, combat, flow, camera, 1280, 720, 0);
+    const overlay = build();
     expect(overlay.bombSight).not.toBeNull();
     expect(overlay.bombSight!.onTarget).toBe(true);
     expect(overlay.bombSight!.released).toBe(false);
+    expect(bombReleaseReady(overlay.bombSight)).toBe(true);
     expect(overlay.target?.label).toBe('DEPÓSITO');
     // Bomb sight label near target center suppresses duplicate target label.
     expect(overlay.target?.labelHidden).toBe(true);
+
+    flow.phase = 'DISABLE_SUPPORT';
+    expect(build().bombSight).toBeNull();
+    flow.phase = 'HANGAR_ATTACK';
+    state.player.altitudeAgl = PROLOGUE_CONFIG.minBombReleaseAgl - 1;
+    const blocked = build();
+    expect(blocked.bombSight?.onTarget).toBe(true);
+    expect(bombReleaseReady(blocked.bombSight)).toBe(false);
+    expect(blocked.tip?.text).toContain('SUBA');
+    state.player.altitudeAgl = PROLOGUE_CONFIG.minBombReleaseAgl;
+    expect(bombReleaseReady(build().bombSight)).toBe(true);
+    stepPrologueCombat(state, combat, { fire: false, bomb: true }, FIXED_DT, createRng(1),
+      { onPlayerDamage: () => {} }, false, flow.phase);
+    const released = build();
+    expect(released.bombSight?.released).toBe(true);
+    expect(bombReleaseReady(released.bombSight)).toBe(false);
+    expect(bombSightLabelText(released.bombSight!)).toBe('EM VOO');
   });
 
   it('hides the target/aim/bomb markers once the blast beat removes player control', () => {

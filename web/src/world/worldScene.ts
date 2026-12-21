@@ -12,6 +12,7 @@ import { CombatVisuals } from './combatVisuals.ts';
 import { createCountryside } from './countryside.ts';
 import { createP47Proxy } from './p47Proxy.ts';
 import { createPiaveRiverAndBridge, updatePiaveWater } from './piave.ts';
+import { preparePiaveBatch } from './piaveStatic.ts';
 import {
   createDolomitesRing,
   createEmptyWorldPropPlacements,
@@ -142,6 +143,7 @@ export class PoValleyWorldScene {
     this.sunLight.shadow.camera.bottom = -half;
     this.sunLight.shadow.camera.near = 10;
     this.sunLight.shadow.camera.far = 420;
+    this.sunLight.shadow.camera.updateProjectionMatrix();
     this.sunLight.shadow.bias = -0.0005;
     this.sunLight.shadow.normalBias = 0.04;
     this.scene.add(this.sunLight);
@@ -214,10 +216,31 @@ export class PoValleyWorldScene {
     const countrysideGroup = createCountryside(propPlacements);
     this.piaveRoot.add(countrysideGroup);
     // Build roads + yards + crooked viottoli and foliage after all building placements are collected.
-    this.piaveRoot.add(createWindingRoads(propPlacements));
-    this.piaveRoot.add(createAutumnFoliage(propPlacements));
-    this.piaveGroup = createPiaveRiverAndBridge(assetLoader, sunDir);
-    this.piaveRoot.add(this.piaveGroup);
+    const roads = createWindingRoads(propPlacements);
+    this.piaveRoot.add(roads);
+    const batches: ReturnType<typeof preparePiaveBatch>[] = [];
+    const register = (mesh: THREE.InstancedMesh) => {
+      batches.push(preparePiaveBatch(mesh));
+    };
+    this.piaveGroup = createPiaveRiverAndBridge(assetLoader, sunDir, register);
+    const ribbon = this.piaveGroup.getObjectByName('piave_river_ribbon')!;
+    const foliage = createAutumnFoliage(propPlacements, [roads, ribbon]);
+    this.piaveRoot.add(foliage, this.piaveGroup);
+    for (const mesh of foliage.children) {
+      if (mesh instanceof THREE.InstancedMesh) batches.push(preparePiaveBatch(mesh, 160));
+    }
+
+    const view = new THREE.Frustum();
+    const projection = new THREE.Matrix4();
+    this.scene.onBeforeRender = (renderer, _scene, camera) => {
+      if (!this.piaveRoot.visible) return;
+      view.setFromProjectionMatrix(projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+      const shadow = this.sunLight.shadow;
+      const casts = renderer.shadowMap.enabled && this.sunLight.castShadow;
+      if (casts) shadow.updateMatrices(this.sunLight);
+      const light = casts ? shadow.getFrustum() : null;
+      for (const update of batches) update(view, light);
+    };
 
     const instancedScenery = new THREE.Group();
     instancedScenery.name = 'world_instanced_scenery';
@@ -231,10 +254,11 @@ export class PoValleyWorldScene {
           name: `scenery_${key}`,
           castShadow: true,
           receiveShadow: true,
-          frustumCulled: false,
+          frustumCulled: true,
           matteClamp: true,
           onLoaded: (mesh) => {
             applyValleyMist(mesh.material);
+            register(mesh);
           },
         }),
       );
