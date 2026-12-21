@@ -337,8 +337,11 @@ Documentação: [`docs/PLANO_CHECKPOINTS.md`](./docs/PLANO_CHECKPOINTS.md) (arqu
 ## Versão para navegador (Three.js)
 
 - [x] Prévia de 21/12/2026 aprovada para publicação. A campanha inclui o prólogo em Suzzara, o treinamento em Suffolk e a missão da Ponte do Piave. A prévia inclui os ajustes de horizonte em Suffolk, a indicação de bombardeio no celular e as três narrações revisadas.
-- [ ] Publicar a versão aprovada em produção e verificar o jogo publicado.
-- [ ] Em uma etapa posterior, refinar as mecânicas compartilhadas entre os capítulos e dar continuidade ao polimento de Piave.
+- [x] Publicar e verificar a primeira versão para navegador. A PR #1 foi integrada em `44d1c67`.
+- [x] Refinar as mecânicas compartilhadas entre Suzzara, Suffolk e Piave. Os três capítulos agora mostram uma tarefa por vez no HUD, exibem o progresso na pausa e ajustam as indicações ao controle em uso. O rádio preserva a fala em curso, e o aviso de som mudo fica oculto durante o voo por toque.
+- [x] Polir a Ponte do Piave na versão para navegador. A prévia privada aprovada em 21/12/2026 inclui ajustes nas margens e na vegetação, no desenho do cenário e na orientação de bombardeio. O marcador da ponte permanece visível na aproximação.
+- [x] Verificar a versão candidata do Piave (`de8f30b71b8bc25c7cb590f6e7e6a2b4cd846c03`). A rodada de QA passou 439 testes em 50 arquivos e gerou os builds de produção e QA. No Chromium, os testes por toque em 640 × 320 e 844 × 390 confirmaram a pausa, as legendas e a volta da tarefa após a fala. A campanha por toque chegou ao debriefing com impactos nos dois pilares. O commit corresponde aos 278 arquivos do manifesto congelado.
+- [ ] Publicar o polimento do Piave em produção e verificar a versão publicada. A verificação em celular físico, a escuta do áudio e a checagem isolada de tipos seguem pendentes.
 
 ---
 
@@ -369,6 +372,8 @@ A direção de arte do projeto segue o estilo **low-poly de alto contraste**:
 > [!NOTE]
 > **Progresso atual:** Fase 14 em andamento — Estado 1 (Decolagem) implementado. Missão 1 tem design document dedicado em `docs/MISSAO1_DESIGN.md` com 8 estados sequenciais. Checkpoints & Save v1 concluído e auditado — 4 checkpoints, save em disco, Continuar, **576 checks em 8 suítes** e correções pós-auditoria (persistência de morte/campanha, campanha encerrada, validação estrita/read-back, F6 em todos os caminhos, `restore_flags` testado), evidências em `docs/EVIDENCIA_CHECKPOINTS.md`. A segunda auditoria fechou N1–N4. Docs de arquitetura/tasks em `docs/PLANO_CHECKPOINTS.md` e `docs/TASKS_CHECKPOINTS.md`.
 >
-> **Próximo passo:** implementar os Estados 2–8 da missão.
+> **Próximo passo no Godot:** implementar os Estados 2–8 da missão.
 >
-> **Commits mais recentes da branch:** `e9fea17` (piave checkpoint), `74b039b` (reorganização) e `bba624b` (checkpoints para debug). Nenhum commit novo foi feito nesta entrega.
+> **Referências do Godot:** `e9fea17` (checkpoint do Piave), `74b039b` (reorganização) e `bba624b` (checkpoints para debug).
+>
+> **Navegador:** polimento do Piave aprovado na prévia privada e registrado em `de8f30b71b8bc25c7cb590f6e7e6a2b4cd846c03`. Integração e verificação em produção pendentes.
