@@ -227,6 +227,111 @@
   background: #0d1115;
 }
 
+.cutscene-art {
+  position: absolute;
+  inset: 0;
+}
+
+.briefing-cutscene.is-tactical-plate .cutscene-stage {
+  top: calc(max(12px, env(safe-area-inset-top)) + 52px);
+  bottom: calc(max(16px, env(safe-area-inset-bottom)) + 72px);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(220px, 30vw, 280px);
+  gap: 14px;
+  padding-inline: max(16px, env(safe-area-inset-left)) max(16px, env(safe-area-inset-right));
+}
+
+.flashback-cutscene.is-tactical-plate .cutscene-stage {
+  top: calc(max(12px, env(safe-area-inset-top)) + 106px);
+}
+
+.briefing-cutscene.is-tactical-plate .cutscene-plate {
+  object-fit: contain;
+  animation: none;
+  transform: none;
+}
+
+.is-tactical-plate .cutscene-art {
+  position: relative;
+}
+
+.cutscene-tactical-key {
+  align-self: center;
+  max-height: 100%;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 10px 12px;
+  border-left: 2px solid #e0b020;
+  background: #181f26;
+  color: #f0e8d2;
+  font-size: 15px;
+  line-height: 1.35;
+  cursor: auto;
+  touch-action: pan-y;
+}
+
+.cutscene-tactical-key h2 {
+  margin: 0 0 6px;
+  color: #f2c94c;
+  font-size: inherit;
+}
+
+.cutscene-tactical-key ul {
+  margin: 0;
+  padding-inline-start: 1.15em;
+}
+
+.cutscene-tactical-key li + li {
+  margin-top: 3px;
+}
+
+@media (max-width: 600px) {
+  .briefing-cutscene.is-tactical-plate:not([hidden]) {
+    display: flex;
+    flex-direction: column;
+    padding-top: calc(max(12px, env(safe-area-inset-top)) + 52px);
+  }
+
+  .flashback-cutscene.is-tactical-plate {
+    padding-top: calc(max(12px, env(safe-area-inset-top)) + 72px);
+  }
+
+  .briefing-cutscene.is-tactical-plate:not([hidden]) .cutscene-stage {
+    position: relative;
+    top: auto;
+    bottom: auto;
+    flex: 1;
+    min-height: 0;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(0, 56%);
+    gap: 6px;
+  }
+
+  .briefing-cutscene.is-tactical-plate .cutscene-bottom,
+  .briefing-cutscene.is-tactical-plate .cutscene-stamp {
+    position: static;
+    margin-inline: max(16px, env(safe-area-inset-left)) max(16px, env(safe-area-inset-right));
+  }
+
+  .briefing-cutscene.is-tactical-plate .cutscene-bottom {
+    flex: 0 0 auto;
+    margin-top: 6px;
+    margin-bottom: max(12px, env(safe-area-inset-bottom));
+  }
+
+  .is-tactical-plate .cutscene-caption {
+    display: block;
+    -webkit-line-clamp: unset;
+    overflow: visible;
+  }
+
+  .cutscene-tactical-key {
+    align-self: end;
+    font-size: 14px;
+  }
+}
+
 .cutscene-plate {
   position: absolute;
   inset: 0;
@@ -274,6 +379,10 @@
     linear-gradient(to top, rgba(14, 18, 22, 0.94) 0%, rgba(14, 18, 22, 0.68) 26%, transparent 56%);
 }
 
+.is-tactical-plate .cutscene-vignette {
+  background: none;
+}
+
 .cutscene-topbar {
   position: absolute;
   top: max(12px, env(safe-area-inset-top));
@@ -284,6 +393,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  min-width: 0;
 }
 
 .cutscene-eyebrow {
@@ -300,6 +410,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  flex: 0 0 auto;
 }
 
 .cutscene-dot {
@@ -323,6 +434,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  flex: 0 0 auto;
 }
 
 .cutscene-ctrl-btn {
@@ -1010,7 +1122,9 @@
 }
 
 .pause-card {
-  max-width: 440px;
+  max-width: 520px;
+  max-height: 100%;
+  overflow-y: auto;
   margin-top: auto;
   margin-bottom: auto;
   border-color: #e0b020;
@@ -1053,8 +1167,8 @@
 .pause-actions {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  margin-top: 14px;
+  gap: 8px;
+  margin-top: 12px;
 }
 
 .pause-actions .screen-btn {
@@ -1069,6 +1183,25 @@
   font-size: 10px;
   letter-spacing: 0.18em;
   color: #8e8876;
+}
+
+@media (max-height: 760px) {
+  .pause-card {
+    padding-block: 12px;
+  }
+
+  .pause-card .screen-rule {
+    margin-block: 8px;
+  }
+
+  .pause-actions {
+    gap: 5px;
+  }
+
+  .pause-actions .screen-btn {
+    min-height: 40px;
+    padding-block: 6px;
+  }
 }
 
 @media (max-width: 820px), (max-height: 600px) {
@@ -1266,5 +1399,462 @@
     margin-top: 6px;
     padding: 5px 8px;
     font-size: 9px;
+  }
+}
+
+/* ---------- Sprint 2: emblems & flashback cutscene ("A Vida Num Instante") ---------- */
+
+.cutscene-eyebrow--emblems {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.cutscene-eyebrow--emblems > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cutscene-mini-emblem {
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+  flex: 0 0 auto;
+}
+
+.cutscene-mini-flag {
+  width: 28px;
+  height: 18px;
+  object-fit: cover;
+  border: 1px solid rgba(230, 222, 200, 0.55);
+  flex: 0 0 auto;
+}
+
+.briefing-card {
+  position: relative;
+}
+
+.briefing-card-emblem {
+  position: absolute;
+  top: 12px;
+  right: 16px;
+  width: 56px;
+  height: 56px;
+  object-fit: contain;
+  pointer-events: none;
+  opacity: 0.94;
+}
+
+.briefing-card .briefing-header-row {
+  padding-right: 66px;
+}
+
+.briefing-card .screen-eyebrow {
+  max-width: calc(100% - 68px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.screen--flashback {
+  padding: 0;
+  overflow: hidden;
+  background: #0d1115;
+}
+
+.screen--flashback.is-visible {
+  display: flex;
+}
+
+.flashback-cutscene {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  cursor: pointer;
+  background: #0d1115;
+}
+
+.flashback-cutscene[data-slide="0"] .cutscene-plate.is-active {
+  transition: none;
+}
+
+.screen--flashback .cutscene-topbar {
+  align-items: flex-start;
+}
+
+.flashback-top-left {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+  max-width: min(46vw, 520px);
+}
+
+.flashback-badge {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px 4px 6px;
+  border: 1px solid rgba(230, 222, 200, 0.42);
+  border-radius: 999px;
+  background: rgba(20, 25, 30, 0.8);
+  max-width: 100%;
+  min-width: 0;
+}
+
+.flashback-badge-emblem {
+  width: 64px;
+  height: 64px;
+  object-fit: contain;
+  flex: 0 0 auto;
+}
+
+.flashback-badge-flag {
+  width: 28px;
+  height: 18px;
+  object-fit: cover;
+  border: 1px solid rgba(230, 222, 200, 0.5);
+  flex: 0 0 auto;
+}
+
+.flashback-badge-flag[hidden] {
+  display: none;
+}
+
+.flashback-badge-label {
+  font-family: var(--font-display, 'Arial Narrow', sans-serif);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: #f0e8d2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.flashback-chapter {
+  position: static;
+  margin-left: 2px;
+  font-family: var(--font-display, 'Arial Narrow', sans-serif);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.26em;
+  color: #e0b020;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.85);
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.flashback-title-card {
+  position: absolute;
+  left: 50%;
+  top: 36%;
+  transform: translate(-50%, -50%) rotate(-1.5deg);
+  z-index: 4;
+  padding: 10px 22px;
+  border: 2px solid #e0b020;
+  background: rgba(20, 25, 30, 0.86);
+  color: #f0e8d2;
+  font-family: var(--font-display, 'Arial Narrow', sans-serif);
+  font-size: clamp(18px, 3vw, 34px);
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-align: center;
+  text-transform: uppercase;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.6);
+  pointer-events: none;
+}
+
+.flashback-title-card[hidden] {
+  display: none;
+}
+
+.screen--flashback .cutscene-bottom {
+  padding-bottom: 12px;
+}
+
+.screen--flashback .cutscene-caption {
+  display: block;
+  -webkit-line-clamp: unset;
+  overflow: visible;
+}
+
+.screen--flashback .cutscene-stamp {
+  bottom: max(128px, calc(env(safe-area-inset-bottom) + 116px));
+}
+
+.briefing-cutscene.is-tactical-plate .cutscene-stamp {
+  top: auto;
+  left: max(20px, env(safe-area-inset-left));
+  bottom: calc(max(16px, env(safe-area-inset-bottom)) + 54px);
+  transform: none;
+  animation: none;
+  border: 0;
+  padding: 0;
+  background: none;
+  box-shadow: none;
+  color: #e0b020;
+  font-size: 11px;
+}
+
+@media (max-width: 900px), (max-height: 560px) {
+  .briefing-card-emblem {
+    width: 44px;
+    height: 44px;
+    top: 8px;
+    right: 10px;
+  }
+
+  .briefing-card .briefing-header-row {
+    padding-right: 46px;
+  }
+
+  .briefing-card .screen-eyebrow {
+    max-width: calc(100% - 52px);
+  }
+
+  .cutscene-mini-emblem {
+    width: 24px;
+    height: 24px;
+  }
+
+  .flashback-top-left {
+    max-width: 42vw;
+    gap: 4px;
+  }
+
+  .flashback-cutscene.is-tactical-plate .cutscene-stage {
+    top: calc(max(12px, env(safe-area-inset-top)) + 72px);
+  }
+
+  .flashback-badge {
+    padding: 2px 8px 2px 4px;
+    max-width: 100%;
+  }
+
+  .flashback-badge-emblem {
+    width: 38px;
+    height: 38px;
+  }
+
+  .flashback-badge-label {
+    font-size: 9px;
+    letter-spacing: 0.1em;
+  }
+
+  .flashback-chapter {
+    font-size: 10px;
+    letter-spacing: 0.18em;
+  }
+
+  .flashback-title-card {
+    top: 34%;
+    font-size: 16px;
+    padding: 6px 12px;
+  }
+
+  .screen--flashback .cutscene-stamp {
+    bottom: max(92px, calc(env(safe-area-inset-bottom) + 84px));
+  }
+
+  .screen--flashback .cutscene-dots {
+    display: none;
+  }
+
+  .screen--flashback .cutscene-caption {
+    font-size: 14px;
+  }
+}
+
+/* ---------- Suffolk tutorial debrief ---------- */
+
+.tutorial-debrief-card {
+  max-width: 760px;
+}
+
+.tutorial-learned {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid rgba(230, 222, 200, 0.22);
+  background: rgba(20, 25, 30, 0.55);
+}
+
+.tutorial-learned-title {
+  font-family: var(--font-display, 'Arial Narrow', sans-serif);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.2em;
+  color: #e0b020;
+  margin-bottom: 6px;
+}
+
+.tutorial-learned-row {
+  font-size: 12px;
+  line-height: 1.45;
+  color: #e6dec8;
+}
+
+@media (max-width: 900px), (max-height: 560px) {
+  .tutorial-learned {
+    margin-top: 6px;
+    padding: 6px 8px;
+    max-height: 86px;
+    overflow-y: auto;
+  }
+
+  .tutorial-learned-row {
+    font-size: 10.5px;
+    line-height: 1.35;
+  }
+
+  .tutorial-debrief-card .debrief-result {
+    margin-top: 6px;
+    font-size: 11px;
+  }
+}
+
+/* ---------- Wave 19C: identity emblems (menu, debrief) & chapter misc ---------- */
+
+.menu-header-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.menu-emblem {
+  width: 72px;
+  height: 72px;
+  object-fit: contain;
+  flex: 0 0 auto;
+  filter: drop-shadow(0 3px 6px rgba(0, 0, 0, 0.45));
+}
+
+.menu-header-text {
+  min-width: 0;
+}
+
+.menu-tagline-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.menu-flag {
+  width: 28px;
+  height: 18px;
+  object-fit: cover;
+  border: 1px solid rgba(230, 222, 200, 0.5);
+  flex: 0 0 auto;
+}
+
+.menu-fab {
+  width: 22px;
+  height: 22px;
+  object-fit: contain;
+  flex: 0 0 auto;
+}
+
+.menu-tagline-row .menu-tagline {
+  margin-top: 0;
+}
+
+.debrief-heading-block {
+  min-width: 0;
+  flex: 1;
+}
+
+.debrief-heading-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.debrief-emblem {
+  width: 60px;
+  height: 60px;
+  object-fit: contain;
+  flex: 0 0 auto;
+}
+
+.debrief-pilot-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 3px 8px;
+  border: 1px solid rgba(230, 222, 200, 0.32);
+  background: rgba(16, 21, 26, 0.55);
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  color: #c7bfa8;
+}
+
+.debrief-flag {
+  width: 20px;
+  height: 13px;
+  object-fit: cover;
+  border: 1px solid rgba(230, 222, 200, 0.5);
+  flex: 0 0 auto;
+}
+
+@media (max-width: 900px), (max-height: 560px) {
+  .menu-emblem {
+    width: 54px;
+    height: 54px;
+  }
+
+  .menu-header-row {
+    gap: 10px;
+  }
+
+  .menu-tagline-row {
+    margin-top: 3px;
+    gap: 6px;
+  }
+
+  .menu-actions {
+    margin-top: 12px;
+    gap: 7px;
+  }
+
+  .menu-actions .screen-btn {
+    min-height: 34px;
+    padding: 5px 12px;
+    font-size: 13px;
+  }
+
+  .menu-card .screen-rule {
+    margin: 8px 0;
+  }
+
+  .menu-footer {
+    margin-top: 10px;
+  }
+
+  .debrief-emblem {
+    width: 40px;
+    height: 40px;
+  }
+
+  .debrief-heading-row {
+    gap: 8px;
+  }
+
+  .debrief-pilot-badge {
+    margin-top: 3px;
+    padding: 2px 6px;
+    font-size: 8.5px;
+  }
+
+  .debrief-flag {
+    width: 16px;
+    height: 11px;
   }
 }

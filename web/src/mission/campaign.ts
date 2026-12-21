@@ -1,7 +1,15 @@
 import { WORLD_CONFIG } from '../core/config.ts';
 import type { GameState } from '../core/state.ts';
-import { MISSIONS, PILOTS, findMissionIndex, getMissionDef } from './catalog.ts';
-import { CheckpointRegistry, type CheckpointDef } from './checkpoints.ts';
+import {
+  MISSION_ID_PIAVE,
+  PILOTS,
+  findMissionIndex,
+  getMissionDefById,
+  type ChapterId,
+} from './catalog.ts';
+import { getChapter, getChapterForMissionId, setChapter } from './chapter.ts';
+import { checkpointBelongsToChapter, resolveCheckpointDef } from './checkpointResolver.ts';
+import type { CheckpointDef } from './checkpoints.ts';
 import {
   SAVE_VERSION,
   cloneProgress,
@@ -41,7 +49,7 @@ export function cloneObjectives(obj: SaveObjectivesV1): SaveObjectivesV1 {
 }
 
 export function initObjectives(state: GameState): void {
-  const def = getMissionDef(state.mission.missionIndex);
+  const def = getMissionDefById(getChapter(state));
   const progress: Record<string, number> = {};
   if (def) {
     for (const objective of def.objectives) progress[objective.id] = 0;
@@ -95,7 +103,7 @@ export function clearPendingCheckpoint(state: GameState): void {
   state.mission.hasPendingRestore = false;
 }
 
-export function startCampaign(state: GameState): void {
+export function startCampaign(state: GameState, chapterId: ChapterId = MISSION_ID_PIAVE): void {
   const m = state.mission;
   m.pilotIndex = 0;
   m.pilotsRemaining = WORLD_CONFIG.mission.totalPilots;
@@ -106,6 +114,7 @@ export function startCampaign(state: GameState): void {
   m.deathsAtCheckpoint = 0;
   m.deathsTotal = 0;
   m.campaignStarted = true;
+  setChapter(state, chapterId);
   clearPendingCheckpoint(state);
 }
 
@@ -118,10 +127,14 @@ export function startMission(state: GameState, options: { preserveObjectives?: b
   if (!options.preserveObjectives) initObjectives(state);
 }
 
-/** Only New Game clears the save: deleteSave() then startCampaign(). */
-export function startNewGame(state: GameState, saveManager: SaveManager): void {
+/** Only New Game clears the save: deleteSave() then startCampaign(). Defaults to Piave direct-run. */
+export function startNewGame(
+  state: GameState,
+  saveManager: SaveManager,
+  chapterId: ChapterId = MISSION_ID_PIAVE,
+): void {
   saveManager.deleteSave();
-  startCampaign(state);
+  startCampaign(state, chapterId);
   refreshSaveRuntime(state, saveManager);
 }
 
@@ -129,10 +142,13 @@ export function applySave(state: GameState, snapshot: SaveSnapshotV1): boolean {
   if (snapshot.campaign.completed === true) return false;
   const missionIdx = findMissionIndex(snapshot.mission_id);
   if (missionIdx < 0) return false;
-  const def = CheckpointRegistry.getById(snapshot.checkpoint_id);
+  const def = resolveCheckpointDef(snapshot.checkpoint_id);
   if (!def || !def.enabled) return false;
   const m = state.mission;
-  m.missionIndex = missionIdx;
+  const chapter = getChapterForMissionId(snapshot.mission_id);
+  if (!checkpointBelongsToChapter(snapshot.checkpoint_id, chapter)) return false;
+  setChapter(state, chapter);
+  m.missionIndex = snapshot.campaign.mission_index;
   m.pilotIndex = snapshot.campaign.pilot_index;
   m.pilotsRemaining = getRemainingPilots(state);
   m.score = snapshot.campaign.score;
@@ -168,7 +184,7 @@ export function checkpointDeath(state: GameState): boolean {
 }
 
 export function reportObjective(state: GameState, type: string): boolean {
-  const def = getMissionDef(state.mission.missionIndex);
+  const def = getMissionDefById(getChapter(state));
   if (!def) return false;
   const m = state.mission;
   for (const objective of def.objectives) {
@@ -226,7 +242,7 @@ export function buildSnapshot(
   const m = state.mission;
   return {
     version: SAVE_VERSION,
-    mission_id: MISSIONS[m.missionIndex]?.id ?? 'piave',
+    mission_id: getChapter(state),
     checkpoint_id: checkpoint.id,
     state: checkpoint.stateIndex,
     player: {
@@ -287,8 +303,9 @@ export function saveCheckpoint(
 ): boolean {
   const m = state.mission;
   if (!m.campaignStarted) return false;
-  const def = CheckpointRegistry.getById(checkpointId);
+  const def = resolveCheckpointDef(checkpointId);
   if (!def || !def.enabled || !def.savable) return false;
+  if (!checkpointBelongsToChapter(checkpointId, getChapter(state))) return false;
   m.deathsAtCheckpoint = 0;
   const savedAt = saveManager.nowSeconds();
   const snapshot = buildSnapshot(state, def, savedAt, progress);
@@ -302,7 +319,7 @@ export function persistDeathState(state: GameState, saveManager: SaveManager): b
   const m = state.mission;
   if (!m.campaignStarted) return false;
   const existing = saveManager.loadSave(true);
-  if (!existing) return false;
+  if (!existing || existing.mission_id !== getChapter(state)) return false;
   const savedAt = saveManager.nowSeconds();
   const updated: SaveSnapshotV1 = {
     ...cloneSnapshot(existing),
@@ -328,7 +345,49 @@ export function prepareDeathSnapshot(snapshot: SaveSnapshotV1): SaveSnapshotV1 {
 }
 
 export function completeMission(state: GameState): void {
-  state.mission.missionIndex += 1;
+  // Only Piave closes the campaign (legacy missionIndex 0 -> 1); earlier chapters hand off.
+  if (getChapter(state) === MISSION_ID_PIAVE) state.mission.missionIndex += 1;
+}
+
+/**
+ * One-shot chapter boundary write (e.g. Prologue flashback end/skip -> Suffolk briefing).
+ * Switches the active chapter to the destination and saves its briefing checkpoint once.
+ */
+export function persistChapterBoundary(
+  state: GameState,
+  saveManager: SaveManager,
+  chapterId: ChapterId,
+  checkpointId: string,
+): boolean {
+  const m = state.mission;
+  if (!m.campaignStarted) return false;
+  if (!checkpointBelongsToChapter(checkpointId, chapterId)) return false;
+  const def = resolveCheckpointDef(checkpointId);
+  if (!def || !def.enabled || !def.savable) return false;
+  const prevChapter = getChapter(state);
+  if (prevChapter === chapterId) {
+    // Boundary already persisted for this chapter.
+    return false;
+  }
+  setChapter(state, chapterId);
+  m.checkpointId = def.id;
+  m.checkpointLabel = def.displayName;
+  m.deathsAtCheckpoint = 0;
+  const savedAt = saveManager.nowSeconds();
+  const snapshot = buildSnapshot(state, def, savedAt, null);
+  snapshot.player = {
+    position: [def.spawnPosition.x, def.spawnPosition.y, def.spawnPosition.z],
+    rotation: [def.spawnRotationDeg.x, def.spawnRotationDeg.y, def.spawnRotationDeg.z],
+    speed: def.spawnSpeed,
+    health: WORLD_CONFIG.mission.maxHealth,
+  };
+  const ok = saveManager.saveSnapshot(snapshot);
+  if (!ok) {
+    setChapter(state, prevChapter);
+    return false;
+  }
+  recordWrite(state, saveManager, ok, savedAt);
+  return true;
 }
 
 /** Victory terminal: writes a closed-campaign snapshot; file stays on disk but is not resumable. */
@@ -341,7 +400,7 @@ export function persistMissionComplete(
   if (!m.campaignStarted) return false;
   const checkpointId = m.checkpointId || 'takeoff';
   const def =
-    CheckpointRegistry.getById(checkpointId) ?? CheckpointRegistry.getById('takeoff')!;
+    resolveCheckpointDef(checkpointId) ?? resolveCheckpointDef('takeoff')!;
   const savedAt = saveManager.nowSeconds();
   const snapshot = buildSnapshot(state, def, savedAt, progress);
   snapshot.campaign.mission_index = m.missionIndex;

@@ -2,6 +2,7 @@ import type * as THREE from 'three';
 import { snapshotPlayerPrevious, type GameState, type SimulationHooks } from '../core/state.ts';
 import type { CheckpointHudView } from '../mission/session.ts';
 import { readGlEnvironmentInfo } from '../render/renderer.ts';
+import type { TheatreId } from '../world/theatreHeights.ts';
 import { DebugOverlay } from './overlay.ts';
 import { QA_STORAGE_KEY, StatsTracker, type QaBridge } from './stats.ts';
 
@@ -12,6 +13,8 @@ export interface DebugInstallContext {
   snapCamera: () => void;
   getCheckpointHud?: () => CheckpointHudView;
   setAtmosphereEnabled?: (enabled: boolean) => void;
+  setTheatre?: (theatre: TheatreId) => void;
+  triggerPrologueBlast?: () => void;
 }
 
 export interface DebugHandle {
@@ -22,8 +25,13 @@ export interface DebugHandle {
 
 export function installDebug(ctx: DebugInstallContext): DebugHandle {
   const glInfo = readGlEnvironmentInfo(ctx.renderer);
-  if (new URLSearchParams(location.search).get('fx') === 'mist-off') {
+  const params = new URLSearchParams(location.search);
+  if (params.get('fx') === 'mist-off') {
     ctx.setAtmosphereEnabled?.(false);
+  }
+  const previewTheatre = params.get('theatre');
+  if (previewTheatre === 'prologue' || previewTheatre === 'suffolk' || previewTheatre === 'piave') {
+    ctx.setTheatre?.(previewTheatre);
   }
   const tracker = new StatsTracker({
     glVendor: glInfo.glVendor,
@@ -93,6 +101,8 @@ export function installDebug(ctx: DebugInstallContext): DebugHandle {
     triggerRecon: () => ctx.hooks.onTriggerRecon?.() ?? false,
     skipCutscene: () => ctx.hooks.onSkipCutscene?.() ?? false,
     showSlide: (index: number) => ctx.hooks.onShowSlide?.(index) ?? false,
+    setTheatre: (theatre: TheatreId) => ctx.setTheatre?.(theatre),
+    triggerPrologueBlast: () => ctx.triggerPrologueBlast?.(),
     storageKey: QA_STORAGE_KEY,
   };
 

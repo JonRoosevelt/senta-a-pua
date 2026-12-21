@@ -124,6 +124,8 @@ export interface QaBridge {
   triggerRecon?: () => boolean;
   skipCutscene?: () => boolean;
   showSlide?: (index: number) => boolean;
+  setTheatre?: (theatre: 'prologue' | 'suffolk' | 'piave') => void;
+  triggerPrologueBlast?: () => void;
   storageKey: string;
 }
 

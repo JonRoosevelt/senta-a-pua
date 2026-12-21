@@ -516,6 +516,7 @@ export class CombatVisuals {
   private readonly fireCores: THREE.InstancedMesh;
   private readonly smokePuffs: THREE.InstancedMesh;
   private readonly emberSparks: THREE.InstancedMesh;
+  private readonly piaveEntitiesGroup = new THREE.Group();
   private readonly flakGuns: THREE.InstancedMesh;
   private readonly flakBunkers: THREE.InstancedMesh;
   private readonly trainLoco: THREE.InstancedMesh;
@@ -684,6 +685,9 @@ export class CombatVisuals {
     this.initInstanceColors(this.emberSparks);
     scene.add(this.emberSparks);
 
+    this.piaveEntitiesGroup.name = 'piave_combat_entities';
+    scene.add(this.piaveEntitiesGroup);
+
     const gunMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
       flatShading: true,
@@ -711,7 +715,7 @@ export class CombatVisuals {
       this.flakHidden.push(false);
     }
     this.flakGuns.instanceMatrix.needsUpdate = true;
-    scene.add(this.flakGuns);
+    this.piaveEntitiesGroup.add(this.flakGuns);
 
     this.flakBunkers = new THREE.InstancedMesh(
       createFlakBunkerGeometry(),
@@ -734,12 +738,12 @@ export class CombatVisuals {
       this.flakBunkers.setMatrixAt(i, tmpObj.matrix);
     }
     this.flakBunkers.instanceMatrix.needsUpdate = true;
-    scene.add(this.flakBunkers);
+    this.piaveEntitiesGroup.add(this.flakBunkers);
 
     this.trainLoco = new THREE.InstancedMesh(createLocoGeometry(), gunMat, 1);
     this.trainLoco.frustumCulled = false;
     this.zeroAll(this.trainLoco);
-    scene.add(this.trainLoco);
+    this.piaveEntitiesGroup.add(this.trainLoco);
 
     this.trainBoxcars = new THREE.InstancedMesh(
       createBoxcarGeometry(),
@@ -748,12 +752,12 @@ export class CombatVisuals {
     );
     this.trainBoxcars.frustumCulled = false;
     this.zeroAll(this.trainBoxcars);
-    scene.add(this.trainBoxcars);
+    this.piaveEntitiesGroup.add(this.trainBoxcars);
 
     this.trucks = new THREE.InstancedMesh(createTruckGeometry(), gunMat, TRUCKS_CONFIG.count);
     this.trucks.frustumCulled = false;
     this.zeroAll(this.trucks);
-    scene.add(this.trucks);
+    this.piaveEntitiesGroup.add(this.trucks);
 
     // Wingmen (Ala 2 & Ala 3) reuse the cached p47.glb template (zero extra texture VRAM).
     for (let i = 0; i < WINGMEN_CONFIG.defs.length; i += 1) {
@@ -803,10 +807,10 @@ export class CombatVisuals {
     this.bf109 = new THREE.Group();
     this.bf109.visible = false;
     this.bf109.add(this.bf109ProxyMesh);
-    scene.add(this.bf109);
+    this.piaveEntitiesGroup.add(this.bf109);
 
     if (assetLoader) {
-      this.wireGlbModels(scene, assetLoader);
+      this.wireGlbModels(assetLoader);
     }
 
     const pierObj = scene.getObjectByName('piave_bridge_piers');
@@ -820,7 +824,7 @@ export class CombatVisuals {
     }
   }
 
-  private wireGlbModels(scene: THREE.Scene, assetLoader: AssetLoader): void {
+  private wireGlbModels(assetLoader: AssetLoader): void {
     // Share the already-cached p47.glb template across Ala 2 & Ala 3 (zero extra VRAM).
     void assetLoader
       .loadAssetOrProxy('p47', () => new THREE.Group())
@@ -876,11 +880,11 @@ export class CombatVisuals {
           node.traverse((child) => {
             if (child instanceof THREE.Mesh) child.frustumCulled = false;
           });
-          scene.add(node);
+          this.piaveEntitiesGroup.add(node);
           nodes.push(node);
         }
         this.flakGlbNodes = nodes;
-        scene.remove(this.flakGuns);
+        this.piaveEntitiesGroup.remove(this.flakGuns);
         this.flakGuns.geometry.dispose();
       });
 
@@ -900,9 +904,9 @@ export class CombatVisuals {
           if (child instanceof THREE.Mesh) child.frustumCulled = false;
         });
         wrapper.add(loaded.object);
-        scene.add(wrapper);
+        this.piaveEntitiesGroup.add(wrapper);
         this.locoGlbNode = wrapper;
-        scene.remove(this.trainLoco);
+        this.piaveEntitiesGroup.remove(this.trainLoco);
         this.trainLoco.geometry.dispose();
       });
 
@@ -925,13 +929,18 @@ export class CombatVisuals {
             if (child instanceof THREE.Mesh) child.frustumCulled = false;
           });
           wrapper.add(model);
-          scene.add(wrapper);
+          this.piaveEntitiesGroup.add(wrapper);
           nodes.push(wrapper);
         }
         this.boxcarGlbNodes = nodes;
-        scene.remove(this.trainBoxcars);
+        this.piaveEntitiesGroup.remove(this.trainBoxcars);
         this.trainBoxcars.geometry.dispose();
       });
+  }
+
+  setPiaveEntitiesVisible(visible: boolean): void {
+    this.piaveEntitiesGroup.visible = visible;
+    this.smokePuffs.visible = visible;
   }
 
   private zeroAll(mesh: THREE.InstancedMesh): void {

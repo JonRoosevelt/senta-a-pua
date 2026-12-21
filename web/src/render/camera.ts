@@ -14,6 +14,7 @@ const MAX_ULTRAWIDE_HFOV_RAD = THREE.MathUtils.degToRad(90);
 
 export class ChaseCameraController {
   readonly camera: THREE.PerspectiveCamera;
+  private readonly pilotCamera = new THREE.PerspectiveCamera();
 
   private readonly followDistance = 12.2;
   private readonly followHeight = 4.0;
@@ -39,6 +40,14 @@ export class ChaseCameraController {
     this.updateProjection(Math.max(1, aspect), 1);
   }
 
+  pilotView(player: InterpolatedPlayerRender): THREE.PerspectiveCamera {
+    const eye = this.pilotCamera;
+    eye.copy(this.camera, false);
+    eye.position.set(player.pos.x, player.pos.y + 0.9, player.pos.z);
+    eye.quaternion.copy(this.quat);
+    return eye;
+  }
+
   getBaseFov(): number {
     return this.baseVfovDeg;
   }
@@ -50,9 +59,7 @@ export class ChaseCameraController {
     this.updateProjection(this.lastWidth, this.lastHeight);
   }
 
-  updateProjection(width: number, height: number): void {
-    this.lastWidth = Math.max(1, width);
-    this.lastHeight = Math.max(1, height);
+  private computeTargetFov(): number {
     const aspect = Math.max(0.4, this.lastWidth / this.lastHeight);
     // On ultra-wide mobile landscape (e.g. 2.16:1 iPhone), bound horizontal FOV to 90 deg
     // so perspective distortion does not stretch the P-47 wings horizontally.
@@ -63,6 +70,22 @@ export class ChaseCameraController {
       );
       targetFov = Math.max(44, Math.min(this.baseVfovDeg, clampedVfov));
     }
+    return targetFov;
+  }
+
+  private restoreBaseFov(): void {
+    const targetFov = this.computeTargetFov();
+    if (Math.abs(this.camera.fov - targetFov) > 1e-3) {
+      this.camera.fov = targetFov;
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
+  updateProjection(width: number, height: number): void {
+    this.lastWidth = Math.max(1, width);
+    this.lastHeight = Math.max(1, height);
+    const aspect = Math.max(0.4, this.lastWidth / this.lastHeight);
+    const targetFov = this.computeTargetFov();
 
     if (
       Math.abs(this.camera.aspect - aspect) > 1e-4 ||
@@ -75,6 +98,7 @@ export class ChaseCameraController {
   }
 
   snapToPlayer(player: InterpolatedPlayerRender): void {
+    this.restoreBaseFov();
     this.computeTargets(player);
     this.camera.position.copy(this.targetPos);
     this.camera.lookAt(this.lookPos);
@@ -88,6 +112,7 @@ export class ChaseCameraController {
     shakeIntensity = 0,
     override?: CameraOverride | null,
   ): void {
+    this.restoreBaseFov();
     this.computeTargets(player);
 
     if (!this.initialized) {

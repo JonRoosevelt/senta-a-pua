@@ -60,6 +60,7 @@ export interface HudTargetMarker {
   distanceM: number;
   locked: boolean;
   labelHidden: boolean;
+  label?: string;
 }
 
 export interface HudWorldBracket {
@@ -97,6 +98,7 @@ export interface HudBombSight {
   onTarget: boolean;
   released: boolean;
   timeSec: number;
+  showImpactDiamond?: boolean;
 }
 
 export interface HudLabelRect {
@@ -117,8 +119,10 @@ export function formatDistance(meters: number): string {
   return `${Math.max(0, Math.round(meters / 10) * 10)} m`;
 }
 
-export function targetLabelText(distanceM: number): string {
-  return `PONTE PIAVE · ${formatDistance(distanceM)}`;
+export const DEFAULT_TARGET_LABEL = 'PONTE PIAVE';
+
+export function targetLabelText(distanceM: number, label: string = DEFAULT_TARGET_LABEL): string {
+  return `${label} · ${formatDistance(distanceM)}`;
 }
 
 export function bombSightLabelText(
@@ -129,18 +133,88 @@ export function bombSightLabelText(
 }
 
 export function targetLabelRect(
-  target: Pick<HudTargetMarker, 'x' | 'y' | 'onScreen' | 'distanceM'>,
+  target: Pick<HudTargetMarker, 'x' | 'y' | 'onScreen' | 'distanceM' | 'label'>,
 ): HudLabelRect {
   const fontPx = target.onScreen ? 11 : 10;
   const height = target.onScreen ? 13 : 12;
   const topOffset = target.onScreen ? 14 : 12;
-  const width = targetLabelText(target.distanceM).length * fontPx * 0.66;
+  const width = targetLabelText(target.distanceM, target.label).length * fontPx * 0.66;
   return {
     left: target.x - width / 2,
     right: target.x + width / 2,
     top: target.y + topOffset,
     bottom: target.y + topOffset + height,
   };
+}
+
+// Touch control hit areas (mirrors hud.css body.is-touch rules at 844x390 and larger).
+export const TOUCH_CONTROL_LAYOUT = {
+  stick: { edge: 22, size: 124, bottom: 18, labelPad: 28 },
+  cluster: { rightEdge: 18, throttleWidth: 64, gap: 20, fireWidth: 78, buttonsHeight: 152, bottom: 18, labelPad: 28 },
+  zonePadPx: 10,
+} as const;
+
+export function touchControlRects(width: number, height: number): HudLabelRect[] {
+  const l = TOUCH_CONTROL_LAYOUT;
+  const stick: HudLabelRect = {
+    left: 0,
+    top: height - (l.stick.bottom + l.stick.size + l.stick.labelPad),
+    right: l.stick.edge + l.stick.size + l.stick.labelPad,
+    bottom: height,
+  };
+  const clusterLeft =
+    width - (l.cluster.rightEdge + l.cluster.throttleWidth + l.cluster.gap + l.cluster.fireWidth + 14);
+  const cluster: HudLabelRect = {
+    left: clusterLeft,
+    top: height - (l.cluster.bottom + l.cluster.buttonsHeight + l.cluster.labelPad),
+    right: width,
+    bottom: height,
+  };
+  return [stick, cluster];
+}
+
+// Fixed on-screen box of the touch tutorial/micro tip pill (hud.css body.is-touch .hud-tip).
+export const TOUCH_TIP_ZONE = { halfWidth: 148, height: 28, bottom: 52 } as const;
+
+export function touchTipRect(width: number, height: number): HudLabelRect {
+  return {
+    left: width * 0.5 - TOUCH_TIP_ZONE.halfWidth,
+    right: width * 0.5 + TOUCH_TIP_ZONE.halfWidth,
+    top: height - TOUCH_TIP_ZONE.bottom - TOUCH_TIP_ZONE.height,
+    bottom: height - TOUCH_TIP_ZONE.bottom,
+  };
+}
+
+/** Hide waypoint labels that would sit under the touch tip pill or the touch control clusters. */
+export function waypointLabelOverlapsTouchChrome(
+  waypoint: Pick<HudWaypoint, 'x' | 'y' | 'label' | 'distanceM'>,
+  width: number,
+  height: number,
+  includeTip: boolean,
+): boolean {
+  const text = `${waypoint.label} · ${formatDistance(waypoint.distanceM)}`;
+  const w = text.length * 10.5 * 0.68;
+  const rect: HudLabelRect = {
+    left: waypoint.x - w / 2,
+    right: waypoint.x + w / 2,
+    top: waypoint.y + 13,
+    bottom: waypoint.y + 27,
+  };
+  const zones = touchControlRects(width, height);
+  if (includeTip) zones.push(touchTipRect(width, height));
+  return zones.some((zone) => labelRectsOverlap(rect, zone, TOUCH_CONTROL_LAYOUT.zonePadPx));
+}
+
+/** Mobile P2 fix: hide the target label when its rect overlaps touch stick/throttle/buttons. */
+export function targetLabelOverlapsTouchControls(
+  target: Pick<HudTargetMarker, 'x' | 'y' | 'onScreen' | 'distanceM' | 'label'>,
+  width: number,
+  height: number,
+): boolean {
+  const rect = targetLabelRect(target);
+  return touchControlRects(width, height).some((zone) =>
+    labelRectsOverlap(rect, zone, TOUCH_CONTROL_LAYOUT.zonePadPx),
+  );
 }
 
 export function bombSightLabelRect(
@@ -169,7 +243,7 @@ export function labelRectsOverlap(
 }
 
 export function shouldSuppressTargetLabel(
-  target: Pick<HudTargetMarker, 'x' | 'y' | 'onScreen' | 'distanceM'>,
+  target: Pick<HudTargetMarker, 'x' | 'y' | 'onScreen' | 'distanceM' | 'label'>,
   bombSight: Pick<HudBombSight, 'x' | 'y' | 'onTarget' | 'released' | 'timeSec'>,
 ): boolean {
   if (labelRectsOverlap(targetLabelRect(target), bombSightLabelRect(bombSight))) return true;
@@ -187,6 +261,7 @@ export interface HudWaypoint {
   distanceM: number;
   label: string;
   bearingDeg: number;
+  labelHidden?: boolean;
 }
 
 export interface HudSecondaryMarker {
@@ -403,7 +478,7 @@ export function buildHudOverlay(
       id: 'takeoff',
       label: 'Decolar',
       done: ord >= 1,
-      detail: flow.state === 'TAKEOFF' ? 'Shift acelera · S rotaciona' : '',
+      detail: '',
     },
     {
       id: 'form_up',
@@ -421,7 +496,7 @@ export function buildHudOverlay(
       id: 'bridge',
       label: 'Destruir a ponte',
       done: bridgeDown,
-      detail: `${pillars}/${cfg.pillarTotal} pilares (mín. ${cfg.pillarNeeded})`,
+      detail: `${pillars}/${cfg.pillarTotal} · mín. ${cfg.pillarNeeded}`,
     },
     {
       id: 'flak',
@@ -774,6 +849,9 @@ export function buildHudOverlay(
   }
 
   if (target && bombSight && shouldSuppressTargetLabel(target, bombSight)) {
+    target.labelHidden = true;
+  }
+  if (target && state.mission.touchAssist && targetLabelOverlapsTouchControls(target, width, height)) {
     target.labelHidden = true;
   }
 

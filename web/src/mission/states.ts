@@ -10,7 +10,21 @@ export type MissionState =
   | 'RETURN_TO_BASE'
   | 'DEBRIEFING'
   | 'SUPPRESS_DEFENSES'
-  | 'GERMAN_RESPONSE';
+  | 'GERMAN_RESPONSE'
+  | 'PROLOGUE_APPROACH'
+  | 'PROLOGUE_SUPPRESS_FLAK'
+  | 'PROLOGUE_DISABLE_SUPPORT'
+  | 'PROLOGUE_HANGAR_ATTACK'
+  | 'PROLOGUE_BLAST'
+  | 'FLASHBACK_LIFE'
+  | 'SUFFOLK_BRIEFING'
+  | 'SUFFOLK_TAKEOFF'
+  | 'SUFFOLK_WAYPOINTS'
+  | 'SUFFOLK_GUNNERY'
+  | 'SUFFOLK_DIVE_BOMB'
+  | 'SUFFOLK_CLEARANCE'
+  | 'SUFFOLK_DEBRIEF'
+  | 'PIAVE_BRIEFING';
 
 export type CheckpointId =
   | 'takeoff'
@@ -20,7 +34,11 @@ export type CheckpointId =
   | 'target_identified'
   | 'attack_target'
   | 'egress'
-  | 'return_to_base';
+  | 'return_to_base'
+  | 'prologue_approach'
+  | 'suffolk_briefing'
+  | 'suffolk_takeoff'
+  | 'piave_briefing';
 
 export const STATE_LABELS: Record<MissionState, string> = {
   TAKEOFF: 'Decolagem',
@@ -35,6 +53,20 @@ export const STATE_LABELS: Record<MissionState, string> = {
   DEBRIEFING: 'Debriefing',
   SUPPRESS_DEFENSES: 'Supressão das Defesas',
   GERMAN_RESPONSE: 'Reação Alemã',
+  PROLOGUE_APPROACH: 'Aproximação',
+  PROLOGUE_SUPPRESS_FLAK: 'Silenciar Flak',
+  PROLOGUE_DISABLE_SUPPORT: 'Desativar Apoio',
+  PROLOGUE_HANGAR_ATTACK: 'Ataque ao Depósito',
+  PROLOGUE_BLAST: 'Explosão',
+  FLASHBACK_LIFE: 'A Vida Num Instante',
+  SUFFOLK_BRIEFING: 'Briefing Suffolk',
+  SUFFOLK_TAKEOFF: 'Decolagem Suffolk',
+  SUFFOLK_WAYPOINTS: 'Portões Costeiros',
+  SUFFOLK_GUNNERY: 'Faixa de Tiro',
+  SUFFOLK_DIVE_BOMB: 'Bombardeio',
+  SUFFOLK_CLEARANCE: 'Portão de Liberação',
+  SUFFOLK_DEBRIEF: 'Debriefing Suffolk',
+  PIAVE_BRIEFING: 'Briefing Piave',
 };
 
 // Save v1 stores the Godot enum index. Original 0..9 keep their v1 numbering so old
@@ -52,6 +84,20 @@ export const MISSION_STATE_ORDER: ReadonlyArray<MissionState> = [
   'DEBRIEFING',
   'SUPPRESS_DEFENSES',
   'GERMAN_RESPONSE',
+  'PROLOGUE_APPROACH',
+  'PROLOGUE_SUPPRESS_FLAK',
+  'PROLOGUE_DISABLE_SUPPORT',
+  'PROLOGUE_HANGAR_ATTACK',
+  'PROLOGUE_BLAST',
+  'FLASHBACK_LIFE',
+  'SUFFOLK_BRIEFING',
+  'SUFFOLK_TAKEOFF',
+  'SUFFOLK_WAYPOINTS',
+  'SUFFOLK_GUNNERY',
+  'SUFFOLK_DIVE_BOMB',
+  'SUFFOLK_CLEARANCE',
+  'SUFFOLK_DEBRIEF',
+  'PIAVE_BRIEFING',
 ];
 
 const STATE_INDEX: Record<MissionState, number> = MISSION_STATE_ORDER.reduce(

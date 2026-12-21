@@ -1,6 +1,11 @@
 import { WORLD_CONFIG } from '../core/config.ts';
-import { MISSIONS, findMissionIndex } from '../mission/catalog.ts';
-import { CheckpointRegistry } from '../mission/checkpoints.ts';
+import {
+  MISSION_ID_PIAVE,
+  PIAVE_COMPLETED_MISSION_INDEX,
+  findMissionIndex,
+  isChapterId,
+} from '../mission/catalog.ts';
+import { checkpointBelongsToChapter, resolveCheckpointDef } from '../mission/checkpointResolver.ts';
 import { isMissionState, stateFromIndex, type MissionState } from '../mission/states.ts';
 
 export const SAVE_VERSION = 1;
@@ -355,7 +360,13 @@ export function normalizeSave(data: unknown): SaveValidationResult {
       };
     }
   }
-  if (campaign && campaign.completed === undefined && campaign.mission_index === MISSIONS.length) {
+  // Legacy v1 rule: a Piave save at index 1 without an explicit flag is a closed campaign.
+  if (
+    campaign &&
+    campaign.completed === undefined &&
+    missionId === MISSION_ID_PIAVE &&
+    campaign.mission_index === PIAVE_COMPLETED_MISSION_INDEX
+  ) {
     campaign.completed = true;
   }
 
@@ -413,19 +424,35 @@ export function normalizeSave(data: unknown): SaveValidationResult {
 }
 
 /** Semantic rules from game_manager.gd load_save(): known mission, enabled checkpoint, live campaign. */
+/**
+ * campaign.mission_index mapping (save v1, backward compatible):
+ * - Piave chapter (legacy): 0 = active, 1 = Piave completed (campaign closed).
+ * - Prologue / Suffolk chapters: always 0 while active; only Piave can close the campaign.
+ * Legacy saves with mission_id 'piave' and mission_index 0 load exactly as before.
+ */
 export function validateSaveSemantics(snapshot: SaveSnapshotV1): string[] {
   const errors: string[] = [];
-  if (findMissionIndex(snapshot.mission_id) < 0) errors.push(`mission_id desconhecida: ${snapshot.mission_id}`);
+  const chapterId = isChapterId(snapshot.mission_id) ? snapshot.mission_id : null;
+  if (chapterId === null || findMissionIndex(snapshot.mission_id) < 0) {
+    errors.push(`mission_id desconhecida: ${snapshot.mission_id}`);
+  }
   const completed = snapshot.campaign.completed === true;
   if (completed) {
-    if (snapshot.campaign.mission_index < MISSIONS.length) errors.push('campanha concluída incompleta');
-  } else if (snapshot.campaign.mission_index < 0 || snapshot.campaign.mission_index >= MISSIONS.length) {
+    if (chapterId !== null && chapterId !== MISSION_ID_PIAVE) {
+      errors.push('campanha concluída incompleta');
+    } else if (snapshot.campaign.mission_index !== PIAVE_COMPLETED_MISSION_INDEX) {
+      errors.push('campanha concluída incompleta');
+    }
+  } else if (snapshot.campaign.mission_index !== 0) {
     errors.push('campanha encerrada');
   }
-  const def = CheckpointRegistry.getById(snapshot.checkpoint_id);
+  const def = resolveCheckpointDef(snapshot.checkpoint_id);
   if (!def) {
     errors.push(`checkpoint desconhecido: ${snapshot.checkpoint_id}`);
   } else {
+    if (chapterId !== null && !checkpointBelongsToChapter(snapshot.checkpoint_id, chapterId)) {
+      errors.push('checkpoint de outra missão');
+    }
     if (!def.enabled) errors.push(`checkpoint desabilitado: ${snapshot.checkpoint_id}`);
     const legacyTerminalState = completed && stateFromIndex(snapshot.state) === 'DEBRIEFING';
     if (!legacyTerminalState && (snapshot.state !== def.stateIndex || stateFromIndex(snapshot.state) !== def.state)) {

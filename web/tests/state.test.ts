@@ -33,7 +33,8 @@ describe('GameState & WorldRenderState contracts', () => {
 
   it('translates all MissionState keys to pt-BR and falls back for unknown', () => {
     const keys = Object.keys(STATE_LABELS) as MissionState[];
-    expect(keys).toHaveLength(12);
+    // 12 legacy Piave states (0..11) + 14 Sprint 2 states appended at indices 12..25.
+    expect(keys).toHaveLength(26);
     expect(keys).toHaveLength(MISSION_STATE_ORDER.length);
     for (const k of keys) {
       expect(getStateLabel(k)).toBe(STATE_LABELS[k]);

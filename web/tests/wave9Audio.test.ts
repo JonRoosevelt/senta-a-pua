@@ -126,7 +126,7 @@ describe('Wave 9 radio VO and SFX assets', () => {
     expect(totalBytes).toBe(168_689);
     expect(totalBytes).toBeLessThanOrEqual(350_000);
     const files = fs.readdirSync(new URL('../public/audio/sfx/', import.meta.url)).filter((f) => f.endsWith('.mp3'));
-    expect(files.sort()).toEqual([
+    const wave9Sfx = [
       'bf109_engine.mp3',
       'bomb_whistle.mp3',
       'enemy_cannon.mp3',
@@ -135,14 +135,25 @@ describe('Wave 9 radio VO and SFX assets', () => {
       'flak_burst.mp3',
       'gun_50cal_burst.mp3',
       'gun_50cal_shot.mp3',
-    ]);
+    ];
+    // Wave 19A stages 4 Sprint 2 SFX alongside the Wave 9/12 set without renaming either.
+    for (const name of wave9Sfx) expect(files).toContain(name);
+    for (const name of [
+      'explosion_munitions_hangar.mp3',
+      'nav_ring_pass.mp3',
+      'oil_canopy_hit.mp3',
+      'range_bullseye_hit.mp3',
+    ]) {
+      expect(files).toContain(name);
+    }
   });
 
   it('never references pm_santa in radio/SFX assets, manifests or audio source', async () => {
     const { fs } = await loadNodeModules();
     const forbidden = /pm_santa/i;
     const radioFiles = fs.readdirSync(new URL('../public/audio/radio/', import.meta.url));
-    expect(radioFiles.length).toBe(20);
+    // 20 Wave 9 radio files + 12 Sprint 2 radio files (prologue/suffolk) staged in Wave 19A.
+    expect(radioFiles.length).toBe(32);
     for (const name of radioFiles) expect(name).not.toMatch(forbidden);
     for (const path of Object.values(RADIO_AUDIO_MANIFEST)) expect(path).not.toMatch(forbidden);
     for (const path of Object.values(SFX_AUDIO_MANIFEST)) expect(path).not.toMatch(forbidden);

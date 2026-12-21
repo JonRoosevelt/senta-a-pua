@@ -2,9 +2,45 @@ import { describe, expect, it } from 'vitest';
 import {
   BRIEFING_SLIDE_IDS,
   BRIEFING_SLIDES,
+  CUTSCENE_TAIL_SEC,
+  FLASHBACK_SLIDES,
+  SUFFOLK_BRIEFING_SLIDES,
   getCaptionAtTime,
   totalDurationSec,
 } from '../src/ui/briefingScript.ts';
+
+it.each([
+  {
+    slide: SUFFOLK_BRIEFING_SLIDES[0]!,
+    boundaries: [0, 4.778, 8.238, 12.958],
+    audioBytes: 208_605,
+  },
+  {
+    slide: FLASHBACK_SLIDES[4]!,
+    boundaries: [0, 5.055, 12.367],
+    audioBytes: 149_256,
+  },
+  {
+    slide: FLASHBACK_SLIDES[5]!,
+    boundaries: [0, 2.547, 5.907, 11.352],
+    audioBytes: 182_692,
+  },
+])('uses the approved narration and caption windows for $slide.id', async ({ slide, boundaries, audioBytes }) => {
+  const fsSpec = 'node:fs';
+  const fs = (await import(/* @vite-ignore */ fsSpec)) as NodeFsSubset;
+  expect(fs.statSync(new URL(`../public${slide.audio}`, import.meta.url)).size).toBe(audioBytes);
+  expect(slide.durationSec).toBe(boundaries.at(-1));
+  expect(slide.captions.map(({ startSec, endSec }) => [startSec, endSec])).toEqual(
+    boundaries.slice(0, -1).map((start, i) => [start, boundaries[i + 1]]),
+  );
+  expect(slide.captions.map(({ text }) => text).join(' ')).toBe(slide.ttsText);
+  for (const [i, start] of boundaries.slice(1, -1).entries()) {
+    expect(getCaptionAtTime(slide, start - 0.001)).toBe(slide.captions[i]!.text);
+    expect(getCaptionAtTime(slide, start + 0.001)).toBe(slide.captions[i + 1]!.text);
+  }
+  expect(CUTSCENE_TAIL_SEC).toBe(0.5);
+  expect(getCaptionAtTime(slide, slide.durationSec + CUTSCENE_TAIL_SEC)).toBe(slide.captions.at(-1)!.text);
+});
 
 interface NodeFsSubset {
   existsSync(path: URL): boolean;

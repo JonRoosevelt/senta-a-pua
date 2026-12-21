@@ -334,6 +334,14 @@ Documentação: [`docs/PLANO_CHECKPOINTS.md`](./docs/PLANO_CHECKPOINTS.md) (arqu
 
 ---
 
+## Versão para navegador (Three.js)
+
+- [x] Prévia de 21/12/2026 aprovada para publicação. A campanha inclui o prólogo em Suzzara, o treinamento em Suffolk e a missão da Ponte do Piave. A prévia inclui os ajustes de horizonte em Suffolk, a indicação de bombardeio no celular e as três narrações revisadas.
+- [ ] Publicar a versão aprovada em produção e verificar o jogo publicado.
+- [ ] Em uma etapa posterior, refinar as mecânicas compartilhadas entre os capítulos e dar continuidade ao polimento de Piave.
+
+---
+
 ## 📋 Backlog de Bugs Conhecidos
 
 | # | Descrição | Prioridade |
