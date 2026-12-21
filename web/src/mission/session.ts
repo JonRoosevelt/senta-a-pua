@@ -73,6 +73,7 @@ import { PrologueRuntime } from './prologueSession.ts';
 import { SuffolkRuntime, suffolkPhaseFromState, type SuffolkDebriefView } from './suffolkSession.ts';
 import {
   BANNER_MISSION_START,
+  CHECKPOINT_NOTICE_SEC,
   MISSION_FLOW_CONFIG,
   RADIO_LINES,
   applyMissionState,
@@ -371,12 +372,18 @@ export class MissionSession {
 
   // ----- pause menu -----
 
+  private suppressPausedInput(): void {
+    this.suppressHeldInput();
+    this.prologue.suppressHeldInput();
+    this.suffolk.suppressHeldInput();
+  }
+
   pause(): boolean {
     const m = this.state.mission;
     if (m.screen !== 'mission' || m.paused) return false;
     if (this.prologue.isFlashbackActive()) return false;
     m.paused = true;
-    this.suppressHeldInput();
+    this.suppressPausedInput();
     return true;
   }
 
@@ -384,7 +391,7 @@ export class MissionSession {
     const m = this.state.mission;
     if (m.screen !== 'mission' || !m.paused) return false;
     m.paused = false;
-    this.suppressHeldInput();
+    this.suppressPausedInput();
     return true;
   }
 
@@ -392,7 +399,7 @@ export class MissionSession {
     const m = this.state.mission;
     if (m.screen !== 'mission') return false;
     m.paused = !m.paused;
-    this.suppressHeldInput();
+    this.suppressPausedInput();
     return m.paused;
   }
 
@@ -824,6 +831,8 @@ export class MissionSession {
     m.outOfBounds = false;
     m.outOfBoundsCountdownSec = OPERATIONS_BOUNDS.countdownSec;
     m.returnHeadingDeg = 0;
+    const queuedWarning = this.flow.queuedRadio.findIndex(({ id }) => id === RADIO_LINES.outOfBounds.id);
+    if (queuedWarning >= 0) this.flow.queuedRadio.splice(queuedWarning, 1);
   }
 
   private updateOutOfBounds(dt: number): boolean {
@@ -1047,7 +1056,9 @@ export class MissionSession {
     const m = this.state.mission;
     const def = CheckpointRegistry.getEnabledByState(next);
     if (def && def.savable && m.campaignStarted) {
-      this.persistCheckpoint(def.id);
+      if (this.persistCheckpoint(def.id) && this.flow.banner?.title !== 'MISSÃO CUMPRIDA') {
+        showBanner(this.flow, 'Checkpoint', '', CHECKPOINT_NOTICE_SEC);
+      }
     } else if (next !== 'DEBRIEFING' && m.campaignStarted) {
       this.persistProgress();
     }
@@ -1143,6 +1154,7 @@ export class MissionSession {
 
     this.lastExplosionId = Math.max(this.lastExplosionId, this.combat.nextEventId);
     pushExplosion(this.combat, 'player', player.pos);
+    clearRadio(this.flow);
     this.emit({ type: 'player_crash' });
 
     const pilotLost = checkpointDeath(state);

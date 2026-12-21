@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { BOMB_CONFIG, TARGETS_CONFIG, WEAPONS_CONFIG } from '../src/combat/config.ts';
+import { BOMB_CONFIG, FLAK_CONFIG, TARGETS_CONFIG, WEAPONS_CONFIG } from '../src/combat/config.ts';
 import { stepCombat } from '../src/combat/simulation.ts';
 import {
   createCombatState,
   getAimCandidates,
+  predictPiaveBombImpact,
+  stepTrain,
   type CombatState,
 } from '../src/combat/targets.ts';
-import { bombReleaseState, predictBallisticImpact } from '../src/combat/weapons.ts';
+import { bombReleaseState } from '../src/combat/weapons.ts';
 import { FIXED_DT } from '../src/core/clock.ts';
 import { WORLD_CONFIG } from '../src/core/config.ts';
 import {
@@ -383,91 +385,139 @@ describe('Mobile aim assist (.50 cal and bombs)', () => {
     expect(mobile.minHealth).toBe(0);
   });
 
-  function placeBombRun(missX: number): ReturnType<typeof combatHarness> {
+  function dropPiaveBomb(
+    x: number,
+    z: number,
+    touchAssist: boolean,
+    { train = 'absent', releaseY = 58, pillarHealth = TARGETS_CONFIG.pillarHealth }: {
+      train?: 'absent' | 'moving' | 'stationary';
+      releaseY?: number;
+      pillarHealth?: number;
+    } = {},
+  ) {
     const h = combatHarness();
-    const p = h.state.player;
-    const bridge = TARGETS_CONFIG.bridgePos;
-    p.pos.x = bridge.x + missX;
-    p.pos.y = 200;
-    p.pos.z = bridge.z + 330;
-    p.rotationDeg.x = 0;
-    p.rotationDeg.y = 0;
-    p.rotationDeg.z = 0;
-    p.prevRotationDeg.x = 0;
-    p.prevRotationDeg.y = 0;
-    p.prevRotationDeg.z = 0;
-    p.prevPos.x = p.pos.x;
-    p.prevPos.y = p.pos.y;
-    p.prevPos.z = p.pos.z;
-    p.speed = 55;
-    p.throttle = 0.8;
-    p.velocity.x = 0;
-    p.velocity.y = 0;
-    p.velocity.z = -55;
-    p.isOnGround = false;
-    p.takeoffMode = false;
-    p.crashGraceTimer = 0;
-    return h;
+    const centerPillar = h.combat.pillars[1]!;
+    centerPillar.health = pillarHealth;
+    h.combat.train.escaped = train === 'absent';
+    if (train === 'stationary') h.combat.train.speed = 0;
+    h.state.player.pos = { x, y: releaseY, z };
+    h.state.player.rotationDeg = { x: 0, y: 0, z: 0 };
+    h.state.player.velocity = { x: 0, y: -8, z: 0 };
+    h.state.player.isOnGround = false;
+    const release = bombReleaseState(h.state.player);
+    const prediction = predictPiaveBombImpact(h.combat, release, touchAssist, GROUND_Y)!;
+    h.step({ bomb: true }, 1, touchAssist);
+    const bomb = h.combat.bombs.items[0]!;
+    expect(bomb.prevPos).toEqual(release.pos);
+    const velocity = { ...bomb.vel };
+    let detonationTick = 1;
+    for (; detonationTick < Math.ceil(BOMB_CONFIG.ttlSec / FIXED_DT) && bomb.active; detonationTick += 1) {
+      h.step({}, 1, !touchAssist);
+    }
+    const impact = h.combat.explosions.find((event) => event.kind === 'bomb')!;
+    expect(impact.pos).toEqual(prediction.pos);
+    const detonationTime = detonationTick * FIXED_DT;
+    expect(Math.abs(prediction.timeSec - detonationTime)).toBeLessThanOrEqual(FIXED_DT);
+    expect(h.combat.stats.bombsHit).toBe(Number(prediction.onTarget));
+    expect(h.combat.stats.bombsDropped).toBe(1);
+    expect(h.combat.bombsRemaining).toBe(BOMB_CONFIG.count - 1);
+    return {
+      impact: impact.pos,
+      ready: prediction.onTarget,
+      pillarImpact: prediction.pillarImpact,
+      centerDestroyed: centerPillar.destroyed,
+      velocity,
+      detonationTime,
+      locoHealth: h.combat.train.loco.health,
+    };
   }
 
-  it('nudges a narrowly missing mobile bomb onto the nearest target while desktop drops stay pure ballistic', () => {
-    const probe = createInitialGameState();
-    const pp = probe.player;
-    const bridge = TARGETS_CONFIG.bridgePos;
-    pp.pos.x = bridge.x + 62;
-    pp.pos.y = 200;
-    pp.pos.z = bridge.z + 330;
-    pp.rotationDeg.x = 0;
-    pp.rotationDeg.y = 0;
-    pp.rotationDeg.z = 0;
-    pp.speed = 55;
-    pp.velocity.x = 0;
-    pp.velocity.y = 0;
-    pp.velocity.z = -55;
-    const release = bombReleaseState(pp);
-    const rawImpact = predictBallisticImpact(
-      release.pos,
-      release.vel,
-      TARGETS_CONFIG.pillarCenterY,
-      BOMB_CONFIG.ttlSec,
-    );
-    const missDist = Math.hypot(rawImpact.pos.x - bridge.x, rawImpact.pos.z - bridge.z);
-    expect(missDist).toBeGreaterThan(BOMB_CONFIG.blastRadius + 5);
-    expect(missDist).toBeLessThan(BOMB_CONFIG.touchAssistRadius - 5);
+  it('uses the same trajectory and applies the release-time touch setting only at impact', () => {
+    const { bridgePos, pillarCenterY } = TARGETS_CONFIG;
+    const height = pillarCenterY - (GROUND_Y + 0.2);
+    const boundaryX = (radius: number) => bridgePos.x + Math.sqrt(radius ** 2 - height ** 2);
+    const keyboardEdge = boundaryX(BOMB_CONFIG.blastRadius);
+    const touchEdge = boundaryX(BOMB_CONFIG.blastRadius + BOMB_CONFIG.touchHitMargin);
+    const z = bridgePos.z;
+    const keyboard = dropPiaveBomb(keyboardEdge + 0.01, z, false);
+    const touch = dropPiaveBomb(keyboardEdge + 0.01, z, true);
+    expect(touch.velocity).toEqual(keyboard.velocity);
+    expect(touch.impact).toEqual(keyboard.impact);
+    expect(keyboard.ready).toBe(false);
+    expect(touch.ready).toBe(true);
+    expect(touch.pillarImpact).toBe('partial');
+    expect(touch.centerDestroyed).toBe(false);
+    const pillarHealth = BOMB_CONFIG.maxDamage * BOMB_CONFIG.minDamageRatio;
+    const touchLethal = dropPiaveBomb(keyboardEdge + 0.01, z, true, { pillarHealth });
+    expect(touchLethal.impact).toEqual(keyboard.impact);
+    expect(touchLethal.pillarImpact).toBe('lethal');
+    expect(touchLethal.centerDestroyed).toBe(true);
+    expect(dropPiaveBomb(keyboardEdge + 0.01, z, false, { pillarHealth }).pillarImpact).toBe('none');
+    expect(dropPiaveBomb(keyboardEdge - 0.01, z, false).ready).toBe(true);
+    expect(dropPiaveBomb(touchEdge - 0.01, z, true).ready).toBe(true);
+    expect(dropPiaveBomb(touchEdge + 0.01, z, true).ready).toBe(false);
+  });
 
-    const run = (touchAssist: boolean): {
-      centerDestroyed: boolean;
-      centerHealth: number;
-      bombsDropped: number;
-      bombsRemaining: number;
-    } => {
-      const h = placeBombRun(62);
-      let bombDropped = false;
-      for (let i = 0; i < 60 * 10; i += 1) {
-        const drop: boolean = !bombDropped;
-        h.step({ bomb: drop }, 1, touchAssist);
-        if (drop) bombDropped = true;
-      }
-      const center = h.combat.pillars.find((pl) => pl.id === 'pillar_center')!;
-      return {
-        centerDestroyed: center.destroyed,
-        centerHealth: center.health,
-        bombsDropped: h.combat.stats.bombsDropped,
-        bombsRemaining: h.combat.bombsRemaining,
-      };
+  it('finds a later lethal pillar after partial damage to the first pillar', () => {
+    const combat = createCombatState();
+    combat.train.escaped = true;
+    const release = {
+      pos: { x: TARGETS_CONFIG.bridgePos.x + BOMB_CONFIG.blastRadius * 3, y: 58, z: TARGETS_CONFIG.bridgePos.z },
+      vel: { x: 0, y: -8, z: 0 },
     };
+    const first = combat.pillars[0]!;
+    const second = combat.pillars[1]!;
+    const marginDamage = BOMB_CONFIG.maxDamage * BOMB_CONFIG.minDamageRatio;
+    first.pos = { x: release.pos.x + BOMB_CONFIG.blastRadius + BOMB_CONFIG.touchHitMargin / 2, y: first.pos.y, z: release.pos.z };
+    second.pos = { x: release.pos.x + BOMB_CONFIG.blastRadius / 2, y: second.pos.y, z: release.pos.z };
+    second.health = marginDamage;
+    const predict = () => predictPiaveBombImpact(combat, release, true, GROUND_Y);
+    expect(predict()).toMatchObject({ onTarget: true, pillarImpact: 'lethal' });
+    expect(second.health).toBe(marginDamage);
+    expect(second.destroyed).toBe(false);
+    second.destroyed = true;
+    expect(predict()).toMatchObject({ onTarget: true, pillarImpact: 'partial' });
+  });
 
-    const desktop = run(false);
-    expect(desktop.bombsDropped).toBe(1);
-    expect(desktop.bombsRemaining).toBe(BOMB_CONFIG.count - 1);
-    expect(desktop.centerDestroyed).toBe(false);
-    expect(desktop.centerHealth).toBe(100);
+  it('predicts deck edges, the pillar above the deck, and other target contacts', () => {
+    const deck = TARGETS_CONFIG;
+    const gapZ = deck.bridgePos.z + deck.pillarOffsetsZ[2] / 2;
+    const edgeX = deck.bridgePos.x + deck.deckHalfWidth;
+    expect(dropPiaveBomb(edgeX - 0.01, gapZ, false).impact.y).toBeCloseTo(deck.deckHitY);
+    expect(dropPiaveBomb(edgeX + 0.01, gapZ, true).impact.y).toBeCloseTo(GROUND_Y + 0.2);
+    const emptyDeck = dropPiaveBomb(deck.bridgePos.x, deck.bridgePos.z + deck.deckHalfLength - 1, false);
+    expect(emptyDeck.impact.y).toBeCloseTo(deck.deckHitY);
+    expect(emptyDeck.ready).toBe(false);
+    const pillar = dropPiaveBomb(deck.bridgePos.x, deck.bridgePos.z, false);
+    expect(pillar.impact.y).toBeCloseTo(deck.pillarCenterY + deck.pillarRadius + BOMB_CONFIG.radius);
+    expect(pillar.ready).toBe(true);
+    const deckAbovePillar = deck.deckHitY - deck.pillarCenterY;
+    const pillarRadius = deck.pillarRadius + BOMB_CONFIG.radius;
+    const belowDeck = deck.bridgePos.z + Math.sqrt(pillarRadius ** 2 - (deckAbovePillar - 0.03) ** 2);
+    const sameStep = dropPiaveBomb(deck.bridgePos.x, belowDeck, false, {
+      releaseY: deck.deckHitY - BOMB_CONFIG.launchOffset.y + 0.04,
+    });
+    expect(sameStep.impact.y).toBeCloseTo(deck.deckHitY, 5);
+    const flak = deck.flakPositions[0]!;
+    const flakHit = dropPiaveBomb(flak.pos.x, flak.pos.z, false);
+    expect(flakHit.impact.y).toBeCloseTo(
+      flak.pos.y + FLAK_CONFIG.hitOffsetY + FLAK_CONFIG.hitRadius + BOMB_CONFIG.radius,
+    );
+    expect(flakHit).toMatchObject({ ready: true, pillarImpact: 'none' });
+  });
 
-    const mobile = run(true);
-    expect(mobile.bombsDropped).toBe(1);
-    expect(mobile.bombsRemaining).toBe(BOMB_CONFIG.count - 1);
-    expect(mobile.centerDestroyed).toBe(true);
-    expect(mobile.centerHealth).toBe(0);
+  it('predicts direct contact with a moving train and ground splash from the same drop over a stationary train', () => {
+    const lead = createCombatState();
+    for (let tick = 0; tick < 128; tick += 1) stepTrain(lead, FIXED_DT);
+    const x = lead.train.loco.pos.x - BOMB_CONFIG.launchOffset.x;
+    const z = lead.train.loco.pos.z - BOMB_CONFIG.launchOffset.z;
+    const moving = dropPiaveBomb(x, z, false, { train: 'moving' });
+    const stationary = dropPiaveBomb(x, z, false, { train: 'stationary' });
+    expect(moving.impact.y).toBeGreaterThan(GROUND_Y + 0.2);
+    expect(stationary.impact.y).toBeCloseTo(GROUND_Y + 0.2);
+    expect(moving.detonationTime).toBeLessThan(stationary.detonationTime);
+    expect(moving.locoHealth).toBe(0);
+    expect(stationary.locoHealth).toBe(0);
   });
 });
 

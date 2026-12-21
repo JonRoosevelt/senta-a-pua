@@ -31,6 +31,7 @@ export interface BombState {
   prevPos: Vec3;
   vel: Vec3;
   ttl: number;
+  touchAssist: boolean;
 }
 
 export interface BombPool {
@@ -80,6 +81,7 @@ export function createBombPool(size: number): BombPool {
       prevPos: { x: 0, y: 0, z: 0 },
       vel: { x: 0, y: 0, z: 0 },
       ttl: 0,
+      touchAssist: false,
     });
   }
   return { items, cursor: 0 };
@@ -261,7 +263,7 @@ export function bombReleaseState(player: PlayerState): { pos: Vec3; vel: Vec3 } 
   };
 }
 
-export function spawnBomb(pool: BombPool, player: PlayerState): BombState {
+export function spawnBomb(pool: BombPool, player: PlayerState, touchAssist = false): BombState {
   const cfg = BOMB_CONFIG;
   const release = bombReleaseState(player);
   const idx = acquireSlot(pool.items, pool.cursor);
@@ -278,6 +280,7 @@ export function spawnBomb(pool: BombPool, player: PlayerState): BombState {
   b.vel.y = release.vel.y;
   b.vel.z = release.vel.z;
   b.ttl = cfg.ttlSec;
+  b.touchAssist = touchAssist;
   return b;
 }
 
@@ -330,6 +333,25 @@ export function predictBallisticImpact(
   return { pos: { x, y, z }, timeSec: t };
 }
 
+export function advanceBomb(b: BombState, dt: number): void {
+  const cfg = BOMB_CONFIG;
+  b.prevPos.x = b.pos.x;
+  b.prevPos.y = b.pos.y;
+  b.prevPos.z = b.pos.z;
+
+  b.vel.y -= cfg.gravity * dt;
+  const speed = lenVec3(b.vel);
+  const drag = 1 - cfg.dragK * speed * dt;
+  b.vel.x *= drag;
+  b.vel.y *= drag;
+  b.vel.z *= drag;
+
+  b.pos.x += b.vel.x * dt;
+  b.pos.y += b.vel.y * dt;
+  b.pos.z += b.vel.z * dt;
+  b.ttl -= dt;
+}
+
 // Ballistic bomb integration: inherits launch velocity, gravity + mild drag.
 // onImpact returns true to consume the bomb (detonation handled by caller).
 export function stepBombs(
@@ -339,24 +361,9 @@ export function stepBombs(
   onImpact: (b: BombState, p0: Vec3, p1: Vec3) => boolean,
   groundHeightAt?: (x: number, z: number) => number,
 ): void {
-  const cfg = BOMB_CONFIG;
   for (const b of pool.items) {
     if (!b.active) continue;
-    b.prevPos.x = b.pos.x;
-    b.prevPos.y = b.pos.y;
-    b.prevPos.z = b.pos.z;
-
-    b.vel.y -= cfg.gravity * dt;
-    const speed = lenVec3(b.vel);
-    const drag = 1 - cfg.dragK * speed * dt;
-    b.vel.x *= drag;
-    b.vel.y *= drag;
-    b.vel.z *= drag;
-
-    b.pos.x += b.vel.x * dt;
-    b.pos.y += b.vel.y * dt;
-    b.pos.z += b.vel.z * dt;
-    b.ttl -= dt;
+    advanceBomb(b, dt);
 
     if (onImpact(b, b.prevPos, b.pos)) {
       b.active = false;

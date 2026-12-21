@@ -161,7 +161,7 @@ describe('MicroTipsController', () => {
       }),
       0.016,
     );
-    expect(bombTip).toEqual({ id: 'bombLock', text: 'ALVO TRAVADO · TOQUE BOMBA' });
+    expect(bombTip).toEqual({ id: 'bombLock', text: 'PILAR · TOQUE BOMBA' });
 
     let latest = bombTip;
     for (let i = 0; i < Math.ceil(TIP_MAX_DURATION_SEC / 0.1) + 1; i += 1) {
@@ -178,6 +178,41 @@ describe('MicroTipsController', () => {
     }
     expect(latest).toBeNull();
     expect(tips.hasSeen('bombLock')).toBe(true);
+  });
+
+  it('clears the pillar release tip on lost aim and restores it when aim returns', () => {
+    const tips = new MicroTipsController(memoryStorage());
+    const ctx = baseTipCtx({ missionState: 'ATTACK_TARGET', isOnGround: false, bombOnTarget: true, isTouch: true });
+    const tip = { id: 'bombLock', text: 'PILAR · TOQUE BOMBA' };
+    expect(tips.update(ctx, 0.016)).toEqual(tip);
+    expect(tips.update({ ...ctx, bombOnTarget: false }, 0.016)).toBeNull();
+    expect(tips.hasSeen('bombLock')).toBe(false);
+    expect(tips.update(ctx, 0.016)).toEqual(tip);
+    expect(tips.update({ ...ctx, bombOnTarget: false, bombsDropped: 1 }, 0.016)).toBeNull();
+    expect(tips.hasSeen('bombLock')).toBe(true);
+  });
+
+  it('pauses lessons, drops displaced advice, and carries seen tips across chapters', () => {
+    const store = memoryStorage();
+    const tips = new MicroTipsController(store);
+    const gun = baseTipCtx({
+      missionState: 'PROLOGUE_SUPPRESS_FLAK', isOnGround: false, aimLocked: true,
+    });
+    expect(tips.update(gun, 0.1)?.id).toBe('flakLock');
+    for (let i = 0; i < Math.ceil(TIP_MAX_DURATION_SEC / 0.1) + 1; i += 1) {
+      expect(tips.update({ ...gun, paused: true }, 0.1)).toBeNull();
+    }
+    expect(tips.update({ ...gun, inputMode: 'gamepad', controllerBrand: 'playstation' }, 0.1)?.text)
+      .toContain('✕');
+    expect(tips.update({ ...gun, suppressed: true }, 0.1)).toBeNull();
+    const veteran = new MicroTipsController(store);
+    expect(veteran.update({ ...gun, missionState: 'TARGET_RUN' }, 0.1)).toBeNull();
+
+    const lesson = { id: 'suffolkWaypoints', text: 'Alinhe com o portão' } as const;
+    const exercise = baseTipCtx({ missionState: 'SUFFOLK_WAYPOINTS', lesson, isOnGround: false });
+    expect(veteran.update(exercise, 0.1)).toEqual(lesson);
+    expect(veteran.update({ ...exercise, missionState: 'SUFFOLK_GUNNERY', lesson: null }, 0.1)).toBeNull();
+    expect(veteran.update(exercise, 0.1)).toBeNull();
   });
 
   it('handles corrupt storage gracefully and suppresses during recon/pause', () => {

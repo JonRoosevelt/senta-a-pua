@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
-import { damagePillar, startTrucks } from '../src/combat/targets.ts';
+import { stepCombat } from '../src/combat/simulation.ts';
+import { damagePillar, predictPiaveBombImpact, startTrucks } from '../src/combat/targets.ts';
+import { FIXED_DT } from '../src/core/clock.ts';
+import { WORLD_CONFIG } from '../src/core/config.ts';
+import { createFlightInput } from '../src/core/input.ts';
+import { createRng } from '../src/core/rng.ts';
 import { createInitialGameState, type GameState } from '../src/core/state.ts';
 import { MISSION_FLOW_CONFIG, createMissionFlowState, type MissionFlowState } from '../src/mission/missionFlow.ts';
 import { bearingDegTo } from '../src/mission/bounds.ts';
@@ -8,10 +13,12 @@ import { createMissionSession } from '../src/mission/session.ts';
 import {
   bombSightLabelRect,
   bombSightLabelText,
+  bombReleaseReady,
   buildHudOverlay,
   labelRectsOverlap,
   separateSecondaryLabels,
   shouldSuppressTargetLabel,
+  targetLabelOverlapsTouchControls,
   targetLabelRect,
   targetLabelText,
   type HudBombSight,
@@ -19,6 +26,7 @@ import {
   type HudTargetMarker,
   type HudWorldBracket,
 } from '../src/ui/hudData.ts';
+import { samplePoValleyHeight } from '../src/world/poValleyHeight.ts';
 
 function cameraFor(px: number, py: number, pz: number, lx: number, ly: number, lz: number): THREE.PerspectiveCamera {
   const camera = new THREE.PerspectiveCamera(60, 16 / 9, 0.1, 12000);
@@ -77,6 +85,47 @@ describe('Wave 6 HUD polish and egress waypoint', () => {
       expect(overlay.flakMarkers).toHaveLength(0);
       expect(overlay.waypoint === null || overlay.waypoint.bearingDeg > 90).toBe(true);
     }
+  });
+
+  it.each([
+    { width: 1280, height: 720, touch: false, x: 640, y: 395 },
+    { width: 844, height: 390, touch: true, x: 620, y: 205 },
+  ])('moves the bridge caption above its marker on the $width × $height approach', ({ width, height, touch, x, y }) => {
+    const state = createInitialGameState();
+    state.mission.screen = 'mission';
+    state.mission.touchAssist = touch;
+    state.player.isOnGround = false;
+    const bridge = MISSION_FLOW_CONFIG.bridgeMarkerPos;
+    state.player.pos = { x: bridge.x, y: 96, z: bridge.z - 1010 };
+    const camera = cameraFor(bridge.x, 100, bridge.z - 1050, bridge.x, bridge.y, bridge.z);
+    camera.setViewOffset(width, height, width / 2 - x, height / 2 - y, width, height);
+    const session = createMissionSession(state);
+    session.combat.bombsRemaining = 0;
+    const targetIn = (phase: MissionFlowState['state']) =>
+      buildHudOverlay(state, session.combat, createMissionFlowState(phase), camera, width, height, 0).target!;
+
+    const approach = targetIn('TARGET_RUN');
+    const attack = targetIn('ATTACK_TARGET');
+    expect(approach.onScreen).toBe(true);
+    expect(approach.labelHidden).toBe(false);
+    expect(approach.x).toBeCloseTo(x);
+    expect(approach.y).toBeCloseTo(y);
+    expect(approach.x).toBe(attack.x);
+    expect(approach.y).toBe(attack.y);
+    expect(targetLabelText(approach.distanceM, approach.label)).toMatch(/^PONTE PIAVE · /);
+    expect(targetLabelRect(approach).bottom).toBeLessThan(approach.y - 15);
+    expect(targetLabelRect(targetIn('SUPPRESS_DEFENSES'))).toEqual(targetLabelRect(approach));
+    expect(targetLabelRect(attack).top).toBeGreaterThan(attack.y);
+    if (touch) {
+      expect(targetLabelOverlapsTouchControls(attack, width, height)).toBe(true);
+      expect(targetLabelOverlapsTouchControls(approach, width, height)).toBe(false);
+    }
+
+    camera.lookAt(bridge.x, 100, bridge.z - 2000);
+    const offscreen = targetIn('TARGET_RUN');
+    expect(offscreen.onScreen).toBe(false);
+    expect(offscreen).toEqual(targetIn('ATTACK_TARGET'));
+    expect(targetLabelRect(offscreen).top).toBeGreaterThan(offscreen.y);
   });
 
   it('separates a secondary COMBOIO label within 85x26 px of a FLAK label by at least 26 px', () => {
@@ -152,7 +201,7 @@ describe('Wave 6 HUD polish and egress waypoint', () => {
     }
   });
 
-  it('suppresses PONTE PIAVE when SOLTAR BOMBA! is active near the center reticle', () => {
+  it('recommends a lethal Piave drop only during attack and preserves an early manual drop', () => {
     const state = createInitialGameState();
     state.mission.screen = 'mission';
     const p = state.player;
@@ -178,10 +227,25 @@ describe('Wave 6 HUD polish and egress waypoint', () => {
     expect(overlay.bombSight).not.toBeNull();
     expect(overlay.bombSight!.onTarget).toBe(true);
     expect(overlay.bombSight!.released).toBe(false);
+    expect(overlay.bombSight!.showImpactDiamond).toBe(true);
+    expect(overlay.bombSight!.pillarImpact).toBe('lethal');
+    expect(bombSightLabelText(overlay.bombSight!)).toBe('PILAR · PRESSIONE B');
     expect(overlay.target).not.toBeNull();
     expect(overlay.target!.onScreen).toBe(true);
     expect(overlay.target!.labelHidden).toBe(true);
     expect(overlay.bombSight!.onScreen).toBe(true);
+
+    flow.state = 'TARGET_RUN';
+    const early = buildHudOverlay(state, session.combat, flow, camera, 1280, 720, 0).bombSight!;
+    expect(early.onTarget).toBe(true);
+    expect(bombReleaseReady(early)).toBe(false);
+    expect(bombSightLabelText(early)).toBe(`IMPACTO ${early.timeSec.toFixed(1)}s`);
+    const bombs = session.combat.bombsRemaining;
+    stepCombat(state, session.combat, { ...createFlightInput(), bomb: true }, FIXED_DT, createRng(1),
+      WORLD_CONFIG.runway.y, { onPlayerDamage: () => {} }, false, samplePoValleyHeight);
+    expect(session.combat.bombsRemaining).toBe(bombs - 1);
+    expect(session.combat.bombs.items.some((bomb) => bomb.active)).toBe(true);
+    expect(buildHudOverlay(state, session.combat, flow, camera, 1280, 720, 0).bombSight?.released).toBe(true);
   });
 
   it('suppresses PONTE PIAVE with NO ALVO at live Δy = -72 px and leaves far distances visible', () => {
@@ -200,6 +264,7 @@ describe('Wave 6 HUD polish and egress waypoint', () => {
       onScreen: true,
       angleRad: Math.PI / 2,
       onTarget: true,
+      releaseCommand: null,
       released: true,
       timeSec: 4.3,
     };
@@ -225,7 +290,7 @@ describe('Wave 6 HUD polish and egress waypoint', () => {
     expect(shouldSuppressTargetLabel(farTarget, farSight)).toBe(false);
   });
 
-  it('suppresses PONTE PIAVE when a released bomb is on target (NO ALVO) in the attack overlay', () => {
+  it('shows EM VOO for a released predicted hit and counts only destroyed pillars', () => {
     const state = createInitialGameState();
     state.mission.screen = 'mission';
     const p = state.player;
@@ -266,18 +331,32 @@ describe('Wave 6 HUD polish and egress waypoint', () => {
     expect(overlay.bombSight).not.toBeNull();
     expect(overlay.bombSight!.released).toBe(true);
     expect(overlay.bombSight!.onTarget).toBe(true);
-    expect(bombSightLabelText(overlay.bombSight!)).toBe('NO ALVO');
+    expect(bombSightLabelText(overlay.bombSight!)).toBe('EM VOO');
     expect(
       labelRectsOverlap(
         targetLabelRect(overlay.target!),
         bombSightLabelRect(overlay.bombSight!),
       ),
     ).toBe(true);
-    expect(overlay.target!.labelHidden).toBe(true);
+    expect(overlay.target!.labelHidden).toBe(false);
     expect(overlay.target!.onScreen).toBe(true);
+    const attackHud = () => buildHudOverlay(state, session.combat, flow, camera, 1280, 720, 0);
+    const bridgeObjective = () => attackHud().primaryObjectives.find((objective) => objective.id === 'bridge');
+    const { pillarTotal, pillarNeeded } = MISSION_FLOW_CONFIG;
+    expect(session.combat.pillars).toHaveLength(3);
+    expect(pillarNeeded).toBe(2);
+    expect(attackHud().task).toEqual({ label: 'Destruir pilares', detail: '0/2' });
+    expect(bridgeObjective()).toMatchObject({ label: 'Destruir pilares', detail: `0/${pillarTotal} · mín. ${pillarNeeded}`, done: false });
+    damagePillar(session.combat, pillar, pillar.health, 'bomb');
+    expect(attackHud().task?.detail).toBe('1/2');
+    expect(bridgeObjective()).toMatchObject({ detail: `1/${pillarTotal} · mín. ${pillarNeeded}`, done: false });
+    const nextPillar = session.combat.pillars[0]!;
+    damagePillar(session.combat, nextPillar, nextPillar.health, 'bomb');
+    expect(attackHud().task?.detail).toBe('2/2');
+    expect(bridgeObjective()).toMatchObject({ detail: `2/${pillarTotal} · mín. ${pillarNeeded}`, done: true });
   });
 
-  it('suppresses PONTE PIAVE when released IMPACTO and target clamp to the same offscreen corner', () => {
+  it('keeps PONTE PIAVE when a released miss and the bridge clamp to the same offscreen corner', () => {
     const state = createInitialGameState();
     state.mission.screen = 'mission';
     const p = state.player;
@@ -320,14 +399,17 @@ describe('Wave 6 HUD polish and egress waypoint', () => {
     expect(overlay.target!.y).toBeCloseTo(overlay.bombSight!.y, 5);
     expect(overlay.bombSight!.released).toBe(true);
     expect(overlay.bombSight!.onTarget).toBe(false);
-    expect(bombSightLabelText(overlay.bombSight!)).toBe('IMPACTO 5.4s');
+    const predicted = predictPiaveBombImpact(
+      session.combat, bomb, false, WORLD_CONFIG.runway.y, samplePoValleyHeight, bomb.ttl,
+    );
+    expect(bombSightLabelText(overlay.bombSight!)).toBe(`IMPACTO ${predicted!.timeSec.toFixed(1)}s`);
     expect(
       labelRectsOverlap(
         targetLabelRect(overlay.target!),
         bombSightLabelRect(overlay.bombSight!),
       ),
     ).toBe(true);
-    expect(overlay.target!.labelHidden).toBe(true);
+    expect(overlay.target!.labelHidden).toBe(false);
     expect(Number.isFinite(overlay.target!.x)).toBe(true);
     expect(Number.isFinite(overlay.target!.y)).toBe(true);
   });

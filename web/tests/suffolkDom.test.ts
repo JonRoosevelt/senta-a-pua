@@ -133,9 +133,8 @@ describe('Suffolk tutorial HUD DOM (HudShell)', () => {
       );
       overlay.bombSight = {
         x: 445, y: 210, onScreen: true, angleRad: 0, onTarget: true, released: false,
-        timeSec: 4, showImpactDiamond: true,
+        releaseCommand: 'CÍRCULO · TOQUE BOMBA', timeSec: 4, showImpactDiamond: true,
       };
-      overlay.tip = { id: 'takeoff', text: 'Soltar bomba! · BOMBA' };
       const render = buildWorldRenderState(state, 1);
       const hud = new HudShell(root);
       const sight = root.querySelector<HTMLElement>('.hud-bombsight')!;
@@ -157,7 +156,7 @@ describe('Suffolk tutorial HUD DOM (HudShell)', () => {
       hud.update(render, overlay);
       expect(ring.classList.contains('is-under-chrome')).toBe(true);
       expect(label.classList.contains('is-under-chrome')).toBe(true);
-      expect(root.querySelector('.hud-tip.is-visible')?.textContent).toBe('Soltar bomba! · BOMBA');
+      expect(root.querySelector('.hud-tip.is-visible')?.textContent).toBe('CÍRCULO · TOQUE BOMBA');
 
       overlay.bombSight.x = 128;
       ringBounds.mockReturnValue(new DOMRect(118, 200, 20, 20));
@@ -172,6 +171,7 @@ describe('Suffolk tutorial HUD DOM (HudShell)', () => {
       hud.update(render, overlay);
       expect(ring.classList.contains('is-under-chrome')).toBe(false);
       expect(label.classList.contains('is-under-chrome')).toBe(false);
+      expect(root.querySelector('.hud-tip.is-visible')).toBeNull();
       expect(sight.style.transform).toBe('translate3d(320px, 210px, 0)');
 
       overlay.bombSight.onScreen = false;
@@ -190,7 +190,7 @@ describe('Suffolk tutorial HUD DOM (HudShell)', () => {
     }
   });
 
-  it('renders tutorial objectives, per-phase control tip, radio caption and state label', () => {
+  it('shows only the current tutorial task and keeps the control tip and radio caption', () => {
     const root = document.createElement('div');
     document.body.appendChild(root);
     const hud = new HudShell(root, {});
@@ -222,16 +222,10 @@ describe('Suffolk tutorial HUD DOM (HudShell)', () => {
     const takeoffOverlay = buildSuffolkHudOverlay(state, combat, flow, camera, 1280, 720, 0, false, {
       mode: 'keyboard',
     });
-    hud.update(render, takeoffOverlay);
+    hud.update(render, { ...takeoffOverlay, tip: takeoffOverlay.lesson ?? null });
     const labels = Array.from(root.querySelectorAll('.hud-objective-label')).map((n) => n.textContent);
-    expect(labels).toEqual([
-      'Decolar da pista',
-      'Passar pelos portões costeiros',
-      'Destruir alvos na faixa de tiro',
-      'Bomba no círculo quadriculado',
-      'Portão de liberação',
-    ]);
-    expect(root.querySelector('.hud-state-label')!.textContent).toBe('DECOLAGEM SUFFOLK');
+    expect(labels).toEqual(['Decolar']);
+    expect(root.querySelector('.hud-hint')).toBeNull();
     const tip = root.querySelector<HTMLElement>('.hud-tip')!;
     expect(tip.classList.contains('is-visible')).toBe(true);
     expect(tip.textContent).toBe(getSuffolkHint('TAKEOFF', 'keyboard'));
@@ -239,7 +233,7 @@ describe('Suffolk tutorial HUD DOM (HudShell)', () => {
     // Objective row keeps copy-only labels; control hints live in the tip line.
     expect(root.querySelector('.hud-objective.is-active .hud-objective-detail')!.textContent).toBe('');
     expect(root.querySelector('.hud-objective.is-active .hud-objective-label')!.textContent).toBe(
-      'Decolar da pista',
+      'Decolar',
     );
 
     // GUNNERY phase: row counters update, radio caption and touch tip render.
@@ -251,6 +245,7 @@ describe('Suffolk tutorial HUD DOM (HudShell)', () => {
     state.mission.state = 'SUFFOLK_GUNNERY';
     state.mission.stateLabel = 'Faixa de Tiro';
     p.isOnGround = false;
+    p.speed = SUFFOLK_CONFIG.airborneSpawnSpeed;
     p.pos.y = 125;
     p.pos.z = 2350;
     p.prevPos.y = p.pos.y;
@@ -258,18 +253,19 @@ describe('Suffolk tutorial HUD DOM (HudShell)', () => {
     const gunOverlay = buildSuffolkHudOverlay(state, combat, flow, camera, 1280, 720, 0, false, {
       mode: 'touch',
     });
-    hud.update(buildWorldRenderState(state, 1), gunOverlay);
-    expect(root.querySelector('.hud-state-label')!.textContent).toBe('FAIXA DE TIRO');
+    hud.update(buildWorldRenderState(state, 1), { ...gunOverlay, tip: gunOverlay.lesson ?? null });
     const rows = Array.from(root.querySelectorAll('.hud-objective'));
-    expect(rows[1]!.classList.contains('is-done')).toBe(true);
-    expect(rows[2]!.querySelector('.hud-objective-detail')!.textContent).toBe('1/6 (mín. 3)');
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.querySelector('.hud-objective-label')!.textContent).toBe('Destruir alvos');
+    expect(rows[0]!.querySelector('.hud-objective-detail')!.textContent).toBe('1/3');
+    expect(gunOverlay.primaryObjectives[1]!.done).toBe(true);
     expect(root.querySelector('.hud-radio-text')!.textContent).toBe(
       'Excelente controle! Faixa de tiro liberada. Mire nos alvos de madeira e dispare rajadas curtas de metralhadora.',
     );
     const touchTip = root.querySelector<HTMLElement>('.hud-tip')!;
     expect(touchTip.textContent).toContain('FOGO');
     expect(touchTip.textContent).toBe(getSuffolkHint('GUNNERY', 'touch'));
-    expect(root.querySelector('.hud-banner')!.textContent).toContain('Rajadas curtas');
+    expect(root.querySelector('.hud-banner.is-visible')).toBeNull();
     root.remove();
   });
 });

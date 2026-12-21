@@ -6,6 +6,7 @@ import {
   type FlightInput,
   type InputSource,
 } from '../core/input.ts';
+import { bombReleaseActionable, type HudOverlayData } from '../ui/hudData.ts';
 
 export interface TouchControlsOptions {
   getThrottle: () => number;
@@ -335,6 +336,10 @@ export class TouchControls implements InputSource {
       this.desiredThrottle = onGround && current < 0.5 ? TOUCH_DEFAULT_THROTTLE : current;
       this.applyThrottleVisual();
     }
+  }
+
+  setHudLockHighlights(overlay: Pick<HudOverlayData, 'aimLock' | 'bombSight'>): void {
+    this.setLockHighlights(overlay.aimLock !== null, bombReleaseActionable(overlay));
   }
 
   setLockHighlights(aimLocked: boolean, bombLocked: boolean): void {

@@ -5,7 +5,6 @@ import {
   GamepadUiTracker,
   INPUT_MODE_STORAGE_KEY,
   availableInputModes,
-  getControlHints,
   nextInputMode,
   parseStoredControllerBrand,
   parseStoredInputMode,
@@ -19,7 +18,6 @@ import {
   RECON_VANTAGE_POS,
   MicroTipsController,
   SpotterReconController,
-  type ActiveMicroTip,
   type TipStorageLike,
 } from './core/spotterGuidance.ts';
 import {
@@ -52,7 +50,7 @@ import {
   registerLiveTuningController,
 } from './tuning/liveTuningController.ts';
 import { HudShell } from './ui/hud.ts';
-import { buildHudOverlay } from './ui/hudData.ts';
+import { bombReleaseActionable, buildHudOverlay, type HudOverlayData } from './ui/hudData.ts';
 import { buildPrologueHudOverlay } from './ui/prologueHud.ts';
 import { buildSuffolkHudOverlay } from './ui/suffolkHud.ts';
 import { shouldResetCanopyOverlay } from './ui/canopyOverlayGuard.ts';
@@ -104,7 +102,6 @@ function boot(): void {
     }
   })();
   const microTips = new MicroTipsController(safeTipStorage);
-  let activeTip: ActiveMicroTip | null = null;
   let prevFlowState: MissionState = 'TAKEOFF';
   let reconSavedInvincible: boolean | null = null;
 
@@ -177,15 +174,19 @@ function boot(): void {
   })();
   const hasKeyboard = !hasTouch || hasFinePointer;
   const availableModes = availableInputModes({ keyboard: hasKeyboard, touch: hasTouch });
-  let inputMode: InputMode = resolveInputMode({
+  const resolveEffectiveMode = (): InputMode => resolveInputMode({
     stored: storedMode,
     available: availableModes,
     connected: gamepadConnected,
     touch: hasTouch,
   });
+  let inputMode = resolveEffectiveMode();
+  const preferredInputMode = (): InputMode =>
+    storedMode && availableModes.includes(storedMode) ? storedMode : inputMode;
   const activeBrand = (): ControllerBrand => (gamepadConnected ? liveBrand : cachedBrand);
   const inputModeUi = (): InputModeUi => ({
     mode: inputMode,
+    preferredMode: preferredInputMode(),
     brand: activeBrand(),
     connected: gamepadConnected,
     available: availableModes,
@@ -272,7 +273,13 @@ function boot(): void {
     }
   };
 
+  let latestOverlay: ReturnType<typeof buildHudOverlay> | null = null;
+  let radioChapter: ReturnType<typeof getChapter> | null = null;
+  let lastRadio: typeof session.flow.radio | typeof session.prologue.flow.radio | typeof session.suffolk.flow.radio = null;
+  let recentRadio: { speaker: string; text: string }[] = [];
+
   const updateHud = (realDtSec = 0): void => {
+    latestOverlay = null;
     const onMission = state.mission.screen === 'mission';
     const reconActive = onMission && spotter.isActive();
     const prologueChapter = session.isPrologueChapter();
@@ -287,12 +294,40 @@ function boot(): void {
         !flashbackActive &&
         !(prologueChapter && session.prologue.isBlastPhase()),
     );
+    const applyGuidance = (overlay: HudOverlayData, stats: {
+      roundsFired: number;
+      bombsDropped: number;
+    }): void => {
+      const paused = state.mission.paused;
+      overlay.guidancePaused = paused;
+      const bombReady = bombReleaseActionable(overlay);
+      const lesson = microTips.update({
+        missionState: overlay.state,
+        isOnGround: state.player.isOnGround,
+        altitudeAgl: state.player.altitudeAgl,
+        speed: state.player.speed,
+        aimLocked: overlay.aimLock !== null && !session.isSuffolkChapter(),
+        bombOnTarget: false,
+        roundsFired: stats.roundsFired,
+        bombsDropped: stats.bombsDropped,
+        isTouch: inputMode === 'touch',
+        inputMode,
+        controllerBrand: activeBrand(),
+        lesson: overlay.lesson,
+        paused,
+        suppressed: reconActive || overlay.dead || overlay.stall || overlay.flakWarning ||
+          overlay.outOfBounds || Boolean(overlay.tip || overlay.banner || bombReady),
+      }, realDtSec);
+      overlay.tip = paused ? null : overlay.tip ?? lesson;
+    };
     if (!onMission) {
+      microTips.dismissCurrent();
       touch?.setLockHighlights(false, false);
       return;
     }
     if (prologueChapter) {
-      if (flashbackActive || prologueBlast) {
+      if (flashbackActive) {
+        microTips.dismissCurrent();
         touch?.setLockHighlights(false, false);
         return;
       }
@@ -305,13 +340,17 @@ function boot(): void {
         viewport.height,
         session.prologue.respawnTimerSec,
         sound.isMuted,
-        { controlsHint: getControlHints(inputMode, activeBrand()).footer },
+        { mode: inputMode, brand: activeBrand() },
       );
-      hud.update(renderState, prologueOverlay);
-      touch?.setLockHighlights(
-        prologueOverlay.aimLock !== null,
-        Boolean(prologueOverlay.bombSight?.onTarget),
-      );
+      latestOverlay = prologueOverlay;
+      if (prologueBlast) {
+        microTips.dismissCurrent();
+        touch?.setLockHighlights(false, false);
+        return;
+      }
+      applyGuidance(prologueOverlay, session.prologue.combat.stats);
+      hud.update(renderState, prologueOverlay, inputMode);
+      touch?.setHudLockHighlights(prologueOverlay);
       return;
     }
     if (session.isSuffolkChapter()) {
@@ -326,8 +365,10 @@ function boot(): void {
         sound.isMuted,
         { mode: inputMode, brand: activeBrand() },
       );
-      hud.update(renderState, suffolkOverlay);
-      touch?.setLockHighlights(false, Boolean(suffolkOverlay.bombSight?.onTarget));
+      latestOverlay = suffolkOverlay;
+      applyGuidance(suffolkOverlay, session.suffolk.combat.stats);
+      hud.update(renderState, suffolkOverlay, inputMode);
+      touch?.setHudLockHighlights(suffolkOverlay);
       return;
     }
     const overlay = buildHudOverlay(
@@ -340,35 +381,17 @@ function boot(): void {
       session.respawnTimerSec,
       sound.isMuted,
       {
+        mode: inputMode,
+        brand: activeBrand(),
         reconActive,
         reconProgress: spotter.getProgress(),
-        tip: activeTip,
-        controlsHint: getControlHints(inputMode, activeBrand()).footer,
       },
     );
-    activeTip = microTips.update(
-      {
-        missionState: session.flow.state,
-        isOnGround: state.player.isOnGround,
-        altitudeAgl: state.player.altitudeAgl,
-        speed: state.player.speed,
-        aimLocked: overlay.aimLock !== null,
-        bombOnTarget: Boolean(overlay.bombSight?.onTarget),
-        roundsFired: session.combat.stats.roundsFired,
-        bombsDropped: session.combat.stats.bombsDropped,
-        isTouch: inputMode === 'touch',
-        inputMode,
-        controllerBrand: activeBrand(),
-        suppressed: state.mission.paused || reconActive || state.player.isDead,
-      },
-      realDtSec,
-    );
-    overlay.tip = activeTip;
-    hud.update(renderState, overlay);
-    touch?.setLockHighlights(
-      !reconActive && overlay.aimLock !== null,
-      !reconActive && Boolean(overlay.bombSight?.onTarget),
-    );
+    applyGuidance(overlay, session.combat.stats);
+    latestOverlay = overlay;
+    hud.update(renderState, overlay, inputMode);
+    if (reconActive) touch?.setLockHighlights(false, false);
+    else touch?.setHudLockHighlights(overlay);
   };
 
   const resetInputs = (): void => {
@@ -377,11 +400,34 @@ function boot(): void {
   };
 
   const syncScreens = (): void => {
+    const chapter = getChapter(state);
+    if (chapter !== radioChapter || state.mission.screen === 'menu') {
+      radioChapter = chapter;
+      lastRadio = null;
+      recentRadio = [];
+    }
+    const radio = state.mission.screen !== 'mission' || session.isFlashbackActive() ? null
+      : chapter === 'prologue' ? session.prologue.flow.radio
+      : chapter === 'suffolk' ? session.suffolk.flow.radio : session.flow.radio;
+    sound.syncRadio(radio);
+    if (radio && radio !== lastRadio) {
+      recentRadio = [{ speaker: radio.speaker, text: radio.text }, ...recentRadio].slice(0, 4);
+    }
+    lastRadio = radio;
     const ordnance =
       state.mission.screen === 'out_of_ordnance' ? session.getOrdnanceStatus() : null;
     screens.sync(state, session.getDebrief(), sound.isMuted, ordnance, inputModeUi(), {
       flashbackActive: session.isFlashbackActive(),
       suffolkDebrief: session.getSuffolkDebrief(),
+      pauseDetails: state.mission.paused && latestOverlay
+        ? {
+            task: latestOverlay.task,
+            primaryObjectives: latestOverlay.primaryObjectives,
+            secondaryReveals: latestOverlay.secondaryReveals,
+            pauseInstruction: latestOverlay.pauseInstruction,
+            recentRadio,
+          }
+        : undefined,
     });
   };
 
@@ -391,8 +437,8 @@ function boot(): void {
   function applyPauseState(): void {
     resetInputs();
     sound.setPaused(state.mission.paused);
-    syncScreens();
     updateHud();
+    syncScreens();
   }
 
   function handlePauseToggle(): void {
@@ -410,6 +456,7 @@ function boot(): void {
   }
 
   const snapView = (): void => {
+    microTips.dismissCurrent();
     syncWorldTheatre();
     buildWorldRenderState(state, 1, renderState, session.combat.shakeIntensity);
     cameraController.snapToPlayer(renderState.player);
@@ -426,7 +473,6 @@ function boot(): void {
       sound.unlock();
       sound.handleEvents([{ type: 'ui_confirm' }]);
       sound.setBlastMuffle(false);
-      sound.resetRadioSerial();
       canopyOil.reset();
       session.continueFromMenu();
       if (session.isPrologueChapter()) resetPrologueWorldState();
@@ -440,7 +486,6 @@ function boot(): void {
       endReconIfActive();
       spotter.resetForNewRun();
       sound.setBlastMuffle(false);
-      sound.resetRadioSerial();
       canopyOil.reset();
       resetPrologueWorldState();
       session.newCampaign();
@@ -454,7 +499,6 @@ function boot(): void {
       sound.unlock();
       sound.handleEvents([{ type: 'ui_confirm' }]);
       sound.setBlastMuffle(false);
-      sound.resetRadioSerial();
       canopyOil.reset();
       session.launchMission();
       if (session.isSuffolkChapter()) resetSuffolkWorldState();
@@ -472,7 +516,6 @@ function boot(): void {
       endReconIfActive();
       spotter.resetForNewRun();
       sound.setBlastMuffle(false);
-      sound.resetRadioSerial();
       canopyOil.reset();
       session.retryMissionFromDebrief();
       prevFlowState = session.flow.state;
@@ -480,7 +523,6 @@ function boot(): void {
     },
     onReorganize: () => {
       sound.setBlastMuffle(false);
-      sound.resetRadioSerial();
       canopyOil.reset();
       session.organizeSquadronFromGameOver();
       if (session.isPrologueChapter()) resetPrologueWorldState();
@@ -531,9 +573,9 @@ function boot(): void {
     onToggleInputMode: () => {
       sound.unlock();
       sound.handleEvents([{ type: 'ui_confirm' }]);
-      const next = nextInputMode(inputMode, availableModes);
-      inputMode = next;
+      const next = nextInputMode(preferredInputMode(), availableModes);
       storedMode = next;
+      inputMode = resolveEffectiveMode();
       writeStored(INPUT_MODE_STORAGE_KEY, next);
       applyModeVisuals();
       resetInputs();
@@ -572,7 +614,6 @@ function boot(): void {
     },
     onSuffolkContinue: () => {
       sound.stopVoiceover();
-      sound.resetRadioSerial();
       session.completeSuffolkDebrief();
       prevFlowState = session.flow.state;
       resetInputs();
@@ -632,23 +673,21 @@ function boot(): void {
     ) {
       return;
     }
-    const wasConnected = gamepadConnected;
     gamepadConnected = info.connected;
     liveBrand = info.brand;
     livePadId = info.id;
     if (gamepadConnected) {
       cachedBrand = info.brand;
       writeStored(CONTROLLER_BRAND_STORAGE_KEY, cachedBrand);
-      if (!wasConnected && (storedMode === null || storedMode === 'gamepad')) {
-        inputMode = 'gamepad';
-        storedMode = 'gamepad';
-        writeStored(INPUT_MODE_STORAGE_KEY, 'gamepad');
-        applyModeVisuals();
-        resetInputs();
-      }
     }
-    syncScreens();
+    const nextMode = resolveEffectiveMode();
+    if (nextMode !== inputMode || nextMode === 'gamepad') {
+      inputMode = nextMode;
+      applyModeVisuals();
+      resetInputs();
+    }
     updateHud();
+    syncScreens();
   }
 
   const gamepadUi = new GamepadUiTracker();

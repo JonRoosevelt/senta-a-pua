@@ -287,6 +287,7 @@ export class AssetLoader {
       }
     }
     instanced.instanceMatrix.needsUpdate = true;
+    if (instanced.frustumCulled) instanced.computeBoundingSphere();
 
     parent.add(instanced);
 

@@ -160,6 +160,7 @@ export function stepSuffolkFlow(
   dt: number,
 ): SuffolkFlowStepResult {
   const none: SuffolkFlowStepResult = { transition: null, previous: null, natural: false, ringPassed: null };
+  const previousRadio = flow.radio;
   if (flow.radio) {
     flow.radio.remainingSec -= dt;
     if (flow.radio.remainingSec <= 0) {
@@ -171,6 +172,7 @@ export function stepSuffolkFlow(
       }
     }
   }
+  const promotedRadio = flow.radio !== previousRadio ? flow.radio : null;
   if (flow.banner) {
     flow.banner.remainingSec -= dt;
     if (flow.banner.remainingSec <= 0) flow.banner = null;
@@ -188,6 +190,9 @@ export function stepSuffolkFlow(
     const previous = flow.phase;
     flow.phase = next;
     flow.stateTimerSec = 0;
+    flow.queuedRadio.length = 0;
+    if (flow.radio === promotedRadio) flow.radio = null;
+    if (flow.banner?.title === 'Checkpoint') flow.banner = null;
     const banner = SUFFOLK_BANNERS[next];
     if (banner && banner.text.length > 0) showSuffolkBanner(flow, banner.title, banner.text);
     if (radio) {

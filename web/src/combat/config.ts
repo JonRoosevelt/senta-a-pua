@@ -57,9 +57,7 @@ export const BOMB_CONFIG = {
   blastRadius: 42,
   maxDamage: 160,
   minDamageRatio: 0.35,
-  touchAssistRadius: 95, // horizontal miss radius pulled onto the nearest target on mobile
-  touchAssistPull: 0.7, // fraction of the predicted miss corrected
-  touchAssistMaxDeltaSpeed: 26, // m/s cap on the velocity correction
+  touchHitMargin: 8,
   shakeRange: 220, // player distance for bomb blast camera shake impulse
   shakeMax: 0.9,
   shakeDecayPerSec: 2.4,

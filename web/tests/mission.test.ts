@@ -36,6 +36,7 @@ import {
   RADIO_LINES,
   clearRadio,
   createMissionFlowState,
+  playRadio,
   stepMissionFlow,
   type MissionFlowState,
 } from '../src/mission/missionFlow.ts';
@@ -215,7 +216,7 @@ describe('Mission 1 flow state machine (full arc)', () => {
     expect(state.mission.stateLabel).toBe('Reação Alemã');
     expect(flow.radio?.text).toBe(RADIO_LINES.germanResponse.text);
 
-    // GERMAN_RESPONSE: 8 s beat before EGRESS; the egress call preempts queued chatter.
+    // GERMAN_RESPONSE: Egress waits for any call already on air.
     flow.queuedRadio.push({ ...RADIO_LINES.flakCleared });
     stepForFlow(flow, state, combat, 7.8);
     expect(flow.state).toBe('GERMAN_RESPONSE');
@@ -226,9 +227,8 @@ describe('Mission 1 flow state machine (full arc)', () => {
     }
     expect(sawEgress).toBe(true);
     expect(flow.state).toBe('EGRESS');
-    expect(flow.radio?.text).toBe(RADIO_LINES.egress.text);
-    expect(flow.radio?.priority).toBe(true);
-    expect(flow.queuedRadio).toHaveLength(0);
+    expect(flow.radio?.id).toBe(RADIO_LINES.flakCleared.id);
+    expect(flow.queuedRadio).toEqual([RADIO_LINES.egress]);
     expect(state.mission.stateLabel).toBe('Romper Contato');
     clearRadio(flow);
 
@@ -285,6 +285,43 @@ describe('Mission 1 flow state machine (full arc)', () => {
     damagePillar(combat, combat.pillars[0]!, 999, 'bomb');
     damagePillar(combat, combat.pillars[1]!, 999, 'bomb');
     expect(stepMissionFlow(flow2, state, combat, FIXED_DT).transition).toBe('GERMAN_RESPONSE');
+  });
+
+  it('finishes the active call before priority traffic and takes a queued boundary warning first', () => {
+    const state = createInitialGameState();
+    const flow = createMissionFlowState('TAKEOFF');
+    const combat = createCombatState();
+    playRadio(flow, RADIO_LINES.formUp);
+    playRadio(flow, RADIO_LINES.fighterDown);
+    playRadio(flow, RADIO_LINES.attack);
+    expect(flow.radio?.id).toBe(RADIO_LINES.formUp.id);
+    expect(flow.radioSerial).toBe(1);
+    expect(flow.queuedRadio).toEqual([RADIO_LINES.attack, RADIO_LINES.fighterDown]);
+    playRadio(flow, RADIO_LINES.outOfBounds);
+    expect(flow.radio?.id).toBe(RADIO_LINES.formUp.id);
+    expect(flow.queuedRadio).toEqual([RADIO_LINES.outOfBounds, RADIO_LINES.attack, RADIO_LINES.fighterDown]);
+
+    stepMissionFlow(flow, state, combat, RADIO_LINES.formUp.durationSec);
+    expect(flow.radio?.id).toBe(RADIO_LINES.outOfBounds.id);
+    expect(flow.radioSerial).toBe(2);
+    stepMissionFlow(flow, state, combat, RADIO_LINES.outOfBounds.durationSec);
+    expect(flow.radio?.id).toBe(RADIO_LINES.attack.id);
+    expect(flow.radioSerial).toBe(3);
+  });
+
+  it('drops a queued call from the old phase when its turn coincides with a transition', () => {
+    const state = createInitialGameState();
+    const flow = createMissionFlowState('TAKEOFF');
+    playRadio(flow, RADIO_LINES.takeoff);
+    playRadio(flow, RADIO_LINES.fighterDown);
+    flow.radio!.remainingSec = FIXED_DT;
+    state.player.isOnGround = false;
+    state.player.pos.y = 200;
+
+    const result = stepMissionFlow(flow, state, createCombatState(), FIXED_DT);
+    expect(result.transition).toBe('FORM_UP');
+    expect(flow.radio?.id).toBe(RADIO_LINES.formUp.id);
+    expect(flow.queuedRadio).toEqual([]);
   });
 
   it('queues radio lines, emits one-shot cues and expires banners', () => {
@@ -568,7 +605,7 @@ describe('MissionSession full-loop playthrough with timed train & truck events',
     const toAttack = runUntil(() => session.flow.state === 'ATTACK_TARGET', 30, bombBot);
     expect(toAttack).toBeGreaterThanOrEqual(0);
     recordState();
-    expect(session.flow.radio?.text).toBe(RADIO_LINES.attack.text);
+    expect([session.flow.radio, ...session.flow.queuedRadio].map((line) => line?.id)).toContain(RADIO_LINES.attack.id);
 
     for (let pass = 0; pass < 3 && session.flow.state === 'ATTACK_TARGET'; pass += 1) {
       if (pass > 0) {
@@ -583,7 +620,7 @@ describe('MissionSession full-loop playthrough with timed train & truck events',
     expect(session.combat.pillars.filter((p) => p.destroyed).length).toBeGreaterThanOrEqual(2);
     expect(state.mission.objectives.completed).toEqual(['pillar_1']);
     expect(state.mission.score).toBe(1);
-    expect(session.flow.radio?.text).toBe(RADIO_LINES.germanResponse.text);
+    expect([session.flow.radio, ...session.flow.queuedRadio].map((line) => line?.id)).toContain(RADIO_LINES.germanResponse.id);
 
     // Timed event 2: 6 supply trucks flee once the bridge is attacked.
     expect(session.combat.strikeStarted).toBe(true);
@@ -619,7 +656,7 @@ describe('MissionSession full-loop playthrough with timed train & truck events',
     const toEgress = runUntil(() => session.flow.state === 'EGRESS', 12, levelFlight);
     expect(toEgress).toBeGreaterThanOrEqual(0);
     recordState();
-    expect(session.flow.radio?.text).toBe(RADIO_LINES.egress.text);
+    expect([session.flow.radio, ...session.flow.queuedRadio].map((line) => line?.id)).toContain(RADIO_LINES.egress.id);
     expect(mgr.loadSave()!.checkpoint_id).toBe('target_run');
     const writesAtEgress = state.save.writeCount;
 
@@ -634,7 +671,7 @@ describe('MissionSession full-loop playthrough with timed train & truck events',
     const toReturn = runUntil(() => session.flow.state === 'RETURN_TO_BASE', 5, levelFlight);
     expect(toReturn).toBeGreaterThanOrEqual(0);
     recordState();
-    expect(session.flow.radio?.text).toBe(RADIO_LINES.returnToBase.text);
+    expect([session.flow.radio, ...session.flow.queuedRadio].map((line) => line?.id)).toContain(RADIO_LINES.returnToBase.id);
     expect(session.flow.banner).toMatchObject({
       title: 'MISSÃO CUMPRIDA',
       text: 'RETORNO À BASE CONFIRMADO',

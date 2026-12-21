@@ -19,6 +19,7 @@ import {
 } from './campaign.ts';
 import { MISSION_ID_SUFFOLK } from './catalog.ts';
 import { setChapter } from './chapter.ts';
+import { CHECKPOINT_NOTICE_SEC } from './missionFlow.ts';
 import { getStateLabel, type MissionState } from './states.ts';
 import {
   clearSuffolkProjectiles,
@@ -161,6 +162,11 @@ export class SuffolkRuntime {
 
   setSaveManager(save: SaveManager): void {
     this.save = save;
+  }
+
+  suppressHeldInput(): void {
+    this.fireLatch = false;
+    this.bombLatch = false;
   }
 
   get phase(): SuffolkPhase {
@@ -323,6 +329,7 @@ export class SuffolkRuntime {
     this.fireLatch = false;
     this.bombLatch = false;
     clearSuffolkProjectiles(this.combat);
+    clearSuffolkRadio(this.flow);
     this.emit({ type: 'player_crash' });
     this.emit({ type: 'radio_stop' });
     checkpointDeath(state);
@@ -375,8 +382,7 @@ export class SuffolkRuntime {
   /** Pause-menu restart: back to the saved phase spawn with no death count and no save write. */
   restartCheckpointFromSaved(state: GameState): void {
     this.respawnTimerSec = 0;
-    this.fireLatch = false;
-    this.bombLatch = false;
+    this.suppressHeldInput();
     const snapshot = this.save?.loadSave(true) ?? null;
     if (snapshot && snapshot.mission_id === MISSION_ID_SUFFOLK && snapshot.checkpoint_id === 'suffolk_takeoff') {
       restoreObjectives(state, snapshot.objectives);
@@ -568,7 +574,10 @@ export class SuffolkRuntime {
         clearSuffolkProjectiles(this.combat);
         this.emit({ type: 'mission_complete' });
       }
-      if (m.campaignStarted) this.writeSave(state, next);
+      if (m.campaignStarted && this.writeSave(state, next) && next !== 'DEBRIEF' &&
+        this.flow.banner?.title !== 'BOMBARDEO') {
+        showSuffolkBanner(this.flow, 'Checkpoint', '', CHECKPOINT_NOTICE_SEC);
+      }
     }
 
     this.flushRadioEvent();

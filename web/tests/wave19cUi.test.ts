@@ -1,16 +1,21 @@
 // @vitest-environment happy-dom
 import * as THREE from 'three';
 import { describe, expect, it, vi } from 'vitest';
+import { availableInputModes, resolveInputMode } from '../src/core/input.ts';
 import { buildWorldRenderState, createInitialGameState, type GameState } from '../src/core/state.ts';
 import { setChapter } from '../src/mission/chapter.ts';
 import { computeMissionRating } from '../src/mission/rules.ts';
 import { createMissionSession } from '../src/mission/session.ts';
 import type { DebriefSummary } from '../src/mission/session.ts';
 import type { SuffolkDebriefView } from '../src/mission/suffolkSession.ts';
-import { createMissionFlowState } from '../src/mission/missionFlow.ts';
+import { createMissionFlowState, playRadio, RADIO_LINES } from '../src/mission/missionFlow.ts';
 import { createPrologueCombatState, flakCenter } from '../src/mission/prologueCombat.ts';
 import { createPrologueFlowState } from '../src/mission/prologueFlow.ts';
+import { createSuffolkCombatState } from '../src/mission/suffolkCombat.ts';
+import { SUFFOLK_CONFIG } from '../src/mission/suffolkConfig.ts';
+import { createSuffolkFlowState } from '../src/mission/suffolkFlow.ts';
 import { buildPrologueHudOverlay } from '../src/ui/prologueHud.ts';
+import { buildSuffolkHudOverlay } from '../src/ui/suffolkHud.ts';
 import { HudShell } from '../src/ui/hud.ts';
 import { buildHudOverlay } from '../src/ui/hudData.ts';
 import { AppScreens, type ScreenCallbacks } from '../src/ui/screens.ts';
@@ -241,6 +246,8 @@ describe('Wave 19C identity emblems (happy-dom)', () => {
     expect(rule(screensCss, '.flashback-badge-emblem')).toContain('width: 64px');
     expect(rule(screensCss, '.debrief-emblem')).toContain('width: 60px');
     expect(rule(screensCss, '.debrief-flag')).toContain('width: 20px');
+    expect(rule(screensCss, '.pause-card')).toContain('overflow-y: auto');
+    expect(rule(screensCss, '.pause-resume')).toContain('position: sticky');
     expect(rule(hudCss, '.hud-state-emblem')).toContain('width: 20px');
     expect(rule(hudCss, '.hud-state-emblem')).toContain('opacity: 0.85');
     // Mobile landscape rules keep the menu emblem 54px and keep the menu compact.
@@ -251,7 +258,7 @@ describe('Wave 19C identity emblems (happy-dom)', () => {
     expect(tail).toContain('width: 54px');
   });
 
-  it('renders the 20x20 FAB roundel beside the in-flight HUD state label', () => {
+  it('renders the 20x20 FAB roundel beside the current flight task', () => {
     const root = makeRoot();
     const hud = new HudShell(root, {});
     const state = createInitialGameState();
@@ -278,7 +285,7 @@ describe('Wave 19C identity emblems (happy-dom)', () => {
     expect(emblem).not.toBeNull();
     expect(emblem.getAttribute('src')).toContain('/emblems/emblem_fab_roundel.png');
     expect(emblem.classList.contains('hud-state-emblem')).toBe(true);
-    expect(head.querySelector('.hud-state-label')!.textContent).toBe('NAVEGAÇÃO');
+    expect(head.querySelector('.hud-objective-label')!.textContent).toBe('Seguir rumo ao Piave');
     // Emblem lives in the top-left state badge, never inside touch controls.
     expect(root.querySelector('.touch-controls [data-role="hud-state-emblem"]')).toBeNull();
     root.remove();
@@ -372,6 +379,133 @@ describe('Wave 19C identity emblems (happy-dom)', () => {
     root.remove();
   });
 
+  it('shows the bound pause hint at both Suffolk launch actions and recovers the exercise in pause', () => {
+    const root = makeRoot();
+    const callbacks = makeCallbacks();
+    const screens = new AppScreens(root, callbacks);
+    const state = createInitialGameState();
+    const touch = { mode: 'touch' as const, brand: 'generic' as const, connected: false, available: ['touch' as const] };
+    const recovery = `Após acertar o círculo, suba até pelo menos ${SUFFOLK_CONFIG.diveRecoverMinAltitudeAgl} m do solo.`;
+    setChapter(state, 'suffolk');
+    state.mission.screen = 'briefing';
+    screens.sync(state, null, false, null, touch);
+    const cutsceneHint = root.querySelector<HTMLElement>('[data-role="cutscene-pause-hint"]')!;
+    const cutsceneLaunch = root.querySelector<HTMLButtonElement>('[data-role="cutscene-launch"]')!;
+    expect(cutsceneHint.hidden).toBe(true);
+    screens.showBriefingSlide(2);
+    expect(cutsceneLaunch.hidden).toBe(false);
+    expect(cutsceneHint.hidden).toBe(false);
+    expect(cutsceneHint.textContent).toBe('Pausa para ver objetivos e controles (II).');
+    expect(root.querySelector('.cutscene-tactical-key')?.textContent).toContain(recovery);
+    cutsceneLaunch.click();
+    root.querySelector<HTMLButtonElement>('[data-action="cutscene-skip"]')!.click();
+    const card = root.querySelector<HTMLElement>('[data-role="briefing-card"]')!;
+    expect(card.hidden).toBe(false);
+    expect(card.querySelector('[data-role="briefing-pause-hint"]')?.textContent).toBe(cutsceneHint.textContent);
+    card.querySelector<HTMLButtonElement>('[data-action="launch"]')!.click();
+    expect(callbacks.onLaunch).toHaveBeenCalledTimes(2);
+
+    state.mission.screen = 'mission';
+    state.mission.paused = true;
+    const flow = createSuffolkFlowState();
+    flow.phase = 'DIVE_BOMB';
+    const overlay = buildSuffolkHudOverlay(
+      state, createSuffolkCombatState(), flow, new THREE.PerspectiveCamera(), 640, 320, 0,
+    );
+    expect(overlay.tip).toBeNull();
+    screens.sync(state, null, false, null, touch, { pauseDetails: { ...overlay, recentRadio: [] } });
+    expect(root.querySelector('[data-role="pause-rules-lines"]')?.textContent).toContain(recovery);
+    root.querySelector<HTMLButtonElement>('[aria-controls="pause-controls"]')!.click();
+    const controls = root.querySelector<HTMLElement>('#pause-controls')!;
+    expect(controls.hidden).toBe(false);
+    expect(controls.textContent).toContain('Ponha o losango no círculo');
+    expect(controls.textContent).toContain('Pausa · II');
+    root.remove();
+  });
+
+  it('updates briefing and pause bindings when a preferred Xbox pad reconnects', () => {
+    const root = makeRoot();
+    const screens = new AppScreens(root, makeCallbacks());
+    const state = createInitialGameState();
+    const available = availableInputModes({ keyboard: true, touch: false });
+    const preferredMode = 'gamepad';
+    const sync = (connected: boolean): void => {
+      const mode = resolveInputMode({ stored: preferredMode, available, connected, touch: false });
+      screens.sync(state, null, false, null, { mode, preferredMode, available, connected, brand: 'xbox' });
+    };
+
+    state.mission.screen = 'briefing';
+    sync(false);
+    expect(root.querySelector('[data-role="cutscene-pause-hint"]')?.textContent).toContain('(Esc)');
+    sync(true);
+    expect(root.querySelector('[data-role="cutscene-pause-hint"]')?.textContent).toContain('(MENU)');
+
+    state.mission.screen = 'mission';
+    state.mission.paused = true;
+    sync(true);
+    const legend = root.querySelector('[data-role="pause-legend"]')!;
+    root.querySelector<HTMLButtonElement>('[aria-controls="pause-controls"]')!.click();
+    expect(legend.textContent).toContain('Pausa · MENU');
+    sync(false);
+    expect(legend.textContent).toContain('Controle desconectado');
+    expect(legend.textContent).toContain('Pausa · Esc');
+    expect(legend.textContent).not.toContain('Pausa · MENU');
+
+    screens.handleGamepadNav(1);
+    expect(root.querySelector('.is-gamepad-focus')).toBe(document.activeElement);
+    const radioTab = root.querySelector<HTMLButtonElement>('[aria-controls="pause-radio"]')!;
+    radioTab.focus();
+    expect(document.activeElement).toBe(radioTab);
+    expect(root.querySelector('.is-gamepad-focus')).toBeNull();
+    root.remove();
+  });
+
+  it('yields the task to an overlapping muted caption and restores the current task', () => {
+    const root = makeRoot();
+    const hud = new HudShell(root);
+    const state = createInitialGameState();
+    const flow = createMissionFlowState('ATTACK_TARGET');
+    const session = createMissionSession(state);
+    playRadio(flow, RADIO_LINES.wingFlak);
+    playRadio(flow, RADIO_LINES.egress);
+    const overlay = buildHudOverlay(state, session.combat, flow, new THREE.PerspectiveCamera(), 640, 320, 0, true);
+    const task = root.querySelector<HTMLElement>('.hud-state')!;
+    const radio = root.querySelector<HTMLElement>('.hud-radio')!;
+    vi.spyOn(task, 'getBoundingClientRect').mockReturnValue(new DOMRect(14, 52, 248, 25));
+    const radioBounds = vi.spyOn(radio, 'getBoundingClientRect').mockReturnValue(new DOMRect(179, 10, 282, 69));
+    const renderState = buildWorldRenderState(state, 1);
+    hud.update(renderState, overlay);
+
+    expect(radio.querySelector('.hud-radio-tag')?.textContent).toBe('[Ala 3]');
+    expect(radio.querySelector('.hud-radio-text')?.textContent).toBe(RADIO_LINES.wingFlak.text);
+    expect(radio.classList.contains('is-visible')).toBe(true);
+    expect(task.style.visibility).toBe('hidden');
+
+    const muteHint = root.querySelector('.hud-mute')!;
+    expect(muteHint.classList.contains('is-visible')).toBe(true);
+    hud.update(renderState, overlay, 'touch');
+    expect(muteHint.classList.contains('is-visible')).toBe(false);
+    expect(radio.classList.contains('is-visible')).toBe(true);
+    expect(radio.querySelector('.hud-radio-text')?.textContent).toBe(RADIO_LINES.wingFlak.text);
+    hud.update(renderState, overlay, 'keyboard');
+    expect(muteHint.classList.contains('is-visible')).toBe(true);
+
+    radioBounds.mockReturnValue(new DOMRect(274, 10, 282, 69));
+    hud.update(renderState, overlay);
+    expect(task.style.visibility).toBe('');
+    expect(radio.classList.contains('is-visible')).toBe(true);
+
+    radioBounds.mockReturnValue(new DOMRect(179, 10, 282, 69));
+    overlay.task = { label: 'Rompa contato', detail: '' };
+    hud.update(renderState, overlay);
+    expect(task.style.visibility).toBe('hidden');
+    overlay.radio = null;
+    hud.update(renderState, overlay);
+    expect(task.style.visibility).toBe('');
+    expect(task.textContent).toContain('Rompa contato');
+    root.remove();
+  });
+
   it('shows chapter-specific pause rules copy for Prologue, Suffolk and Piave', () => {
     const root = makeRoot();
     const callbacks = makeCallbacks();
@@ -391,7 +525,6 @@ describe('Wave 19C identity emblems (happy-dom)', () => {
     expect(prologueLines).toContain('2 Flak');
     expect(prologueLines).toContain('caminhões');
     expect(prologueLines).toContain('depósito');
-    expect(root.querySelector('[data-role="pause-rules-compact"]')!.textContent).toContain('2 Flak + 2 caminhões + depósito');
 
     // Switching chapter while paused updates the copy (chapter is part of the sync key).
     setChapter(state, 'suffolk');
@@ -402,10 +535,7 @@ describe('Wave 19C identity emblems (happy-dom)', () => {
     const suffolkLines = root.querySelector('[data-role="pause-rules-lines"]')!.textContent ?? '';
     expect(suffolkLines).toContain('4 portões');
     expect(suffolkLines).toContain('3 dos 6 alvos');
-    expect(suffolkLines).toContain('50 m');
-    expect(root.querySelector('[data-role="pause-rules-compact"]')!.textContent).toBe(
-      '4 portões · 3 alvos · bomba no círculo · portão final',
-    );
+    expect(suffolkLines).toContain(`${SUFFOLK_CONFIG.diveRecoverMinAltitudeAgl} m do solo`);
 
     setChapter(state, 'piave');
     screens.sync(state, null, false, null, null);
@@ -414,9 +544,74 @@ describe('Wave 19C identity emblems (happy-dom)', () => {
     const piaveLines = root.querySelector('[data-role="pause-rules-lines"]')!.textContent ?? '';
     expect(piaveLines).toContain('pilares + volta à base');
     expect(piaveLines).toContain('pilotos perdidos ou munição esgotada');
-    expect(root.querySelector('[data-role="pause-rules-compact"]')!.textContent).toContain(
-      'sem munição = missão comprometida',
-    );
     root.remove();
   });
+  it('refreshes the pause task and discovered targets on reopening and keeps resume first', () => {
+    const root = makeRoot();
+    const callbacks = makeCallbacks();
+    const screens = new AppScreens(root, callbacks);
+    const state = createInitialGameState();
+    const session = createMissionSession(state);
+    state.mission.screen = 'mission';
+    setChapter(state, 'piave');
+    const flow = createMissionFlowState('TARGET_RUN');
+    const camera = new THREE.PerspectiveCamera();
+    const touch = { mode: 'touch', brand: 'generic', connected: false, available: ['touch'] } as const;
+    const touchMode = { ...touch, available: [...touch.available] };
+    const sync = () => {
+      const overlay = buildHudOverlay(state, session.combat, flow, camera, 640, 320, 0);
+      screens.sync(state, null, false, null, touchMode, {
+        pauseDetails: { ...overlay, recentRadio: [{ speaker: 'Controle', text: 'Mantenha o rumo.' }] },
+      });
+    };
+    state.mission.paused = true;
+    sync();
+    const resume = root.querySelector<HTMLButtonElement>('[data-action="resume"]')!;
+    const controls = root.querySelector<HTMLButtonElement>('[aria-controls="pause-controls"]')!;
+    const radio = root.querySelector<HTMLButtonElement>('[aria-controls="pause-radio"]')!;
+    expect(document.activeElement).toBe(resume);
+    screens.handleGamepadNav(1);
+    expect(document.activeElement).toBe(root.querySelector('[aria-controls="pause-mission"]'));
+    screens.handleGamepadNav(1);
+    expect(document.activeElement).toBe(root.querySelector('[data-role="pause-task"]'));
+    expect(root.querySelector('[data-role="pause-task"]')?.textContent).toBe('Localizar a ponte');
+    expect(root.querySelector('[data-role="pause-targets"]')?.childElementCount).toBe(0);
+    controls.click();
+    expect(controls.getAttribute('aria-expanded')).toBe('true');
+    expect(root.querySelector('#pause-controls')?.textContent).toContain('Pausa · II');
+    radio.focus();
+    expect(screens.handleGamepadConfirm()).toBe(true);
+    expect(root.querySelector('#pause-radio')?.textContent).toBe('Controle: Mantenha o rumo.');
+    expect(screens.handleGamepadCancel()).toBe(true);
+    expect(callbacks.onResume).toHaveBeenCalledOnce();
+
+    state.mission.paused = false;
+    sync();
+    flow.state = 'ATTACK_TARGET';
+    flow.discovered.flak = true;
+    flow.discovered.train = true;
+    flow.discoveryAtSec.train = flow.missionElapsedSec;
+    flow.discoverySeq.train = 1;
+    state.mission.paused = true;
+    sync();
+    expect(document.activeElement).toBe(resume);
+    expect(controls.getAttribute('aria-expanded')).toBe('false');
+    expect(root.querySelector('[data-role="pause-task"]')?.textContent).toBe('Destruir pilares · 0/2');
+    const targets = root.querySelector('[data-role="pause-targets"]')!;
+    expect(targets.childElementCount).toBe(2);
+    expect(targets.textContent).toContain('Baterias Flak');
+    expect(targets.textContent).toContain('Trem de suprimentos');
+    const flight = document.createElement('div');
+    const hud = new HudShell(flight);
+    const overlay = buildHudOverlay(state, session.combat, flow, camera, 640, 320, 0);
+    expect(overlay.secondaryReveals.find(({ id }) => id === 'train')?.isNew).toBe(true);
+    hud.update(buildWorldRenderState(state, 1), overlay);
+    expect(flight.querySelector('.hud-state')?.textContent).toContain('Destruir pilares');
+    expect(flight.querySelector('.hud-state')?.textContent).not.toContain('Trem de suprimentos');
+    expect(screens.handleGamepadConfirm()).toBe(true);
+    expect(callbacks.onResume).toHaveBeenCalledTimes(2);
+    root.remove();
+
+  });
+
 });

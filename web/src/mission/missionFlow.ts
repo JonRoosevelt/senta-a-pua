@@ -248,6 +248,8 @@ export const RADIO_LINES = {
   },
 } as const satisfies Record<string, RadioLine>;
 
+export const CHECKPOINT_NOTICE_SEC = 1.2;
+
 export const BANNER_MISSION_START = {
   title: 'MISSÃO',
   text: 'Decole da pista',
@@ -418,12 +420,12 @@ export function playRadio(flow: MissionFlowState, line: RadioLine | null | undef
     return;
   }
   if (line.priority) {
-    flow.queuedRadio = [];
-    flow.radio = { ...line, remainingSec: line.durationSec };
-    flow.radioSerial += 1;
-    return;
+    const boundaryFirst = flow.queuedRadio[0]?.id === RADIO_LINES.outOfBounds.id;
+    flow.queuedRadio.splice(boundaryFirst ? 1 : 0, 0, line);
+    if (flow.queuedRadio.length > 4) flow.queuedRadio.pop();
+  } else if (flow.queuedRadio.length < 4) {
+    flow.queuedRadio.push(line);
   }
-  if (flow.queuedRadio.length < 4) flow.queuedRadio.push(line);
 }
 
 export function clearRadio(flow: MissionFlowState): void {
@@ -453,6 +455,7 @@ export function stepMissionFlow(
   const cfg = MISSION_FLOW_CONFIG;
   const player = state.player;
 
+  const previousRadio = flow.radio;
   if (flow.radio) {
     flow.radio.remainingSec -= dt;
     if (flow.radio.remainingSec <= 0) {
@@ -464,6 +467,7 @@ export function stepMissionFlow(
       }
     }
   }
+  const promotedRadio = flow.radio !== previousRadio ? flow.radio : null;
   if (flow.banner) {
     flow.banner.remainingSec -= dt;
     if (flow.banner.remainingSec <= 0) flow.banner = null;
@@ -600,6 +604,13 @@ export function stepMissionFlow(
     flow.state = next;
     flow.stateTimerSec = 0;
     applyMissionState(state, next);
+    const boundaryCall = flow.queuedRadio.find(({ id }) => id === RADIO_LINES.outOfBounds.id);
+    flow.queuedRadio.length = 0;
+    // A call selected in this step hasn't reached the HUD or the audio engine yet.
+    if (flow.radio?.id !== RADIO_LINES.outOfBounds.id &&
+      (flow.radio === promotedRadio || (cue?.priority && flow.radio !== previousRadio))) flow.radio = null;
+    if (boundaryCall) playRadio(flow, boundaryCall);
+    if (flow.banner?.title === 'Checkpoint') flow.banner = null;
     if (banner) showBanner(flow, banner.title, banner.text);
     if (cue) playRadio(flow, cue);
     if (discover) for (const id of discover) discoverGroup(flow, id);

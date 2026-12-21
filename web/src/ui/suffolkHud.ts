@@ -2,7 +2,7 @@ import type * as THREE from 'three';
 import { BOMB_CONFIG } from '../combat/config.ts';
 import { WORLD_CONFIG } from '../core/config.ts';
 import { getControlHints, type ControllerBrand, type InputMode } from '../core/input.ts';
-import type { ActiveMicroTip } from '../core/spotterGuidance.ts';
+import type { ActiveMicroTip, MicroTipId } from '../core/spotterGuidance.ts';
 import type { GameState, MissionState, Vec3 } from '../core/state.ts';
 import { FLIGHT_CONFIG, hudSpeedMph } from '../flight/config.ts';
 import { bombReleaseState, predictBallisticImpact } from '../combat/weapons.ts';
@@ -15,7 +15,7 @@ import { SUFFOLK_CONFIG, SUFFOLK_STATE_BY_PHASE, type SuffolkPhase } from '../mi
 import type { SuffolkFlowState } from '../mission/suffolkFlow.ts';
 import { HUD_EDGE_PADDING_PX, projectHudPoint } from './hudProjection.ts';
 import type { HudObjectiveRow, HudOverlayData, HudWaypoint } from './hudData.ts';
-import { waypointLabelOverlapsTouchChrome } from './hudData.ts';
+import { bombReleaseCommand, bombReleaseReady, waypointLabelOverlapsTouchChrome } from './hudData.ts';
 
 function hintKey(
   rows: ReadonlyArray<{ action: string; keys: string }>,
@@ -36,27 +36,31 @@ export function getSuffolkHint(
 ): string {
   const rows = getControlHints(mode, brand).rows;
   const pitch = hintKey(rows, 'Arfagem', 'Voar');
-  const roll = hintKey(rows, 'Rolagem', 'Voar');
   const throttle = hintKey(rows, 'Manete');
   const fire = hintKey(rows, 'Metralhar');
-  const bomb = hintKey(rows, 'Bomba');
-  const look = hintKey(rows, 'Olhar');
-  const pause = hintKey(rows, 'Pausa');
   switch (phase) {
     case 'TAKEOFF':
-      return `${throttle} acelera · ${pitch} sobe · ${pause} pausa`;
+      return `${throttle} acelera · ${pitch} sobe`;
     case 'WAYPOINTS':
-      return `${roll} inclina · ${pitch} arfagem${look ? ` · ${look} olhar` : ''} · ${pause} pausa`;
+      return 'Alinhe com o portão';
     case 'GUNNERY':
-      return `${fire} rajadas curtas · ${roll} corrige · ${pause} pausa`;
+      return `${fire} · Use rajadas curtas`;
     case 'DIVE_BOMB':
-      return `${bomb} solta a bomba · ${pitch} puxa para cima · ${pause} pausa`;
+      return 'Ponha o losango no círculo';
     case 'CLEARANCE':
-      return `${roll} alinha no portão · ${throttle} velocidade · ${pause} pausa`;
+      return 'Alinhe com o portão de liberação';
     default:
       return '';
   }
 }
+
+const SUFFOLK_LESSON_IDS: Partial<Record<SuffolkPhase, MicroTipId>> = {
+  TAKEOFF: 'suffolkTakeoff',
+  WAYPOINTS: 'suffolkWaypoints',
+  GUNNERY: 'suffolkGunnery',
+  DIVE_BOMB: 'suffolkBomb',
+  CLEARANCE: 'suffolkClearance',
+};
 
 export interface SuffolkHudExtras {
   mode?: InputMode;
@@ -80,9 +84,9 @@ export function buildSuffolkHudOverlay(
   const phase = flow.phase;
   const cfg = SUFFOLK_CONFIG;
   const panelsDestroyed = countSuffolkPanelsDestroyed(combat);
-  let hint = getSuffolkHint(phase, mode, brand);
+  const hint = getSuffolkHint(phase, mode, brand);
+  let tip: ActiveMicroTip | null = null;
 
-  // Labels stay copy-only; control hints live in the tip line and banner (never inline in rows).
   const objectives: HudObjectiveRow[] = [
     {
       id: 'suffolk_takeoff',
@@ -106,7 +110,9 @@ export function buildSuffolkHudOverlay(
       id: 'suffolk_bomb',
       label: 'Bomba no círculo quadriculado',
       done: Boolean(flow.bombDrop),
-      detail: flow.bombDrop ? `${Math.round(flow.bombDrop.impact.distance)} m` : '0/1',
+      detail: flow.bombDrop
+        ? `${Math.round(flow.bombDrop.impact.distance)} m · ${flow.bombDrop.recovered ? 'recuperado' : 'recuperar altitude'}`
+        : '0/1',
     },
     {
       id: 'suffolk_clearance',
@@ -115,6 +121,18 @@ export function buildSuffolkHudOverlay(
       detail: '',
     },
   ];
+
+  const task = {
+    TAKEOFF: { label: 'Decolar', detail: '' },
+    WAYPOINTS: { label: 'Passar pelos portões', detail: objectives[1]!.detail },
+    GUNNERY: { label: 'Destruir alvos', detail: `${Math.min(panelsDestroyed, cfg.gunneryRequired)}/${cfg.gunneryRequired}` },
+    DIVE_BOMB: flow.bombDrop
+      ? { label: 'Recuperar altitude', detail: '' }
+      : { label: 'Acertar o círculo', detail: '0/1' },
+    CLEARANCE: { label: 'Passar pelo portão de liberação', detail: '' },
+    DEBRIEF: null,
+    DONE: null,
+  }[phase];
 
   let waypoint: HudWaypoint | null = null;
   const setWaypoint = (pos: Vec3, label: string): void => {
@@ -181,42 +199,44 @@ export function buildSuffolkHudOverlay(
       const impact = predictBallisticImpact(from.pos, from.vel, cfg.groundY, 20, suffolkGroundHeight);
       const margin = state.mission.touchAssist ? HUD_EDGE_PADDING_PX : undefined;
       const p = projectHudPoint(impact.pos, camera, width, height, margin, margin);
-      const dist = Math.hypot(impact.pos.x - cfg.bullseye.x, impact.pos.z - cfg.bullseye.z);
+      const onTarget = Math.hypot(impact.pos.x - cfg.bullseye.x, impact.pos.z - cfg.bullseye.z) <=
+        cfg.bullseyeQualifyRadius;
       bombSight = {
         x: p.x,
         y: p.y,
         onScreen: p.onScreen,
         angleRad: p.angleRad,
-        onTarget: dist <= cfg.bullseyeQualifyRadius,
+        onTarget,
+        releaseCommand: state.mission.paused ? null : bombReleaseCommand('CÍRCULO', mode, brand),
         released: Boolean(activeBomb),
         timeSec: impact.timeSec,
         showImpactDiamond: true,
+        showInFlightLabel: Boolean(activeBomb && onTarget),
       };
     }
   }
 
   if (phase === 'DIVE_BOMB') {
-    if (flow.bombDrop || bombSight?.released) hint = 'Puxe para cima';
-    else if (bombSight?.onTarget) {
-      const bombKey = hintKey(getControlHints(mode, brand).rows, 'Bomba');
-      hint = `Soltar bomba! · ${bombKey}`;
-    } else if (bombSight) {
-      hint = 'Ponha o losango amarelo no círculo quadriculado';
-    }
+    if (flow.bombDrop || bombSight?.released) tip = { id: 'takeoff', text: 'Puxe para cima' };
   }
 
   const radio = flow.radio
     ? {
+        speaker: flow.radio.speaker,
         text: flow.radio.text,
         remainingSec: Math.max(0, flow.radio.remainingSec),
         durationSec: flow.radio.durationSec,
       }
     : null;
   const banner =
-    flow.banner && flow.banner.remainingSec > 0
+    flow.banner && flow.banner.remainingSec > 0 &&
+    (flow.banner.title === 'BOMBA FORA DO ALVO' || flow.banner.title === 'BOMBARDEO' ||
+      flow.banner.title === 'TREINAMENTO CONCLUÍDO')
       ? { title: flow.banner.title, text: flow.banner.text, seq: flow.banner.seq }
       : null;
-  const tip: ActiveMicroTip | null = hint.length > 0 ? { id: 'takeoff', text: hint } : null;
+  const lessonId = SUFFOLK_LESSON_IDS[phase];
+  const teachExercise = phase !== 'DIVE_BOMB' || (bombSight && !bombReleaseReady(bombSight));
+  const lesson = lessonId && hint && !tip && !player.isDead && teachExercise ? { id: lessonId, text: hint } : null;
   const activeWaypoint = waypoint as HudWaypoint | null;
   if (activeWaypoint !== null && state.mission.touchAssist) {
     activeWaypoint.labelHidden = waypointLabelOverlapsTouchChrome(
@@ -240,6 +260,7 @@ export function buildSuffolkHudOverlay(
     health: player.health,
     maxHealth: player.maxHealth,
     radio,
+    task,
     objectives,
     primaryObjectives: objectives,
     secondaryGroups: [],
@@ -259,6 +280,9 @@ export function buildSuffolkHudOverlay(
     waypoint: activeWaypoint,
     secondary: [],
     tip,
+    lesson,
+    pauseInstruction: tip?.text ?? hint,
+    criticalTip: tip !== null,
     bombSight,
     flakWarning: false,
     hitMarker: combat.hitMarkerSec > 0 && !player.isDead,
@@ -266,7 +290,7 @@ export function buildSuffolkHudOverlay(
     dead: player.isDead,
     respawnSec: Math.max(0, respawnSec),
     banner,
+    checkpointNotice: flow.banner?.title === 'Checkpoint' ? flow.banner.seq : undefined,
     muted,
-    controlsHint: getControlHints(mode, brand).footer,
   };
 }

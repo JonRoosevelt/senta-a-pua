@@ -36,6 +36,7 @@ import {
   type ProloguePhase,
 } from './prologueConfig.ts';
 import {
+  clearPrologueRadio,
   completePrologueFlashback,
   createPrologueFlowState,
   playPrologueRadio,
@@ -98,6 +99,11 @@ export class PrologueRuntime {
 
   setSaveManager(save: SaveManager): void {
     this.save = save;
+  }
+
+  suppressHeldInput(): void {
+    this.fireLatch = false;
+    this.bombLatch = false;
   }
 
   get phase(): ProloguePhase {
@@ -258,6 +264,7 @@ export class PrologueRuntime {
     this.fireLatch = false;
     this.bombLatch = false;
     clearPrologueProjectiles(this.combat);
+    clearPrologueRadio(this.flow);
     this.emit({ type: 'player_crash' });
     this.emit({ type: 'radio_stop' });
     checkpointDeath(state);
@@ -302,8 +309,7 @@ export class PrologueRuntime {
   /** Pause-menu restart: back to approach with no death count and no save write. */
   restartApproach(state: GameState): void {
     this.respawnTimerSec = 0;
-    this.fireLatch = false;
-    this.bombLatch = false;
+    this.suppressHeldInput();
     resetPrologueCombatState(this.combat);
     resetPrologueFlowState(this.flow);
     this.destroyedIds = new Set<string>();

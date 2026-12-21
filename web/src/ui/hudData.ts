@@ -17,17 +17,17 @@ import {
   getAimCandidates,
   isBridgeDestroyed,
   isLocomotiveDestroyed,
-  nearestBombAssistTarget,
+  predictPiaveBombImpact,
+  type PiavePillarImpact,
   type CombatState,
 } from '../combat/targets.ts';
 import {
   bombReleaseState,
   findAimAssistTarget,
-  predictBallisticImpact,
   type AimCandidate,
 } from '../combat/weapons.ts';
 import { WORLD_CONFIG } from '../core/config.ts';
-import { getControlHints } from '../core/input.ts';
+import { getControlHints, type ControllerBrand, type InputMode } from '../core/input.ts';
 import {
   RECON_SUBTITLE,
   type ActiveMicroTip,
@@ -61,6 +61,7 @@ export interface HudTargetMarker {
   locked: boolean;
   labelHidden: boolean;
   label?: string;
+  labelTopOffset?: number;
 }
 
 export interface HudWorldBracket {
@@ -96,9 +97,12 @@ export interface HudBombSight {
   onScreen: boolean;
   angleRad: number;
   onTarget: boolean;
+  releaseCommand: string | null;
   released: boolean;
   timeSec: number;
   showImpactDiamond?: boolean;
+  pillarImpact?: PiavePillarImpact;
+  showInFlightLabel?: boolean;
 }
 
 export interface HudLabelRect {
@@ -111,8 +115,17 @@ export interface HudLabelRect {
 export const LABEL_OVERLAP_MARGIN_PX = 8;
 import { samplePoValleyHeight } from '../world/poValleyHeight.ts';
 
+export function isPiaveApproachPhase(state: MissionState): boolean {
+  return state === 'TARGET_RUN' || state === 'SUPPRESS_DEFENSES';
+}
+
 const TARGET_LABEL_PROXIMITY_X_PX = 160;
 const TARGET_LABEL_PROXIMITY_Y_PX = 90;
+const PIAVE_APPROACH_LABEL_TOP_PX = -40;
+
+export function usesCompactPiaveApproachLabel(target: HudTargetMarker, width: number): boolean {
+  return width < 700 && target.onScreen && target.labelTopOffset !== undefined;
+}
 
 export function formatDistance(meters: number): string {
   if (meters >= 1000) return `${(meters / 1000).toFixed(2)} km`;
@@ -125,19 +138,49 @@ export function targetLabelText(distanceM: number, label: string = DEFAULT_TARGE
   return `${label} · ${formatDistance(distanceM)}`;
 }
 
-export function bombSightLabelText(
-  sight: Pick<HudBombSight, 'onTarget' | 'released' | 'timeSec'>,
+export function bombReleaseCommand(
+  objective: string,
+  mode: InputMode = 'keyboard',
+  brand: ControllerBrand = 'generic',
 ): string {
-  if (sight.onTarget) return sight.released ? 'NO ALVO' : 'SOLTAR BOMBA!';
+  const binding = getControlHints(mode, brand).rows.find(({ action }) => action === 'Bomba')!.keys.split('/')[0];
+  return `${objective} · ${mode === 'touch' ? 'TOQUE' : 'PRESSIONE'} ${binding}`;
+}
+
+export function bombReleaseReady(
+  sight: Pick<HudBombSight, 'onTarget' | 'released' | 'pillarImpact' | 'releaseCommand'> | null,
+): boolean {
+  return Boolean(sight?.releaseCommand && !sight.released && sight.onTarget &&
+    (sight.pillarImpact === undefined || sight.pillarImpact === 'lethal'));
+}
+
+export function bombReleaseActionable(overlay: HudOverlayData): boolean {
+  return !overlay.criticalTip && !overlay.stall && !overlay.flakWarning &&
+    !overlay.outOfBounds && !overlay.dead && !overlay.guidancePaused &&
+    bombReleaseReady(overlay.bombSight);
+}
+
+export function bombSightLabelText(
+  sight: Pick<HudBombSight, 'onTarget' | 'released' | 'timeSec' | 'pillarImpact' | 'showInFlightLabel' | 'releaseCommand'>,
+  actionable = bombReleaseReady(sight),
+): string {
+  if (sight.showInFlightLabel) return 'EM VOO';
+  if (sight.onTarget) {
+    if (sight.released) return 'NO ALVO';
+    if (actionable && sight.releaseCommand) return sight.releaseCommand;
+    if (sight.releaseCommand && !bombReleaseReady(sight)) {
+      return sight.pillarImpact === 'partial' ? 'MIRE NO PILAR' : 'DANO PREVISTO';
+    }
+  }
   return `IMPACTO ${sight.timeSec.toFixed(1)}s`;
 }
 
 export function targetLabelRect(
-  target: Pick<HudTargetMarker, 'x' | 'y' | 'onScreen' | 'distanceM' | 'label'>,
+  target: Pick<HudTargetMarker, 'x' | 'y' | 'onScreen' | 'distanceM' | 'label' | 'labelTopOffset'>,
 ): HudLabelRect {
   const fontPx = target.onScreen ? 11 : 10;
   const height = target.onScreen ? 13 : 12;
-  const topOffset = target.onScreen ? 14 : 12;
+  const topOffset = target.labelTopOffset ?? (target.onScreen ? 14 : 12);
   const width = targetLabelText(target.distanceM, target.label).length * fontPx * 0.66;
   return {
     left: target.x - width / 2,
@@ -207,7 +250,7 @@ export function waypointLabelOverlapsTouchChrome(
 
 /** Mobile P2 fix: hide the target label when its rect overlaps touch stick/throttle/buttons. */
 export function targetLabelOverlapsTouchControls(
-  target: Pick<HudTargetMarker, 'x' | 'y' | 'onScreen' | 'distanceM' | 'label'>,
+  target: Parameters<typeof targetLabelRect>[0],
   width: number,
   height: number,
 ): boolean {
@@ -218,14 +261,15 @@ export function targetLabelOverlapsTouchControls(
 }
 
 export function bombSightLabelRect(
-  sight: Pick<HudBombSight, 'x' | 'y' | 'onTarget' | 'released' | 'timeSec'>,
+  sight: Parameters<typeof bombSightLabelText>[0] & Pick<HudBombSight, 'x' | 'y' | 'showImpactDiamond'>,
 ): HudLabelRect {
   const width = bombSightLabelText(sight).length * 7.4;
+  const top = sight.y + (sight.showImpactDiamond ? -28 : 16);
   return {
     left: sight.x - width / 2,
     right: sight.x + width / 2,
-    top: sight.y + 16,
-    bottom: sight.y + 28,
+    top,
+    bottom: top + 12,
   };
 }
 
@@ -243,8 +287,8 @@ export function labelRectsOverlap(
 }
 
 export function shouldSuppressTargetLabel(
-  target: Pick<HudTargetMarker, 'x' | 'y' | 'onScreen' | 'distanceM' | 'label'>,
-  bombSight: Pick<HudBombSight, 'x' | 'y' | 'onTarget' | 'released' | 'timeSec'>,
+  target: Parameters<typeof targetLabelRect>[0],
+  bombSight: Parameters<typeof bombSightLabelRect>[0],
 ): boolean {
   if (labelRectsOverlap(targetLabelRect(target), bombSightLabelRect(bombSight))) return true;
   return (
@@ -313,7 +357,8 @@ export interface HudOverlayData {
   maxBombs: number;
   health: number;
   maxHealth: number;
-  radio: { text: string; remainingSec: number; durationSec: number } | null;
+  radio: { speaker: string; text: string; remainingSec: number; durationSec: number } | null;
+  task: Pick<HudObjectiveRow, 'label' | 'detail'> | null;
   objectives: HudObjectiveRow[];
   primaryObjectives: HudObjectiveRow[];
   secondaryGroups: HudSecondaryGroup[];
@@ -333,6 +378,11 @@ export interface HudOverlayData {
   waypoint: HudWaypoint | null;
   secondary: HudSecondaryMarker[];
   tip: ActiveMicroTip | null;
+  lesson?: ActiveMicroTip | null;
+  pauseInstruction?: string;
+  criticalTip?: boolean;
+  guidancePaused?: boolean;
+  checkpointNotice?: number;
   bombSight: HudBombSight | null;
   flakWarning: boolean;
   hitMarker: boolean;
@@ -341,14 +391,14 @@ export interface HudOverlayData {
   respawnSec: number;
   banner: { title: string; text: string; seq: number } | null;
   muted: boolean;
-  controlsHint: string;
 }
 
 export interface HudBuildExtras {
+  mode?: InputMode;
+  brand?: ControllerBrand;
   reconActive?: boolean;
   reconProgress?: number;
   tip?: ActiveMicroTip | null;
-  controlsHint?: string;
 }
 
 interface ProjectedPoint {
@@ -494,7 +544,7 @@ export function buildHudOverlay(
     },
     {
       id: 'bridge',
-      label: 'Destruir a ponte',
+      label: 'Destruir pilares',
       done: bridgeDown,
       detail: `${pillars}/${cfg.pillarTotal} · mín. ${cfg.pillarNeeded}`,
     },
@@ -526,6 +576,23 @@ export function buildHudOverlay(
 
   const primaryIds = new Set(['takeoff', 'form_up', 'navigate', 'bridge', 'egress']);
   const primaryObjectives = objectives.filter((row) => primaryIds.has(row.id));
+
+  const taskLabels: Partial<Record<MissionState, string>> = {
+    TAKEOFF: 'Decolar',
+    FORM_UP: 'Entrar em formação',
+    NAVIGATE: 'Seguir rumo ao Piave',
+    TARGET_RUN: 'Localizar a ponte',
+    SUPPRESS_DEFENSES: 'Aproximar-se da ponte',
+    ATTACK_TARGET: 'Destruir pilares',
+    GERMAN_RESPONSE: 'Sobreviver à reação alemã',
+    EGRESS: 'Romper contato',
+    RETURN_TO_BASE: 'Voltar à base',
+  };
+  const taskLabel = taskLabels[flow.state];
+  const task = taskLabel ? {
+    label: taskLabel,
+    detail: flow.state === 'ATTACK_TARGET' ? `${Math.min(pillars, cfg.pillarNeeded)}/${cfg.pillarNeeded}` : '',
+  } : null;
 
   const fighters = countKilledFighters(combat);
   const trainEscaped = combat.train.escaped;
@@ -623,6 +690,7 @@ export function buildHudOverlay(
   }
   const activeLockId = aimLock?.id ?? combat.lockedTargetId;
 
+  const approachingBridge = isPiaveApproachPhase(flow.state);
   let target: HudTargetMarker | null = null;
   if (ord >= 3 && ord <= 6 && !player.isDead && !reconActive) {
     const proj = projectPoint(cfg.bridgeMarkerPos, camera, width, height);
@@ -634,6 +702,7 @@ export function buildHudOverlay(
       distanceM: Math.hypot(dx, dy, dz),
       locked: activeLockId.startsWith('pillar:') || activeLockId.startsWith('train:'),
       labelHidden: false,
+      labelTopOffset: proj.onScreen && approachingBridge ? PIAVE_APPROACH_LABEL_TOP_PX : undefined,
     };
   }
 
@@ -815,44 +884,42 @@ export function buildHudOverlay(
     }
   }
 
-  separateSecondaryLabels(secondary, flakMarkers, height);
+  if (!approachingBridge) separateSecondaryLabels(secondary, flakMarkers, height);
 
   let bombSight: HudBombSight | null = null;
   const activeBomb = combat.bombs.items.find((b) => b.active);
   if (!player.isDead && !player.isOnGround && !reconActive && (combat.bombsRemaining > 0 || activeBomb)) {
-    const src = activeBomb ? { pos: activeBomb.pos, vel: activeBomb.vel } : bombReleaseState(player);
-    const impact = predictBallisticImpact(
-      src.pos,
-      src.vel,
-      TARGETS_CONFIG.pillarCenterY,
-      BOMB_CONFIG.ttlSec,
+    const impact = predictPiaveBombImpact(
+      combat,
+      activeBomb ?? bombReleaseState(player),
+      activeBomb?.touchAssist ?? state.mission.touchAssist,
+      WORLD_CONFIG.runway.y,
       samplePoValleyHeight,
+      activeBomb?.ttl,
     );
-    const proj = projectPoint(impact.pos, camera, width, height);
-    const assist = state.mission.touchAssist;
-    let nearest = Number.POSITIVE_INFINITY;
-    if (assist) {
-      const targetHit = nearestBombAssistTarget(combat, impact.pos);
-      nearest = targetHit ? targetHit.dist : Number.POSITIVE_INFINITY;
-    } else {
-      for (const pillar of combat.pillars) {
-        if (pillar.destroyed) continue;
-        nearest = Math.min(nearest, Math.hypot(impact.pos.x - pillar.pos.x, impact.pos.z - pillar.pos.z));
-      }
+    if (impact) {
+      bombSight = {
+        ...projectPoint(impact.pos, camera, width, height),
+        onTarget: impact.onTarget,
+        releaseCommand: flow.state === 'ATTACK_TARGET' && !bridgeDown && !state.mission.paused
+          ? bombReleaseCommand('PILAR', extras?.mode, extras?.brand) : null,
+        released: Boolean(activeBomb),
+        timeSec: impact.timeSec,
+        showImpactDiamond: !activeBomb,
+        pillarImpact: flow.state === 'ATTACK_TARGET' ? impact.pillarImpact : undefined,
+        showInFlightLabel: Boolean(activeBomb && impact.onTarget),
+      };
     }
-    bombSight = {
-      ...proj,
-      onTarget: nearest <= (assist ? BOMB_CONFIG.touchAssistRadius : BOMB_CONFIG.blastRadius),
-      released: Boolean(activeBomb),
-      timeSec: impact.timeSec,
-    };
   }
 
-  if (target && bombSight && shouldSuppressTargetLabel(target, bombSight)) {
-    target.labelHidden = true;
-  }
-  if (target && state.mission.touchAssist && targetLabelOverlapsTouchControls(target, width, height)) {
-    target.labelHidden = true;
+  if (target && !(state.mission.touchAssist && usesCompactPiaveApproachLabel(target, width))) {
+    const touch = state.mission.touchAssist;
+    const hiddenApproachSight = touch && target.labelTopOffset !== undefined &&
+      bombSight?.showImpactDiamond && !bombSight.onScreen;
+    target.labelHidden = Boolean(
+      (bombSight && !bombSight.released && !hiddenApproachSight && shouldSuppressTargetLabel(target, bombSight)) ||
+      (touch && targetLabelOverlapsTouchControls(target, width, height)),
+    );
   }
 
   let flakWarning = false;
@@ -871,6 +938,7 @@ export function buildHudOverlay(
 
   const radio = flow.radio
     ? {
+        speaker: flow.radio.speaker,
         text: flow.radio.text,
         remainingSec: Math.max(0, flow.radio.remainingSec),
         durationSec: flow.radio.durationSec,
@@ -887,7 +955,8 @@ export function buildHudOverlay(
       : null;
   const banner = pilotLostData
     ? { title: 'PILOTO PERDIDO', text: pilotLostData.name, seq: 100000 + pilotLostData.seq }
-    : flow.banner && flow.banner.remainingSec > 0 && !reconActive
+    : flow.banner && flow.banner.remainingSec > 0 && !reconActive &&
+      (flow.banner.title === 'MISSÃO CUMPRIDA' || flow.banner.title === 'FORA DA ÁREA')
       ? { title: flow.banner.title, text: flow.banner.text, seq: flow.banner.seq }
       : null;
 
@@ -904,6 +973,7 @@ export function buildHudOverlay(
     health: player.health,
     maxHealth: player.maxHealth,
     radio,
+    task,
     objectives,
     primaryObjectives,
     secondaryGroups,
@@ -930,7 +1000,7 @@ export function buildHudOverlay(
     dead: player.isDead,
     respawnSec: Math.max(0, respawnSec),
     banner,
+    checkpointNotice: flow.banner?.title === 'Checkpoint' ? flow.banner.seq : undefined,
     muted,
-    controlsHint: extras?.controlsHint ?? getControlHints('keyboard').footer,
   };
 }
