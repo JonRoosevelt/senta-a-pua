@@ -1,6 +1,7 @@
+import { SEGUNDA_RAIL } from '../combat/segundaRail.ts';
 import { samplePoValleyHeight } from './poValleyHeight.ts';
 
-export type TheatreId = 'prologue' | 'suffolk' | 'piave';
+export type TheatreId = 'prologue' | 'suffolk' | 'piave' | 'segunda';
 
 export interface Vec3Tuple {
   readonly x: number;
@@ -119,6 +120,31 @@ export const THEATRE_ATMOSPHERE: Readonly<Record<TheatreId, TheatreAtmospherePre
     mistBaseY: 8,
     mistCap: 0.18,
   },
+  segunda: {
+    id: 'segunda',
+    sunElevationDeg: 13,
+    sunAzimuthDeg: 209,
+    sunColor: 0xfff0d0,
+    sunIntensity: 3.1,
+    ambientSky: 0xd4e1f4,
+    ambientGround: 0xab997b,
+    hemiIntensity: 2.45,
+    skyRimColor: 0xd9e4f0,
+    rimIntensity: 0.38,
+    skyZenith: 0x698ac0,
+    skyMid: 0x8ea9d0,
+    skyHorizon: 0xb9b6b5,
+    fogColor: 0xb9b6b5,
+    mistColor: 0xb9b6b5,
+    fogNear: 650,
+    fogFar: 3500,
+    mistStrength: 0.5,
+    mistCloseBase: 0.02,
+    mistFarRamp: 0.25,
+    mistFalloff: 0.02,
+    mistBaseY: 6,
+    mistCap: 0.3,
+  },
   piave: {
     id: 'piave',
     sunElevationDeg: 11.5,
@@ -167,6 +193,7 @@ export const PROLOGUE_LAYOUT = {
 } as const;
 
 export const SUFFOLK_LAYOUT = {
+  runway: { centerX: 0, y: 0.1, startZ: -720, endZ: 260, width: 40 },
   runwayStart: { x: 0, z: -420 } as Point2D,
   navRings: [
     { id: 'ring_1', x: 0, y: 120, z: 580, yaw: 0 },
@@ -327,5 +354,6 @@ export function sampleSuffolkHeight(x: number, z: number): number {
 export function sampleTheatreHeight(theatre: TheatreId, x: number, z: number): number {
   if (theatre === 'prologue') return samplePrologueHeight(x, z);
   if (theatre === 'suffolk') return sampleSuffolkHeight(x, z);
+  if (theatre === 'segunda') return SEGUNDA_RAIL.groundY;
   return samplePoValleyHeight(x, z);
 }

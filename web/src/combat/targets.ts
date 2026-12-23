@@ -32,6 +32,7 @@ import {
   resetBulletPool,
   stepBombs,
   type AimCandidate,
+  type GunAim,
   type BallisticImpact,
   type BombPool,
   type BombState,
@@ -140,7 +141,8 @@ export interface TrainState {
 export type WingmanPhase = 'GROUND' | 'TAKEOFF' | 'JOIN' | 'FORMATION' | 'COMBAT';
 
 export interface WingmanState {
-  id: 'wing2' | 'wing3';
+  id: 'wing2' | 'wing3' | 'wing4';
+  bankOffsetDeg?: number;
   callsign: string;
   index: number;
   pos: Vec3;
@@ -231,6 +233,7 @@ export interface CombatState {
   prevBomb: boolean;
   lockedTargetId: string;
   lockedTargetPos: Vec3 | null;
+  gunAim: GunAim | null;
   hitMarkerSec: number;
   attackStarted: boolean;
   attackElapsedSec: number;
@@ -441,6 +444,7 @@ export function createCombatState(): CombatState {
     prevBomb: false,
     lockedTargetId: '',
     lockedTargetPos: null,
+    gunAim: null,
     hitMarkerSec: 0,
     attackStarted: false,
     attackElapsedSec: 0,
@@ -473,6 +477,7 @@ export function resetCombatState(combat: CombatState): void {
   combat.prevBomb = false;
   combat.lockedTargetId = '';
   combat.lockedTargetPos = null;
+  combat.gunAim = null;
   combat.hitMarkerSec = 0;
   combat.attackStarted = false;
   combat.attackElapsedSec = 0;
@@ -869,7 +874,6 @@ export function applyBlastDamage(
 
 export function getAimCandidates(
   combat: CombatState,
-  playerPos: Vec3,
   out: AimCandidate[],
 ): AimCandidate[] {
   out.length = 0;
@@ -887,12 +891,10 @@ export function getAimCandidates(
   if (!combat.train.escaped) {
     for (const car of trainCars(combat.train)) {
       if (car.destroyed) continue;
-      const tof = distVec3(playerPos, car.pos) / WEAPONS_CONFIG.bulletSpeed;
-      const lead = ENEMY_CONFIG.aimLeadFactor * tof;
-      const pose = railPoseAt(car.s + combat.train.speed * lead);
       out.push({
         id: `train:${car.id}`,
-        pos: { x: pose.x, y: pose.y, z: pose.z },
+        pos: car.pos,
+        positionAt: (timeSec) => railPoseAt(car.s + combat.train.speed * timeSec),
       });
     }
   }
@@ -905,25 +907,27 @@ export function getAimCandidates(
         y: truck.pos.y + TRUCKS_CONFIG.hitOffsetY,
         z: truck.pos.z,
       };
-      const tof = distVec3(playerPos, center) / WEAPONS_CONFIG.bulletSpeed;
-      const lead = ENEMY_CONFIG.aimLeadFactor * tof;
       out.push({
         id: `truck:${truck.id}`,
-        pos: { x: center.x + vel.x * lead, y: center.y, z: center.z + vel.z * lead },
+        pos: center,
+        positionAt: (timeSec) => ({
+          x: center.x + vel.x * timeSec,
+          y: center.y,
+          z: center.z + vel.z * timeSec,
+        }),
       });
     }
   }
   const f = combat.fighter;
   if (f.active && f.alive) {
-    const tof = distVec3(playerPos, f.pos) / WEAPONS_CONFIG.bulletSpeed;
-    const lead = ENEMY_CONFIG.aimLeadFactor * tof;
     out.push({
       id: 'fighter',
-      pos: {
-        x: f.pos.x + f.velocity.x * lead,
-        y: f.pos.y + f.velocity.y * lead,
-        z: f.pos.z + f.velocity.z * lead,
-      },
+      pos: f.pos,
+      positionAt: (timeSec) => ({
+        x: f.pos.x + f.velocity.x * timeSec,
+        y: f.pos.y + f.velocity.y * timeSec,
+        z: f.pos.z + f.velocity.z * timeSec,
+      }),
     });
   }
   return out;

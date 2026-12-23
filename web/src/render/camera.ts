@@ -11,6 +11,7 @@ export interface CameraOverride {
 const BASE_VFOV_DEG = DEFAULT_LIVE_TUNING.cameraFov;
 const ULTRAWIDE_ASPECT_THRESHOLD = 1.85;
 const MAX_ULTRAWIDE_HFOV_RAD = THREE.MathUtils.degToRad(90);
+const RAIL_ORBIT_RATE = 14;
 
 export class ChaseCameraController {
   readonly camera: THREE.PerspectiveCamera;
@@ -30,6 +31,11 @@ export class ChaseCameraController {
   private readonly euler = new THREE.Euler(0, 0, 0, 'YXZ');
   private readonly quat = new THREE.Quaternion();
   private initialized = false;
+  private segunda = false;
+  railView: 'opening' | 'west' | 'braking' | null = null;
+  private railAngle = 0;
+  private readonly chasePosition = new THREE.Vector3();
+  private readonly railAxis = new THREE.Vector3();
   private shakeTime = 0;
   private baseVfovDeg = BASE_VFOV_DEG;
   private lastWidth = 1;
@@ -46,6 +52,12 @@ export class ChaseCameraController {
     eye.position.set(player.pos.x, player.pos.y + 0.9, player.pos.z);
     eye.quaternion.copy(this.quat);
     return eye;
+  }
+
+  setSegundaFraming(enabled: boolean): void {
+    if (this.segunda === enabled) return;
+    this.segunda = enabled;
+    this.initialized = false;
   }
 
   getBaseFov(): number {
@@ -99,9 +111,10 @@ export class ChaseCameraController {
 
   snapToPlayer(player: InterpolatedPlayerRender): void {
     this.restoreBaseFov();
+    this.railAngle = this.railTarget(player);
     this.computeTargets(player);
-    this.camera.position.copy(this.targetPos);
-    this.camera.lookAt(this.lookPos);
+    this.chasePosition.copy(this.targetPos);
+    this.aimChase(player);
     this.shakeTime = 0;
     this.initialized = true;
   }
@@ -113,30 +126,50 @@ export class ChaseCameraController {
     override?: CameraOverride | null,
   ): void {
     this.restoreBaseFov();
-    this.computeTargets(player);
-
     if (!this.initialized) {
-      this.camera.position.copy(this.targetPos);
-      this.camera.lookAt(this.lookPos);
-      this.initialized = true;
+      this.snapToPlayer(player);
       return;
     }
+    const step = frameDt * RAIL_ORBIT_RATE;
+    this.railAngle += THREE.MathUtils.clamp(this.railTarget(player) - this.railAngle, -step, step);
+    this.computeTargets(player);
 
-    const alpha = 1 - Math.exp(-8 * Math.min(frameDt, 0.1));
-    this.camera.position.lerp(this.targetPos, alpha);
+    const alpha = this.segunda && player.isDead ? 1 : 1 - Math.exp(-8 * Math.min(frameDt, 0.1));
+    this.chasePosition.lerp(this.targetPos, alpha);
 
     if (override && override.blendAlpha > 0.001) {
       const k = Math.max(0, Math.min(1, override.blendAlpha));
       this.overridePos.set(override.pos.x, override.pos.y, override.pos.z);
       this.overrideLook.set(override.lookAt.x, override.lookAt.y, override.lookAt.z);
-      this.camera.position.lerp(this.overridePos, k);
+      this.chasePosition.lerp(this.overridePos, k);
+      this.camera.position.copy(this.chasePosition);
       this.blendedLook.copy(this.lookPos).lerp(this.overrideLook, k);
       this.camera.lookAt(this.blendedLook);
       return;
     }
 
-    this.camera.lookAt(this.lookPos);
+    this.aimChase(player);
     this.applyShake(shakeIntensity, frameDt);
+    if (!this.railAngle) this.chasePosition.copy(this.camera.position);
+  }
+
+  private railTarget(player: InterpolatedPlayerRender): number {
+    if (!this.segunda || player.isDead) return 0;
+    if (this.railView === 'braking') return 22;
+    if (this.railView === 'west') return 14;
+    return this.railView === 'opening' ? 10 : 0;
+  }
+
+  private aimChase(player: InterpolatedPlayerRender): void {
+    this.camera.position.copy(this.chasePosition);
+    if (this.railAngle && !player.isDead) {
+      // Orbit both endpoints around the aircraft to keep its pivot and apparent span.
+      this.railAxis.crossVectors(this.forward, this.up).normalize();
+      const angle = -THREE.MathUtils.degToRad(this.railAngle);
+      this.camera.position.sub(player.pos).applyAxisAngle(this.railAxis, angle).add(player.pos);
+      this.lookPos.sub(player.pos).applyAxisAngle(this.railAxis, angle).add(player.pos);
+    }
+    this.camera.lookAt(this.lookPos);
   }
 
   private applyShake(intensity: number, frameDt: number): void {
@@ -162,9 +195,22 @@ export class ChaseCameraController {
     // Local -Z is aircraft forward to match Godot basis convention and J8 invariant.
     this.forward.set(0, 0, -1).applyQuaternion(this.quat).normalize();
 
+    if (this.segunda && player.isDead) {
+      const wide = this.camera.aspect > ULTRAWIDE_ASPECT_THRESHOLD;
+      // Keep the boom above the flight path through climbs without rolling it with the wings.
+      this.euler.z = 0;
+      this.targetPos.set(0, wide ? 11.5 : 21, wide ? 32 : 42)
+        .applyEuler(this.euler).add(player.pos);
+      this.lookPos.copy(player.pos);
+      this.targetPos.y = Math.max(this.targetPos.y, player.pos.y + 10);
+      return;
+    }
+
+    // Replace lost follow lag at taxi speeds so the tail clears the flight strip.
+    const taxiOffset = Math.max(0, 40 - player.speed) / 8;
     this.targetPos
       .set(player.pos.x, player.pos.y, player.pos.z)
-      .addScaledVector(this.forward, -this.followDistance)
+      .addScaledVector(this.forward, -this.followDistance - taxiOffset)
       .addScaledVector(this.up, this.followHeight);
 
     this.lookPos

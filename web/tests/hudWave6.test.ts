@@ -70,6 +70,25 @@ describe('Wave 6 HUD polish and egress waypoint', () => {
     expect(overlay.objectives.find((o) => o.id === 'egress')?.label).toBe('Romper contato / retornar');
   });
 
+  it('uses the return waypoint and landing task without target or bomb prompts', () => {
+    const state = createInitialGameState();
+    state.mission.screen = 'mission';
+    state.player.isOnGround = false;
+    state.player.pos = { x: 80, y: 120, z: 1500 };
+    const flow = createMissionFlowState('RETURN_TO_BASE');
+    const camera = cameraFor(80, 145, 1570, 0, 100, 400);
+    const overlay = makeOverlay(state, flow, camera, 640, 320);
+    expect(overlay.waypoint?.label).toBe('APROXIMAÇÃO');
+    expect(overlay.task?.label).toBe('Siga o marcador e alinhe com a pista');
+    expect(overlay.pauseInstruction).toContain('arremeta');
+    expect(overlay.bombSight).toBeNull();
+
+    flow.runwayReturn.phase = 'go_around';
+    const circuit = makeOverlay(state, flow, camera, 640, 320);
+    expect(circuit.task?.label).toBe('Arremeta. Potência máxima e suba em frente');
+    expect(circuit.waypoint?.label).toBe('ARREMETIDA');
+  });
+
   it('does not show a Piave target marker during EGRESS or RETURN_TO_BASE', () => {
     for (const phase of ['EGRESS', 'RETURN_TO_BASE'] as const) {
       const state = createInitialGameState();

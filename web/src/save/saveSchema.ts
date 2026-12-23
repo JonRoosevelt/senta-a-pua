@@ -1,6 +1,10 @@
+import { SEGUNDA_TRAIN, SEGUNDA_WEST_TRAIN } from '../combat/segundaTrain.ts';
+import { FIXED_DT } from '../core/clock.ts';
 import { WORLD_CONFIG } from '../core/config.ts';
 import {
   MISSION_ID_PIAVE,
+  MISSION_ID_SEGUNDA,
+  SEGUNDA_EXIT_OBJECTIVE,
   PIAVE_COMPLETED_MISSION_INDEX,
   findMissionIndex,
   isChapterId,
@@ -62,6 +66,23 @@ export interface SaveSnapshotV1 {
   progress?: SaveProgressV1;
 }
 
+interface SegundaRetryTrain {
+  engineHealth: number;
+  headS: number;
+  speed: number;
+  restTimeSec: number;
+  departed: boolean;
+  identified?: boolean;
+}
+
+export interface SegundaRetry {
+  ammo?: number;
+  opening: SegundaRetryTrain;
+  west: SegundaRetryTrain;
+  wagonDisabled: boolean;
+  crossingDisabled: boolean;
+}
+
 export interface SaveValidationResult {
   ok: boolean;
   snapshot: SaveSnapshotV1 | null;
@@ -86,6 +107,46 @@ function isInt(value: unknown): value is number {
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
+}
+
+function parseRetryTrain(value: unknown, route: { startS: number; escapeS: number; searchHoldS: number }, startsDeparted: boolean): SegundaRetryTrain | null {
+  if (!isPlainObject(value)) return null;
+  const { engineHealth, headS, speed, restTimeSec, departed, identified } = value;
+  const { engineHealth: maxHealth, cruiseSpeed, brakeTimeSec, restBeforeClearanceSec } = SEGUNDA_TRAIN;
+  if (!isFiniteNumber(engineHealth) || engineHealth < 0 || engineHealth > maxHealth ||
+      !isFiniteNumber(headS) || headS < route.startS || headS > route.escapeS + (identified === true ? route.searchHoldS - route.startS : 0) +
+        cruiseSpeed * (brakeTimeSec / 2 + FIXED_DT) ||
+      !isFiniteNumber(speed) || speed < 0 || speed > cruiseSpeed ||
+      !isFiniteNumber(restTimeSec) || restTimeSec < 0 || restTimeSec > restBeforeClearanceSec ||
+      typeof departed !== 'boolean' || (restTimeSec > 0 && (engineHealth !== 0 || speed !== 0))) return null;
+  if (!departed && (startsDeparted || headS !== route.startS || speed !== 0)) return null;
+  if (engineHealth > 0 && (departed !== startsDeparted || headS !== route.startS ||
+      speed !== (startsDeparted ? cruiseSpeed : 0))) return null;
+  if (identified !== undefined && typeof identified !== 'boolean') return null;
+  if (identified === false && engineHealth !== maxHealth) return null;
+  return { engineHealth, headS, speed, restTimeSec, departed, ...(identified === undefined ? {} : { identified }) };
+}
+
+export function parseSegundaRetry(value: unknown, allowUnstopped = false): SegundaRetry | null {
+  if (!isPlainObject(value)) return null;
+  const opening = parseRetryTrain(value.opening, SEGUNDA_TRAIN, true);
+  const west = parseRetryTrain(value.west, SEGUNDA_WEST_TRAIN, false);
+  const { wagonDisabled, crossingDisabled } = value;
+  if (!opening || !west ||
+      typeof wagonDisabled !== 'boolean' || typeof crossingDisabled !== 'boolean' ||
+      (wagonDisabled && west.identified === false) ||
+      (!allowUnstopped && Math.max(opening.restTimeSec, west.restTimeSec) < SEGUNDA_TRAIN.restBeforeClearanceSec)) return null;
+  const ammo = value.ammo;
+  if (ammo !== undefined && (!isInt(ammo) || ammo < 0 || ammo > WORLD_CONFIG.mission.maxAmmo)) return null;
+  return { opening, west, wagonDisabled, crossingDisabled, ...(ammo === undefined ? {} : { ammo }) };
+}
+
+function validSegundaCheckpointFlags(id: string, value: unknown): boolean {
+  if (id === 'segunda_approach') return value === undefined || parseSegundaRetry(value, true) !== null;
+  if (id !== 'segunda_retry' && id !== 'segunda_final') return true;
+  const retry = parseSegundaRetry(value);
+  return !!retry && (id !== 'segunda_final' ||
+    Math.min(retry.opening.restTimeSec, retry.west.restTimeSec) >= SEGUNDA_TRAIN.restBeforeClearanceSec);
 }
 
 function nonNegIntField(obj: Record<string, unknown>, key: string, errors: string[]): void {
@@ -225,6 +286,9 @@ export function validateSaveSchema(data: unknown): string[] {
   }
 
   if (!isPlainObject(data.flags)) errors.push('flags: objeto esperado');
+  else if (typeof data.checkpoint_id === 'string' && !validSegundaCheckpointFlags(data.checkpoint_id, data.flags.segunda_retry)) {
+    errors.push(data.checkpoint_id === 'segunda_final' ? 'checkpoint de pouso inválido' : 'checkpoint de reaproximação inválido');
+  }
   if (hasOwn(data, 'progress')) validateProgressSchema(data.progress, errors);
   return errors;
 }
@@ -426,8 +490,8 @@ export function normalizeSave(data: unknown): SaveValidationResult {
 /** Semantic rules from game_manager.gd load_save(): known mission, enabled checkpoint, live campaign. */
 /**
  * campaign.mission_index mapping (save v1, backward compatible):
- * - Piave chapter (legacy): 0 = active, 1 = Piave completed (campaign closed).
- * - Prologue / Suffolk chapters: always 0 while active; only Piave can close the campaign.
+ * - Piave: 0 = active, 1 = completed and eligible for the December briefing.
+ * - Other chapters use 0, including the December result checkpoint.
  * Legacy saves with mission_id 'piave' and mission_index 0 load exactly as before.
  */
 export function validateSaveSemantics(snapshot: SaveSnapshotV1): string[] {
@@ -457,6 +521,17 @@ export function validateSaveSemantics(snapshot: SaveSnapshotV1): string[] {
     const legacyTerminalState = completed && stateFromIndex(snapshot.state) === 'DEBRIEFING';
     if (!legacyTerminalState && (snapshot.state !== def.stateIndex || stateFromIndex(snapshot.state) !== def.state)) {
       errors.push('state divergente do checkpoint');
+    }
+  }
+  if (chapterId === MISSION_ID_SEGUNDA) {
+    const isResult = snapshot.checkpoint_id === 'segunda_debrief';
+    if (!validSegundaCheckpointFlags(snapshot.checkpoint_id, snapshot.flags.segunda_retry)) {
+      errors.push(snapshot.checkpoint_id === 'segunda_final' ? 'checkpoint de pouso inválido' : 'checkpoint de reaproximação inválido');
+    }
+    const progress = snapshot.objectives.progress[SEGUNDA_EXIT_OBJECTIVE] ?? 0;
+    const credited = snapshot.objectives.completed.includes(SEGUNDA_EXIT_OBJECTIVE);
+    if (credited !== isResult || progress !== Number(isResult)) {
+      errors.push('crédito de dezembro divergente do checkpoint');
     }
   }
   const maxDeaths = WORLD_CONFIG.mission.maxDeathsAtCheckpoint;

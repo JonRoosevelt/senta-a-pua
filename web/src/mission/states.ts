@@ -24,7 +24,12 @@ export type MissionState =
   | 'SUFFOLK_DIVE_BOMB'
   | 'SUFFOLK_CLEARANCE'
   | 'SUFFOLK_DEBRIEF'
-  | 'PIAVE_BRIEFING';
+  | 'PIAVE_BRIEFING'
+  | 'SEGUNDA_APPROACH'
+  | 'SEGUNDA_RETRY'
+  | 'SEGUNDA_TAKEOFF'
+  | 'SEGUNDA_FINAL'
+  | 'SUFFOLK_FINAL';
 
 export type CheckpointId =
   | 'takeoff'
@@ -38,7 +43,12 @@ export type CheckpointId =
   | 'prologue_approach'
   | 'suffolk_briefing'
   | 'suffolk_takeoff'
-  | 'piave_briefing';
+  | 'piave_briefing'
+  | 'segunda_approach'
+  | 'segunda_retry'
+  | 'segunda_debrief'
+  | 'segunda_takeoff'
+  | 'segunda_final';
 
 export const STATE_LABELS: Record<MissionState, string> = {
   TAKEOFF: 'Decolagem',
@@ -67,6 +77,11 @@ export const STATE_LABELS: Record<MissionState, string> = {
   SUFFOLK_CLEARANCE: 'Portão de Liberação',
   SUFFOLK_DEBRIEF: 'Debriefing Suffolk',
   PIAVE_BRIEFING: 'Briefing Piave',
+  SEGUNDA_APPROACH: 'Reconhecimento',
+  SEGUNDA_RETRY: 'Reconhecimento a oeste',
+  SEGUNDA_TAKEOFF: 'Decolagem de Pisa',
+  SEGUNDA_FINAL: 'Pouso em Pisa',
+  SUFFOLK_FINAL: 'Pouso em Suffolk',
 };
 
 // Save v1 stores the Godot enum index. Original 0..9 keep their v1 numbering so old
@@ -98,6 +113,11 @@ export const MISSION_STATE_ORDER: ReadonlyArray<MissionState> = [
   'SUFFOLK_CLEARANCE',
   'SUFFOLK_DEBRIEF',
   'PIAVE_BRIEFING',
+  'SEGUNDA_APPROACH',
+  'SEGUNDA_RETRY',
+  'SEGUNDA_TAKEOFF',
+  'SEGUNDA_FINAL',
+  'SUFFOLK_FINAL',
 ];
 
 const STATE_INDEX: Record<MissionState, number> = MISSION_STATE_ORDER.reduce(

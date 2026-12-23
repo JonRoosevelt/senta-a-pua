@@ -49,6 +49,7 @@ export class BrowserInputSource implements InputSource {
   private readonly onPointerCancel: () => void;
   private readonly onGamepadEvent: (event: Event) => void;
   private readonly doc: Document | null;
+  private gamepadNeutralRequired = false;
   private activePad: GamepadLike | null = null;
   private padInfo: GamepadConnectionInfo = { connected: false, brand: 'generic', id: '' };
 
@@ -58,7 +59,7 @@ export class BrowserInputSource implements InputSource {
   ) {
     this.onKeyDown = (event: KeyboardEvent) => {
       if (!isBoundKeyCode(event.code)) return;
-      // Keep Space/Arrows from scrolling or re-triggering focused controls.
+      if (event.code === 'Space' && (event.target as Element | null)?.tagName === 'BUTTON') return;
       event.preventDefault();
       if (event.repeat) return;
       this.pressed.add(event.code);
@@ -148,11 +149,20 @@ export class BrowserInputSource implements InputSource {
     this.clearHeldActions();
   }
 
+  waitForNeutralGamepad(required = true): void {
+    this.gamepadNeutralRequired = required;
+  }
+
   sample(_dt: number): FlightInput {
     this.refreshGamepad();
+    if (this.gamepadNeutralRequired) {
+      const probe = createFlightInput();
+      sampleGamepad(this.activePad, probe);
+      this.gamepadNeutralRequired = Object.values(probe).some(Boolean);
+    }
     const frame = createFlightInput();
     sampleKeyboard(this.pressed, frame);
-    if (this.activePad) sampleGamepad(this.activePad, frame);
+    if (this.activePad && !this.gamepadNeutralRequired) sampleGamepad(this.activePad, frame);
     return frame;
   }
 

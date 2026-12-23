@@ -1,7 +1,7 @@
 import { PROLOGUE_LAYOUT, SUFFOLK_LAYOUT } from '../world/theatreHeights.ts';
 import type { ChapterId } from './catalog.ts';
-import { MISSION_ID_PIAVE, MISSION_ID_PROLOGUE, MISSION_ID_SUFFOLK } from './catalog.ts';
-import type { CheckpointDef } from './checkpoints.ts';
+import { MISSION_ID_PIAVE, MISSION_ID_PROLOGUE, MISSION_ID_SEGUNDA, MISSION_ID_SUFFOLK } from './catalog.ts';
+import { getPhaseRespawn, type CheckpointDef } from './checkpoints.ts';
 import { stateIndex, type CheckpointId } from './states.ts';
 
 function chapterDef(
@@ -80,10 +80,68 @@ const PIAVE_BRIEFING_CHECKPOINTS: ReadonlyArray<CheckpointDef> = [
   ),
 ];
 
+const pisaTakeoff = getPhaseRespawn('SEGUNDA_TAKEOFF');
+const pisaFinal = getPhaseRespawn('SEGUNDA_FINAL');
+const segundaPose = getPhaseRespawn('SEGUNDA_APPROACH');
+const segundaRetryPose = getPhaseRespawn('SEGUNDA_RETRY');
+const SEGUNDA_CHECKPOINTS: ReadonlyArray<CheckpointDef> = [
+  chapterDef(
+    'segunda_takeoff',
+    MISSION_ID_SEGUNDA,
+    'SEGUNDA_TAKEOFF',
+    'Decolagem — Pisa',
+    pisaTakeoff.position,
+    pisaTakeoff.rotationDeg,
+    pisaTakeoff.speed,
+    pisaTakeoff.airborne,
+  ),
+  chapterDef(
+    'segunda_final',
+    MISSION_ID_SEGUNDA,
+    'SEGUNDA_FINAL',
+    'Aproximação final — Pisa',
+    pisaFinal.position,
+    pisaFinal.rotationDeg,
+    pisaFinal.speed,
+    pisaFinal.airborne,
+  ),
+  chapterDef(
+    'segunda_approach',
+    MISSION_ID_SEGUNDA,
+    'SEGUNDA_APPROACH',
+    'Reconhecimento — Ostiglia',
+    segundaPose.position,
+    segundaPose.rotationDeg,
+    segundaPose.speed,
+    segundaPose.airborne,
+  ),
+  chapterDef(
+    'segunda_retry',
+    MISSION_ID_SEGUNDA,
+    'SEGUNDA_RETRY',
+    'Reconhecimento a oeste — Ostiglia',
+    segundaRetryPose.position,
+    segundaRetryPose.rotationDeg,
+    segundaRetryPose.speed,
+    segundaRetryPose.airborne,
+  ),
+  chapterDef(
+    'segunda_debrief',
+    MISSION_ID_SEGUNDA,
+    'DEBRIEFING',
+    'Retorno confirmado — Ostiglia',
+    segundaPose.position,
+    segundaPose.rotationDeg,
+    segundaPose.speed,
+    segundaPose.airborne,
+  ),
+];
+
 const CHAPTER_CHECKPOINTS: ReadonlyArray<CheckpointDef> = [
   ...PROLOGUE_CHECKPOINTS,
   ...SUFFOLK_CHECKPOINTS,
   ...PIAVE_BRIEFING_CHECKPOINTS,
+  ...SEGUNDA_CHECKPOINTS,
 ];
 
 function cloneDef(def: CheckpointDef): CheckpointDef {
@@ -113,5 +171,6 @@ export function chapterForCheckpointId(id: string): ChapterId | null {
   if (PROLOGUE_CHECKPOINTS.some((d) => d.id === id)) return MISSION_ID_PROLOGUE;
   if (SUFFOLK_CHECKPOINTS.some((d) => d.id === id)) return MISSION_ID_SUFFOLK;
   if (PIAVE_BRIEFING_CHECKPOINTS.some((d) => d.id === id)) return MISSION_ID_PIAVE;
+  if (SEGUNDA_CHECKPOINTS.some((d) => d.id === id)) return MISSION_ID_SEGUNDA;
   return null;
 }

@@ -1,5 +1,6 @@
 import { landscapeBatch } from './landscape.ts';
 import * as THREE from 'three';
+import { applyRunwayPaint, type MarkingRect } from './runwayPaint.ts';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { AssetLoader, InstancedAssetTransform } from '../render/assetLoader.ts';
 import { createFlagpolesGroup, createSentaAPuaPlaque } from './airfieldFlags.ts';
@@ -331,8 +332,8 @@ function createSuffolkRunway(): THREE.Mesh {
     parts.push(colorGeo(geo, hex));
   };
 
-  // Main USAAF concrete runway (40 m x 980 m, z in [-720, 260]).
-  pushFlatQuad(-20, 20, -720, 260, 0.08, concrete);
+  const { centerX, width, startZ, endZ, y } = SUFFOLK_LAYOUT.runway;
+  pushFlatQuad(centerX - width / 2, centerX + width / 2, startZ, endZ, y, concrete);
   // Secondary crosswind training strip & west hangar apron.
   pushFlatQuad(-148, -20, -530, -270, 0.07, concreteApron);
   pushFlatQuad(-124, -38, -270, -68, 0.07, concreteApron);
@@ -353,21 +354,19 @@ function createSuffolkRunway(): THREE.Mesh {
   }
   pushFlatQuad(-42, -41.4, -497, -302, 0.1, 0xe7bd5d);
 
-  // Threshold piano keys at south (-705) and north (+245) ends.
+  const markings: MarkingRect[] = [];
   for (const tz of [-700, 240]) {
     for (let k = -3; k <= 3; k += 1) {
       if (k === 0) continue;
       const kx = k * 4.8;
-      pushFlatQuad(kx - 1.1, kx + 1.1, tz - 12, tz + 12, 0.12, marking);
+      markings.push({ x: kx, z: tz, w: 2.2, l: 24 });
     }
   }
   // Runway centerline dashes.
   for (let z = -660; z <= 200; z += 44) {
-    pushFlatQuad(-0.7, 0.7, z, z + 20, 0.12, marking);
+    markings.push({ x: 0, z: z + 10, w: 1.4, l: 20 });
   }
-  // Runway edge lines.
-  pushFlatQuad(-18.6, -17.6, -714, 254, 0.12, marking);
-  pushFlatQuad(17.6, 18.6, -714, 254, 0.12, marking);
+  for (const x of [-18.1, 18.1]) markings.push({ x, z: -230, w: 1, l: 968 });
 
   const merged = mergeGeometries(parts, false);
   for (const p of parts) p.dispose();
@@ -382,6 +381,14 @@ function createSuffolkRunway(): THREE.Mesh {
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
   });
+  // Only the first quad is the runway. Apron UVs stay on an unpainted corner.
+  const pos = merged.getAttribute('position');
+  const uv = new THREE.BufferAttribute(new Float32Array(pos.count * 2), 2);
+  for (let i = 0; i < 6; i++) {
+    uv.setXY(i, (pos.getX(i) - centerX) / width + 0.5, (endZ - pos.getZ(i)) / (endZ - startZ));
+  }
+  merged.setAttribute('uv', uv);
+  applyRunwayPaint(mat, marking, width, startZ, endZ, markings);
   applyValleyMist(mat);
 
   const mesh = new THREE.Mesh(merged, mat);

@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { BOMB_CONFIG, WEAPONS_CONFIG } from '../src/combat/config.ts';
+import { BOMB_CONFIG, TARGETS_CONFIG, WEAPONS_CONFIG } from '../src/combat/config.ts';
 import {
   hasLivePlayerProjectiles,
   inspectOrdnance,
   isMissionWinnable,
 } from '../src/combat/ordnance.ts';
-import { createCombatState, damagePillar, type CombatState } from '../src/combat/targets.ts';
+import { applyBlastDamage, createCombatState, damagePillar, type CombatState } from '../src/combat/targets.ts';
 import { FIXED_DT } from '../src/core/clock.ts';
 import { createFlightInput, type FlightInput } from '../src/core/input.ts';
 import { createInitialGameState, type GameState } from '../src/core/state.ts';
@@ -404,5 +404,111 @@ describe('checkpoint safeguard and out_of_ordnance recovery', () => {
     expect(state.player.ammo).toBe(state.player.maxAmmo);
     expect(session.combat.bombsRemaining).toBe(BOMB_CONFIG.count);
     expect(isMissionWinnable(session.combat, state.player)).toBe(true);
+  });
+});
+
+describe('chapter ammunition limits', () => {
+  it('counts shared blast damage on adjacent pillars only', () => {
+    const combat = freshCombat();
+    const player = createInitialGameState().player;
+    player.ammo = 0;
+    combat.bombsRemaining = 1;
+    combat.pillars[0]!.health = combat.pillars[2]!.health = 58;
+    expect(isMissionWinnable(combat, player)).toBe(false);
+    combat.pillars[1]!.health = 58;
+    expect(isMissionWinnable(combat, player)).toBe(true);
+    combat.pillars[1]!.health = 75;
+    expect(inspectOrdnance(combat, player, true).winnable).toBe(false);
+    combat.pillars[0]!.health = 55;
+    expect(inspectOrdnance(combat, player, true).winnable).toBe(true);
+  });
+
+  it('restores partial damage and exact weapons on rewind and Continue', () => {
+    const { state, session, mgr } = makeSession();
+    launchNewGame(session);
+    state.player.ammo = WEAPONS_CONFIG.roundsPerVolley;
+    session.combat.bombsRemaining = 1;
+    session.combat.pillars[0]!.health = 20;
+    teleportAir(session, 0, 100, 975.778);
+    stepFor(session, 0.1);
+    expect(mgr.getLastCheckpoint()).toBe('navigate');
+    session.combat.bombsRemaining = 0;
+    session.step(FIXED_DT, makeInput());
+    expect(state.mission.screen).toBe('out_of_ordnance');
+    expect(session.returnToCheckpointFromOutOfOrdnance()).toBe(true);
+    const resumed = createMissionSession(createInitialGameState(), { saveManager: mgr });
+    resumed.bootToMenu();
+    expect(resumed.continueFromMenu()).toBe(true);
+    resumed.launchMission();
+    for (const run of [session, resumed]) {
+      expect(run.state.player.ammo).toBe(WEAPONS_CONFIG.roundsPerVolley);
+      expect(run.combat.bombsRemaining).toBe(1);
+      expect(run.combat.pillars[0]!.health).toBe(20);
+      expect(run.getOrdnanceStatus().winnable).toBe(true);
+    }
+  });
+
+  it('keeps the previous checkpoint if only a flying bomb can finish the bridge', () => {
+    const { state, session, mgr } = makeSession();
+    launchNewGame(session);
+    stripOrdnance(session);
+    damagePillar(session.combat, session.combat.pillars[0]!, 999, 'gun');
+    const bomb = session.combat.bombs.items[0]!;
+    Object.assign(bomb, { active: true, ttl: 3, pos: { x: 0, y: 500, z: 0 } });
+    teleportAir(session, 0, 100, 975.778);
+    session.step(FIXED_DT, makeInput());
+    expect(state.mission.screen).toBe('mission');
+    expect(mgr.getLastCheckpoint()).toBe('takeoff');
+    bomb.active = false;
+    session.step(FIXED_DT, makeInput());
+    expect(state.mission.screen).toBe('out_of_ordnance');
+  });
+
+  it('counts both future gun objectives and only two of the three trucks', () => {
+    const { state, session } = makeSession();
+    session.newCampaign();
+    session.launchMission();
+    const { combat, flow } = session.prologue;
+    state.player.ammo = 32;
+    session.step(FIXED_DT, makeInput());
+    expect(state.mission.screen).toBe('out_of_ordnance');
+    expect(session.returnToCheckpointFromOutOfOrdnance()).toBe(true);
+    expect(session.prologue.phase).toBe('APPROACH');
+    expect(state.player.ammo).toBe(state.player.maxAmmo);
+    flow.phase = 'DISABLE_SUPPORT';
+    combat.trucks[0]!.destroyed = true;
+    state.player.ammo = WEAPONS_CONFIG.roundsPerVolley;
+    session.step(FIXED_DT, makeInput());
+    expect(state.mission.screen).toBe('mission');
+    combat.trucks[1]!.destroyed = true;
+    state.player.ammo = 0;
+    session.step(FIXED_DT, makeInput());
+    expect(session.prologue.phase).toBe('HANGAR_ATTACK');
+    expect(state.mission.screen).toBe('mission');
+    state.player.ammo = state.player.maxAmmo;
+    combat.bombsRemaining = 0;
+    session.step(FIXED_DT, makeInput());
+    expect(state.mission.screen).toBe('out_of_ordnance');
+    expect(session.returnToCheckpointFromOutOfOrdnance()).toBe(true);
+    expect(combat.bombsRemaining).toBe(BOMB_CONFIG.count);
+    expect(state.mission.objectives.completed).toEqual([]);
+  });
+
+  it('allows four volleys with one midpoint bomb but rejects three', () => {
+    const combat = freshCombat();
+    const player = createInitialGameState().player;
+    combat.bombsRemaining = 1;
+    player.ammo = 4 * WEAPONS_CONFIG.roundsPerVolley;
+    expect(isMissionWinnable(combat, player)).toBe(true);
+    player.ammo -= WEAPONS_CONFIG.roundsPerVolley;
+    expect(isMissionWinnable(combat, player)).toBe(false);
+    const { blastRadius, maxDamage, minDamageRatio } = BOMB_CONFIG;
+    const midpoint = { ...combat.pillars[1]!.pos, y: TARGETS_CONFIG.deckHitY };
+    midpoint.z = (midpoint.z + combat.pillars[0]!.pos.z) / 2;
+    applyBlastDamage(combat, midpoint, blastRadius, maxDamage, minDamageRatio, 'bomb');
+    combat.bombsRemaining = 0;
+    expect(isMissionWinnable(combat, player)).toBe(false);
+    player.ammo += WEAPONS_CONFIG.roundsPerVolley;
+    expect(isMissionWinnable(combat, player)).toBe(true);
   });
 });

@@ -1,3 +1,5 @@
+import { waitingForSpeech, type SpeechClock } from '../audio/radioQueue.ts';
+import type { RunwayReturnPhase } from './runwayReturn.ts';
 import type { BannerState } from './missionFlow.ts';
 import type { SuffolkBullseyeImpact } from './suffolkCombat.ts';
 import {
@@ -10,7 +12,7 @@ import {
   type SuffolkRadioLine,
 } from './suffolkConfig.ts';
 
-export interface SuffolkRadioCue extends SuffolkRadioLine {
+export interface SuffolkRadioCue extends SuffolkRadioLine, SpeechClock {
   remainingSec: number;
 }
 
@@ -23,6 +25,7 @@ export interface SuffolkBombDropState {
 export interface SuffolkFlowState {
   phase: SuffolkPhase;
   stateTimerSec: number;
+  landing: { phase: RunwayReturnPhase; circuitLeg: number };
   elapsedSec: number;
   radio: SuffolkRadioCue | null;
   queuedRadio: SuffolkRadioLine[];
@@ -42,6 +45,7 @@ export interface SuffolkFlowInputs {
   playerZ: number;
   altitudeAgl: number;
   onGround: boolean;
+  landingComplete?: boolean;
   panelsDestroyed: number;
   bullseyeImpact: SuffolkBullseyeImpact | null;
 }
@@ -60,13 +64,13 @@ function emptyCues(): Record<SuffolkRadioId, boolean> {
     suf_gunnery: false,
     suf_bombing: false,
     suf_clearance: false,
-    suf_wingman: false,
   };
 }
 
 export function createSuffolkFlowState(): SuffolkFlowState {
   return {
     phase: 'TAKEOFF',
+    landing: { phase: 'final', circuitLeg: 0 },
     stateTimerSec: 0,
     elapsedSec: 0,
     radio: null,
@@ -84,6 +88,7 @@ export function createSuffolkFlowState(): SuffolkFlowState {
 
 export function resetSuffolkFlowState(flow: SuffolkFlowState, phase: SuffolkPhase = 'TAKEOFF'): void {
   flow.phase = phase;
+  flow.landing = { phase: 'final', circuitLeg: 0 };
   flow.stateTimerSec = 0;
   flow.elapsedSec = 0;
   flow.radio = null;
@@ -95,7 +100,7 @@ export function resetSuffolkFlowState(flow: SuffolkFlowState, phase: SuffolkPhas
   flow.bombDrop = null;
   flow.panelsDestroyed = 0;
   flow.nextRingIndex = phase === 'TAKEOFF' || phase === 'WAYPOINTS' ? 0 : SUFFOLK_CONFIG.ringsRequired;
-  flow.clearancePassed = phase === 'DEBRIEF' || phase === 'DONE';
+  flow.clearancePassed = suffolkPhaseOrdinal(phase) >= suffolkPhaseOrdinal('FINAL');
 }
 
 export function showSuffolkBanner(
@@ -137,7 +142,7 @@ export function suffolkRingState(
   if (idx >= 0) {
     if (idx < flow.nextRingIndex) return 'passed';
     if (flow.phase === 'WAYPOINTS' && idx === flow.nextRingIndex) return 'active';
-    if (flow.phase === 'GUNNERY' || flow.phase === 'DIVE_BOMB' || flow.phase === 'CLEARANCE' || flow.phase === 'DEBRIEF' || flow.phase === 'DONE') {
+    if (suffolkPhaseOrdinal(flow.phase) >= suffolkPhaseOrdinal('GUNNERY')) {
       return 'passed';
     }
     return 'upcoming';
@@ -162,7 +167,7 @@ export function stepSuffolkFlow(
   const none: SuffolkFlowStepResult = { transition: null, previous: null, natural: false, ringPassed: null };
   const previousRadio = flow.radio;
   if (flow.radio) {
-    flow.radio.remainingSec -= dt;
+    if (!waitingForSpeech(flow.radio, dt)) flow.radio.remainingSec -= dt;
     if (flow.radio.remainingSec <= 0) {
       flow.radio = null;
       const next = flow.queuedRadio.shift();
@@ -191,7 +196,7 @@ export function stepSuffolkFlow(
     flow.phase = next;
     flow.stateTimerSec = 0;
     flow.queuedRadio.length = 0;
-    if (flow.radio === promotedRadio) flow.radio = null;
+    if (next === 'CLEARANCE' || flow.radio === promotedRadio) flow.radio = null;
     if (flow.banner?.title === 'Checkpoint') flow.banner = null;
     const banner = SUFFOLK_BANNERS[next];
     if (banner && banner.text.length > 0) showSuffolkBanner(flow, banner.title, banner.text);
@@ -247,11 +252,14 @@ export function stepSuffolkFlow(
       const ring = cfg.clearanceRing;
       if (dist3(inputs.playerX, inputs.playerY, inputs.playerZ, ring) <= cfg.ringPassRadius) {
         flow.clearancePassed = true;
-        const result = enter('DEBRIEF', SUFFOLK_RADIO_LINES.suf_wingman);
+        const result = enter('FINAL');
         return { ...result, ringPassed: ring.id };
       }
       break;
     }
+    case 'FINAL':
+      if (inputs.landingComplete) return enter('DEBRIEF');
+      break;
     default:
       break;
   }

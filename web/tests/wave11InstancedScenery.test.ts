@@ -15,7 +15,7 @@ import {
 } from '../src/world/poValley.ts';
 
 interface NodeFsSubset {
-  existsSync(path: URL): boolean;
+  readdirSync(path: URL): string[];
   readFileSync(path: URL): Uint8Array;
   readFileSync(path: URL, encoding: 'utf8'): string;
 }
@@ -224,16 +224,12 @@ describe('Wave 11 instanced Godot buildings & props', () => {
     loader.dispose();
   });
 
-  it('has all 19 manifest GLB files present on disk in public/assets/', async () => {
+  it('matches the manifest to the GLBs shipped in public/assets/', async () => {
     const fsMod = await loadNodeFs();
     const manifestUrl = new URL('../public/assets/manifest.json', import.meta.url);
     const manifest = JSON.parse(fsMod.readFileSync(manifestUrl, 'utf8')) as AssetManifest;
-    const keys = Object.keys(manifest.assets);
-    expect(keys.length).toBe(19);
-    for (const key of keys) {
-      const rel = manifest.assets[key]!.url.replace(/^\.\//, '');
-      const assetUrl = new URL(`../public/${rel}`, import.meta.url);
-      expect(fsMod.existsSync(assetUrl), `${key} missing at ${rel}`).toBe(true);
-    }
+    const shipped = fsMod.readdirSync(new URL('.', manifestUrl)).filter(file => file.endsWith('.glb'));
+    const registered = Object.values(manifest.assets).map(asset => asset.url);
+    expect(registered.sort()).toEqual(shipped.map(file => `./assets/${file}`).sort());
   });
 });

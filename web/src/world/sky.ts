@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { PALETTE } from '../render/palette.ts';
+import { decemberHorizon, decemberRidges } from './segundaHorizon.ts';
 
 export function createSkyDome(sunDirection: THREE.Vector3): THREE.Mesh {
   const geometry = new THREE.SphereGeometry(7800, 24, 16);
@@ -14,6 +15,10 @@ export function createSkyDome(sunDirection: THREE.Vector3): THREE.Mesh {
       uHorizonColor: { value: new THREE.Color(PALETTE.horizonFog) },
       uSunColor: { value: new THREE.Color(PALETTE.sunColor) },
       uSunDir: { value: sunDirection.clone().normalize() },
+      uSunDisc: { value: 0 },
+      uDecember: { value: false },
+      uRidges: decemberRidges,
+      uMistWarmth: { value: 1 },
     },
     vertexShader: /* glsl */ `
       varying vec3 vWorldDir;
@@ -29,6 +34,10 @@ export function createSkyDome(sunDirection: THREE.Vector3): THREE.Mesh {
       uniform vec3 uHorizonColor;
       uniform vec3 uSunColor;
       uniform vec3 uSunDir;
+      uniform float uSunDisc;
+      uniform bool uDecember;
+      ${decemberHorizon}
+      uniform float uMistWarmth;
       varying vec3 vWorldDir;
 
       void main() {
@@ -43,18 +52,23 @@ export function createSkyDome(sunDirection: THREE.Vector3): THREE.Mesh {
         // Low morning mist band: exactly uHorizonColor at h = 0 so fogged terrain melts into it,
         // warmed toward the sun azimuth.
         float band = 1.0 - smoothstep(0.0, 0.08, h);
-        vec3 warmMist = mix(uHorizonColor, uSunColor, 0.38);
+        vec3 warmMist = mix(uHorizonColor, uSunColor, 0.38 * uMistWarmth);
         vec3 mist = mix(uHorizonColor, warmMist, pow(sunAzimuth, 5.0) * smoothstep(0.0, 0.035, h));
         sky = mix(sky, mist, band * band * (3.0 - 2.0 * band));
-        sky += uSunColor * pow(sunAzimuth, 8.0) * exp(-h * 26.0) * smoothstep(0.0, 0.02, h) * 0.12;
+        sky += uSunColor * pow(sunAzimuth, 8.0) * exp(-h * 26.0) * smoothstep(0.0, 0.02, h) * 0.12 * uMistWarmth;
 
         float sunDot = max(dot(dir, sunDir), 0.0);
         float sunGlow = pow(sunDot, 18.0) * 0.28 + pow(sunDot, 220.0) * 0.45;
-        sky += uSunColor * sunGlow;
+        sky += uSunColor * (sunGlow + uSunDisc * smoothstep(0.99988, 0.99994, sunDot));
 
         gl_FragColor = vec4(sky, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
+        // Three applies terrain fog in output space, after tone mapping.
+        if (uDecember && dir.y < 0.09) {
+          vec3 haze = linearToOutputTexel(vec4(uHorizonColor, 1.0)).rgb;
+          gl_FragColor.rgb = winterHorizon(dir, haze, gl_FragColor.rgb);
+        }
       }
     `,
   });
@@ -78,6 +92,9 @@ export interface SkyPaletteColors {
   mid: number;
   horizon: number;
   sun: number;
+  sunDisc?: number;
+  december?: boolean;
+  mistWarmth?: number;
 }
 
 export function updateSkyColors(skyDome: THREE.Mesh, colors: SkyPaletteColors): void {
@@ -88,6 +105,9 @@ export function updateSkyColors(skyDome: THREE.Mesh, colors: SkyPaletteColors): 
         uMidColor?: { value: THREE.Color };
         uHorizonColor?: { value: THREE.Color };
         uSunColor?: { value: THREE.Color };
+        uDecember?: { value: boolean };
+        uSunDisc?: { value: number };
+        uMistWarmth?: { value: number };
       }
     | undefined;
   if (!u) return;
@@ -95,6 +115,9 @@ export function updateSkyColors(skyDome: THREE.Mesh, colors: SkyPaletteColors): 
   u.uMidColor?.value.setHex(colors.mid);
   u.uHorizonColor?.value.setHex(colors.horizon);
   u.uSunColor?.value.setHex(colors.sun);
+  if (u.uMistWarmth) u.uMistWarmth.value = colors.mistWarmth ?? 1;
+  if (u.uDecember) u.uDecember.value = colors.december ?? false;
+  if (u.uSunDisc) u.uSunDisc.value = colors.sunDisc ?? 0;
 }
 
 export function createPaintedSky(): THREE.ShaderMaterial {

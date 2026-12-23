@@ -5,9 +5,6 @@ import type { MissionState, Vec3 } from './state.ts';
 export const RECON_DURATION_SEC = 2.5;
 export const RECON_BLEND_SEC = 0.35;
 export const RECON_TIME_SCALE = 0.15;
-export const RECON_SUBTITLE =
-  'Ala 2: Torres Flak nas margens! Derrube as defesas antes da ponte.';
-
 export const RECON_VANTAGE_POS: Vec3 = { x: 260, y: 195, z: 2920 };
 export const RECON_VANTAGE_LOOK: Vec3 = { x: 100, y: 12, z: 2420 };
 

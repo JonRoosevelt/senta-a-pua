@@ -1,3 +1,4 @@
+import { waitingForSpeech, type SpeechClock } from '../audio/radioQueue.ts';
 import type { BannerState } from './missionFlow.ts';
 import {
   PROLOGUE_BANNERS,
@@ -9,7 +10,7 @@ import {
   type PrologueRadioLine,
 } from './prologueConfig.ts';
 
-export interface PrologueRadioCue extends PrologueRadioLine {
+export interface PrologueRadioCue extends PrologueRadioLine, SpeechClock {
   remainingSec: number;
 }
 
@@ -126,7 +127,7 @@ export function prologuePhaseOrdinal(phase: ProloguePhase): number {
 
 function tickTimers(flow: PrologueFlowState, dt: number): void {
   if (flow.radio) {
-    flow.radio.remainingSec -= dt;
+    if (!waitingForSpeech(flow.radio, dt)) flow.radio.remainingSec -= dt;
     if (flow.radio.remainingSec <= 0) {
       flow.radio = null;
       const next = flow.queuedRadio.shift();
@@ -213,7 +214,7 @@ export function stepPrologueFlow(
     case 'BLAST': {
       flow.blastTimerSec += dt;
       if (flow.blastTimerSec >= cfg.blastDurationSec) {
-        // Radio is already silent by now; stop the pilot line as the cutscene takes over.
+        // The first flashback plate retains the active source after the mission queue closes.
         clearPrologueRadio(flow);
         const previous = flow.phase;
         flow.phase = 'FLASHBACK_LIFE';

@@ -1,8 +1,15 @@
-import { describe, expect, it } from 'vitest';
+import { BOMB_CONFIG } from '../src/combat/config.ts';
+import { SoundEngine } from '../src/audio/soundEngine.ts';
+import { describe, expect, it, vi } from 'vitest';
 import { FIXED_DT } from '../src/core/clock.ts';
+import { WORLD_CONFIG } from '../src/core/config.ts';
 import { createFlightInput, type FlightInput } from '../src/core/input.ts';
+import { RAD_TO_DEG, wrapDegrees } from '../src/core/math.ts';
 import { createInitialGameState, type GameState } from '../src/core/state.ts';
+import { FLIGHT_CONFIG } from '../src/flight/config.ts';
+import { SUFFOLK_RETURN } from '../src/mission/campaignRunways.ts';
 import { getChapter } from '../src/mission/chapter.ts';
+import { runwayReturnTask } from '../src/mission/runwayReturn.ts';
 import { getChapterCheckpointById, chapterForCheckpointId } from '../src/mission/chapterCheckpoints.ts';
 import { resolveCheckpointDef } from '../src/mission/checkpointResolver.ts';
 import { stateIndex } from '../src/mission/states.ts';
@@ -20,6 +27,7 @@ import {
 } from '../src/mission/suffolkConfig.ts';
 import {
   completeSuffolkFlow,
+  playSuffolkRadio,
   createSuffolkFlowState,
   stepSuffolkFlow,
   suffolkRingState,
@@ -114,6 +122,52 @@ function passRings(state: GameState, session: MissionSession): void {
   expect(session.suffolk.phase).toBe('GUNNERY');
 }
 
+function passClearance(state: GameState, session: MissionSession): void {
+  const ring = SUFFOLK_CONFIG.clearanceRing;
+  place(state, ring.x, ring.y, ring.z);
+  session.step(FIXED_DT, input());
+  expect(session.suffolk.phase).toBe('FINAL');
+  expect(state.mission.screen).toBe('mission');
+}
+
+function touchDownAndStop(state: GameState, session: MissionSession): void {
+  state.mission.invincible = false;
+  const { player } = state;
+  const { final } = SUFFOLK_RETURN;
+  const revision = session.suffolk.runwaySpawnRevision;
+  for (let frame = 0; frame < 110 / FIXED_DT && player.pos.z > final.pos.z; frame++) {
+    const dz = player.pos.z - final.pos.z;
+    const heading = Math.atan2(player.pos.x - final.pos.x, Math.max(100, dz)) * RAD_TO_DEG;
+    const pitch = Math.atan2(final.pos.y - player.pos.y, Math.max(100, dz)) * RAD_TO_DEG;
+    session.step(FIXED_DT, input({
+      yaw: wrapDegrees(player.rotationDeg.y - heading) * 0.25,
+      pitch: (pitch - player.rotationDeg.x) * 0.035,
+      throttleDelta: (final.throttle - player.throttle) / (FLIGHT_CONFIG.throttleRate * FIXED_DT),
+    }));
+    if (player.isDead || session.suffolk.flow.landing.phase !== 'final') break;
+  }
+  expect(session.suffolk.runwaySpawnRevision).toBe(revision);
+  expect(player.pos.z).toBeLessThanOrEqual(final.pos.z);
+  state.mission.touchAssist = true;
+  for (let frame = 0; frame < 20 / FIXED_DT && !state.player.isOnGround; frame += 1) {
+    session.step(FIXED_DT, input());
+  }
+  expect(state.player.isOnGround).toBe(true);
+  expect(state.player.speed).toBeGreaterThan(0);
+  expect(session.suffolk.flow.landing.phase).toBe('rollout');
+  expect(state.mission.screen).toBe('mission');
+  expect(session.getSuffolkDebrief()).toBeNull();
+  session.takeEvents().forEach((event) => expect(event.type).not.toBe('mission_complete'));
+  for (let frame = 0; frame < 20 / FIXED_DT && state.mission.screen === 'mission'; frame += 1) {
+    session.step(FIXED_DT, input({ throttleDelta: -1 }));
+  }
+  expect(state.player.speed).toBe(0);
+  expect(state.mission.screen).toBe('debrief');
+  expect(session.takeEvents().filter((event) => event.type === 'mission_complete')).toHaveLength(1);
+  session.step(FIXED_DT, input());
+  expect(session.takeEvents()).toHaveLength(0);
+}
+
 function destroyPanelsViaCombat(session: MissionSession, count: number): void {
   const panels = session.suffolk.combat.panels;
   for (let i = 0; i < count; i += 1) damageSuffolkPanel(session.suffolk.combat, panels[i]!, 999);
@@ -190,7 +244,6 @@ describe('Suffolk config & phase layout', () => {
       'suf_gunnery',
       'suf_rings',
       'suf_takeoff',
-      'suf_wingman',
     ]);
     expect(SUFFOLK_BANNERS.WAYPOINTS.text).toContain('4 portões');
   });
@@ -291,11 +344,15 @@ describe('Suffolk pure flow state machine', () => {
     expect(low.transition).toBeNull();
     expect(flow.bombDrop?.qualified).toBe(true);
     expect(flow.bombDrop?.recovered).toBe(false);
+    expect(flow.radio?.id).toBe('suf_bombing');
+    const serial = flow.radioSerial;
     const recovery = stepSuffolkFlow(flow, { ...air, altitudeAgl: SUFFOLK_CONFIG.diveRecoverMinAltitudeAgl }, 0.1);
     expect(recovery.transition).toBe('CLEARANCE');
     expect(flow.bombDrop?.recovered).toBe(true);
     expect(flow.cuesPlayed.suf_clearance).toBe(true);
-    expect(hasCue(flow, 'suf_clearance')).toBe(true);
+    expect(flow.radio).toMatchObject(SUFFOLK_RADIO_LINES.suf_clearance);
+    expect(flow.radioSerial).toBe(serial + 1);
+    expect(flow.queuedRadio).toEqual([]);
     expect(suffolkRingState(flow, 'ring_clearance')).toBe('active');
 
     const ring = SUFFOLK_CONFIG.clearanceRing;
@@ -310,17 +367,47 @@ describe('Suffolk pure flow state machine', () => {
       },
       0.1,
     );
-    expect(rClear.transition).toBe('DEBRIEF');
+    expect(rClear.transition).toBe('FINAL');
     expect(rClear.ringPassed).toBe('ring_clearance');
     expect(flow.clearancePassed).toBe(true);
-    expect(flow.cuesPlayed.suf_wingman).toBe(true);
-    expect(hasCue(flow, 'suf_wingman')).toBe(true);
     expect(suffolkRingState(flow, 'ring_clearance')).toBe('passed');
+    expect(stepSuffolkFlow(flow, { ...air, onGround: true }, 0.1).transition).toBeNull();
+    expect(stepSuffolkFlow(flow, { ...air, onGround: true, landingComplete: true }, 0.1).transition).toBe('DEBRIEF');
     expect(completeSuffolkFlow(flow)).toBe('DONE');
   });
 });
 
 describe('Suffolk tutorial runtime via MissionSession', () => {
+  it('unlocks Piave at the end of a separate Suffolk flight and preserves the campaign save', () => {
+    const { state, session, storage, mgr } = launchSuffolk();
+    session.returnToMenu();
+    const original = storage.dump();
+    expect(session.startChapterReplay('suffolk')).toBe(true);
+    session.launchMission();
+    expect(storage.dump()).toEqual(original);
+
+    session.suffolk.flow.phase = 'CLEARANCE';
+    passClearance(state, session);
+    expect(storage.dump()).toEqual(original);
+    session.killPlayer();
+    for (let frame = 0; frame < (SUFFOLK_CONFIG.respawnDelaySec + 0.1) / FIXED_DT && state.player.isDead; frame += 1) {
+      session.step(FIXED_DT, input());
+    }
+    expect(state.player.pos.z).toBeCloseTo(SUFFOLK_RETURN.final.pos.z, 1);
+    expect(session.suffolk.phase).toBe('FINAL');
+    expect(state.mission.deathsAtCheckpoint).toBe(1);
+    expect(session.pause()).toBe(true);
+    expect(session.restartCheckpointFromPause()).toBe(true);
+    expect(state.mission.deathsAtCheckpoint).toBe(1);
+    expect(state.player.pos).toEqual(SUFFOLK_RETURN.final.pos);
+    expect(storage.dump()).toEqual(original);
+    touchDownAndStop(state, session);
+    expect(new SaveManager(storage).getUnlockedChapters()).toEqual(['prologue', 'suffolk', 'piave']);
+    expect(session.completeSuffolkDebrief()).toBe(true);
+    expect(state.mission.screen).toBe('menu');
+    expect(storage.getItem(mgr.key)).toBe(original[mgr.key]);
+  });
+
   it('launches from Suffolk briefing on the runway, takes off with real flight controls and plays suf_takeoff', () => {
     const { state, session, mgr } = makeSession();
     session.newGame('suffolk');
@@ -344,6 +431,12 @@ describe('Suffolk tutorial runtime via MissionSession', () => {
     session.step(FIXED_DT, input());
     const events = session.takeEvents();
     expect(events.some((e) => e.type === 'radio' && e.id === 'suf_takeoff')).toBe(true);
+
+    state.mission.touchAssist = true;
+    for (let frame = 0; frame < (SUFFOLK_RADIO_LINES.suf_takeoff.durationSec + 0.1) / FIXED_DT; frame += 1) session.step(FIXED_DT, input());
+    expect(state.player.throttle).toBe(0);
+    expect(state.player.speed).toBe(0);
+    expect(state.player.pos).toEqual(SUFFOLK_CONFIG.takeoffSpawn);
 
     // Real takeoff: full throttle, then rotate once above rotate speed.
     let tookOff = false;
@@ -389,6 +482,7 @@ describe('Suffolk tutorial runtime via MissionSession', () => {
       let guard = 0;
       while (!panel.destroyed && guard < 300) {
         place(state, panel.pos.x, 20, panel.pos.z - 250);
+        state.player.rotationDeg.x = Math.atan2(panel.pos.y - state.player.pos.y, 250) * RAD_TO_DEG;
         // Bypass the ground-crash check for the static test pose; combat runs after flight.
         state.mission.invincible = true;
         session.step(FIXED_DT, input({ fire: true }));
@@ -411,6 +505,8 @@ describe('Suffolk tutorial runtime via MissionSession', () => {
       SUFFOLK_CONFIG.bullseyeQualifyRadius,
     );
     expect(hasCue(session.suffolk.flow, 'suf_clearance')).toBe(true);
+    expect(SUFFOLK_RADIO_LINES.suf_clearance.captionOnly).toBeFalsy();
+    expect(SUFFOLK_RADIO_LINES.suf_clearance.text).toBe('Na mosca! Passe pelo portão.');
     flushSuffolkRadio(session);
     expect(state.mission.objectives.completed).toContain('suffolk_bomb');
     const bombEvents = session.takeEvents();
@@ -421,10 +517,15 @@ describe('Suffolk tutorial runtime via MissionSession', () => {
       SUFFOLK_CONFIG.bullseyeQualifyRadius,
     );
 
-    // Pass the clearance ring -> Suffolk debrief screen (campaign boundary not written yet).
-    const cring = SUFFOLK_CONFIG.clearanceRing;
-    place(state, cring.x, cring.y, cring.z);
-    session.step(FIXED_DT, input());
+    passClearance(state, session);
+    expect(mgr.loadSave()!.progress?.phase).toBe('SUFFOLK_FINAL');
+    expect(state.mission.objectives.completed).toContain('suffolk_clearance');
+    expect(mgr.getUnlockedChapters()).toEqual(['prologue', 'suffolk']);
+    const score = state.mission.score;
+    const finalWrites = state.save.writeCount;
+    touchDownAndStop(state, session);
+    expect(state.mission.score).toBe(score);
+    expect(state.save.writeCount).toBe(finalWrites + 1);
     expect(session.suffolk.phase).toBe('DEBRIEF');
     expect(state.mission.screen).toBe('debrief');
     expect(state.mission.state).toBe('SUFFOLK_DEBRIEF');
@@ -485,9 +586,8 @@ describe('Suffolk tutorial runtime via MissionSession', () => {
     expect(session.suffolk.phase).toBe('DIVE_BOMB');
     dropBombAtBullseye(state, session);
     expect(session.suffolk.phase).toBe('CLEARANCE');
-    const cring = SUFFOLK_CONFIG.clearanceRing;
-    place(state, cring.x, cring.y, cring.z);
-    session.step(FIXED_DT, input());
+    passClearance(state, session);
+    touchDownAndStop(state, session);
     expect(session.completeSuffolkDebrief()).toBe(true);
     expect(getChapter(state)).toBe('piave');
 
@@ -506,7 +606,7 @@ describe('Suffolk tutorial runtime via MissionSession', () => {
     expect(mgr.loadSave()!.mission_id).toBe('piave');
   });
 
-  it('missed bombs are resupplied in DIVE_BOMB and recovery altitude gates completion', () => {
+  it('fails the last miss in DIVE_BOMB but waits for recovery after a hit', () => {
     const { state, session } = launchSuffolk();
     state.mission.invincible = true;
     skipTakeoff(state, session);
@@ -522,11 +622,14 @@ describe('Suffolk tutorial runtime via MissionSession', () => {
     expect(session.suffolk.flow.bombDrop).toBeNull();
     expect(session.suffolk.combat.bombsRemaining).toBe(1);
 
-    // Second bomb also misses: tutorial resupplies one bomb instead of dead-ending.
     dropBombAtBullseye(state, session, 120, 0);
+    expect(session.suffolk.combat.bombsRemaining).toBe(0);
+    expect(state.mission.screen).toBe('out_of_ordnance');
+    expect(session.returnToCheckpointFromOutOfOrdnance()).toBe(true);
     expect(session.suffolk.phase).toBe('DIVE_BOMB');
-    expect(session.suffolk.combat.bombsRemaining).toBe(SUFFOLK_CONFIG.missResupplyBombs);
-    expect(session.suffolk.flow.banner?.title).toBe('BOMBA FORA DO ALVO');
+    expect(session.suffolk.combat.bombsRemaining).toBe(BOMB_CONFIG.count);
+    session.step(FIXED_DT, input());
+    session.suffolk.combat.bombsRemaining = 1;
 
     // Qualifying drop while flying low: waits for recovery above minimum altitude.
     const { z: releaseZ } = computeReleasePoint(SUFFOLK_CONFIG.bullseye.x, SUFFOLK_CONFIG.bullseye.z);
@@ -619,5 +722,333 @@ describe('Suffolk tutorial runtime via MissionSession', () => {
     expect(second.suffolk.getRingState('ring_4')).toBe('passed');
     expect(second.suffolk.getRingState('ring_clearance')).toBe('upcoming');
     expect(second.state.player.pos).toEqual({ x: 0, y: 125, z: 2350 });
+  });
+});
+
+describe('Suffolk landing checkpoint', () => {
+  function enterFinal() {
+    const ctx = launchSuffolk();
+    ctx.session.suffolk.flow.phase = 'CLEARANCE';
+    return ctx;
+  }
+
+  it('credits a fast gate while clearance waits for audio unlock and plays the full call once', () => {
+    const { state, session } = enterFinal();
+    const { flow } = session.suffolk;
+    flushSuffolkRadio(session);
+    const line = SUFFOLK_RADIO_LINES.suf_clearance;
+    playSuffolkRadio(flow, line);
+    const sound = new SoundEngine();
+    sound.syncRadio(flow.radio);
+    const gate = SUFFOLK_CONFIG.clearanceRing;
+    place(state, gate.x, gate.y, gate.z);
+    for (let i = 0; i < 1.2 / FIXED_DT; i++) session.step(FIXED_DT, input({ roll: 0.1 }));
+    expect(flow.phase).toBe('FINAL');
+    expect(flow.clearancePassed).toBe(true);
+    expect(flow.radio?.remainingSec).toBe(line.durationSec);
+    expect(state.player.rollRate).not.toBe(0);
+    const start = vi.fn();
+    const ctx = { currentTime: 5, state: 'suspended', createBufferSource: () => ({ start, connect: vi.fn() }),
+      createGain: () => ({ gain: {}, connect: vi.fn() }) };
+    Object.assign(sound, { ctx, master: {}, radioBuffers: new Map([[line.id, { duration: line.durationSec }]]) });
+    sound.syncRadio(flow.radio);
+    expect(start).not.toHaveBeenCalled();
+    ctx.state = 'running';
+    sound.syncRadio(flow.radio);
+    sound.syncRadio(flow.radio);
+    expect(start).toHaveBeenCalledExactlyOnceWith(5, 0);
+    expect(flow.radio?.waitSec).toBe(0);
+    expect(flow.radio?.remainingSec).toBe(line.durationSec);
+  });
+
+  it('keeps the active clearance, powered climb and live controls across a fast gate', () => {
+    const { state, session } = enterFinal();
+    const { player } = state;
+    const { flow, runwaySpawnRevision } = session.suffolk;
+    flushSuffolkRadio(session);
+    playSuffolkRadio(flow, SUFFOLK_RADIO_LINES.suf_clearance);
+    const radio = flow.radio;
+    const gate = SUFFOLK_CONFIG.clearanceRing;
+    place(state, gate.x, gate.y, gate.z);
+    player.rotationDeg.x = 8;
+    player.propAngle = 1;
+    player.health -= 20;
+    player.ammo -= 10;
+    const elapsed = flow.elapsedSec;
+    session.takeEvents();
+    session.step(FIXED_DT, input({ roll: 1 }));
+    expect(flow.phase).toBe('FINAL');
+    expect(player.pos.z).toBeCloseTo(gate.z + player.velocity.z * FIXED_DT);
+    expect(player.velocity.z).toBeGreaterThan(0);
+    expect(player.rollRate).not.toBe(0);
+    expect(player.propAngle).not.toBe(0);
+    expect(player.health).toBe(player.maxHealth - 20);
+    expect(player.ammo).toBe(player.maxAmmo - 10);
+    expect(flow.elapsedSec).toBeCloseTo(elapsed + FIXED_DT);
+    state.mission.touchAssist = true;
+    for (let tick = 1; tick * FIXED_DT < SUFFOLK_RADIO_LINES.suf_clearance.durationSec; tick++) {
+      expect(flow.radio).toBe(radio);
+      session.step(FIXED_DT, input());
+    }
+    expect(flow.landing.phase).toBe('final');
+    expect(session.suffolk.runwaySpawnRevision).toBe(runwaySpawnRevision);
+    expect(session.takeEvents().some(event => event.type === 'radio_stop')).toBe(false);
+    session.step(FIXED_DT, input());
+    expect(flow.radio).toBeNull();
+    session.step(FIXED_DT, input({ reset: true }));
+    expect(session.suffolk.runwaySpawnRevision).toBe(runwaySpawnRevision + 1);
+    expect(player.pos).toEqual(SUFFOLK_RETURN.final.pos);
+  });
+
+  it('keeps cruise assist at reduced power while turning back from the gate', () => {
+    const { state, session } = enterFinal();
+    passClearance(state, session);
+    state.mission.touchAssist = true;
+    state.player.throttle = SUFFOLK_RETURN.final.throttle;
+    for (let frame = 0; frame < 2 / FIXED_DT; frame++) session.step(FIXED_DT, input());
+    expect(state.player.rotationDeg.x).toBeGreaterThan(0);
+    expect(session.suffolk.flow.landing.phase).toBe('final');
+  });
+
+  it('continues straight onto final and leaves the legacy debrief save readable', () => {
+    const { state, session, storage, mgr } = enterFinal();
+    passClearance(state, session);
+    const saved = mgr.loadSave()!;
+    const original = storage.dump();
+    expect(saved.state).toBe(stateIndex('SUFFOLK_TAKEOFF'));
+    expect(saved.progress?.phase).toBe('SUFFOLK_FINAL');
+    const resumed = createMissionSession(createInitialGameState(), { saveManager: mgr });
+    resumed.bootToMenu();
+    expect(resumed.continueFromMenu()).toBe(true);
+    expect(resumed.state.mission.screen).toBe('mission');
+    expect(resumed.state.player.pos).toEqual(SUFFOLK_RETURN.final.pos);
+    expect(resumed.state.player.throttle).toBe(SUFFOLK_RETURN.final.throttle);
+    expect(resumed.state.mission.objectives.completed).toContain('suffolk_clearance');
+    expect(storage.dump()).toEqual(original);
+    touchDownAndStop(resumed.state, resumed);
+
+    expect(mgr.saveSnapshot({
+      ...saved,
+      player: { ...saved.player, position: [0, 150, 3950], speed: 58 },
+      progress: { ...saved.progress!, phase: 'SUFFOLK_DEBRIEF' },
+    })).toBe(true);
+    resumed.returnToMenu();
+    expect(resumed.continueFromMenu()).toBe(true);
+    resumed.launchMission();
+    expect(resumed.state.mission.screen).toBe('debrief');
+    expect(resumed.getSuffolkDebrief()?.learned).not.toContain('Pouso alinhado, parada na pista e arremetida com potência');
+    expect(resumed.completeSuffolkDebrief()).toBe(true);
+    expect(mgr.loadSave()?.checkpoint_id).toBe('piave_briefing');
+  });
+
+  it('keeps both storage keys intact through a Preview replay and stop', () => {
+    const { state, session, storage, mgr } = enterFinal();
+    passClearance(state, session);
+    const original = storage.dump();
+    const preview = createMissionSession(createInitialGameState(), { saveManager: mgr, previewMissions: true });
+    preview.bootToMenu();
+    expect(preview.startChapterReplay('suffolk')).toBe(true);
+    preview.launchMission();
+    preview.suffolk.flow.phase = 'CLEARANCE';
+    passClearance(preview.state, preview);
+    touchDownAndStop(preview.state, preview);
+    expect(preview.completeSuffolkDebrief()).toBe(true);
+    expect(storage.dump()).toEqual(original);
+  });
+
+  it('keeps final retries local if writing the final checkpoint fails', () => {
+    const { state, session, storage, mgr } = enterFinal();
+    const before = storage.dump();
+    vi.spyOn(mgr, 'saveSnapshot').mockReturnValueOnce(false);
+    passClearance(state, session);
+    const score = state.mission.score;
+    session.killPlayer();
+    for (let frame = 0; frame < (SUFFOLK_CONFIG.respawnDelaySec + 0.1) / FIXED_DT && state.player.isDead; frame += 1) {
+      session.step(FIXED_DT, input());
+    }
+    expect(session.suffolk.phase).toBe('FINAL');
+    expect(state.player.health).toBe(state.player.maxHealth);
+    expect(state.mission.score).toBe(score);
+    expect(state.mission.deathsAtCheckpoint).toBe(1);
+    expect(storage.dump()).toEqual(before);
+  });
+
+  it('charges only one pilot across three final crashes and restores the same final', () => {
+    const { state, session, mgr } = enterFinal();
+    passClearance(state, session);
+    const initialPilot = state.mission.pilotIndex;
+    const score = state.mission.score;
+    const maxDeaths = state.mission.maxDeathsAtCheckpoint;
+    for (let death = 1; death <= maxDeaths; death += 1) {
+      session.killPlayer();
+      for (let frame = 0; frame < (SUFFOLK_CONFIG.respawnDelaySec + 0.1) / FIXED_DT && state.player.isDead; frame += 1) {
+        session.step(FIXED_DT, input());
+      }
+      expect(state.player.pos).toEqual(SUFFOLK_RETURN.final.pos);
+      expect(state.player.health).toBe(state.player.maxHealth);
+      expect(state.mission.deathsAtCheckpoint).toBe(death % maxDeaths);
+    }
+    expect(state.mission.pilotIndex).toBe(initialPilot + 1);
+    expect(state.mission.score).toBe(score);
+    expect(mgr.loadSave()?.campaign.pilot_index).toBe(initialPilot + 1);
+    expect(mgr.loadSave()?.progress?.phase).toBe('SUFFOLK_FINAL');
+  });
+
+  it('keeps the fatal hold until game over when the last Suffolk pilot crashes', () => {
+    const { state, session, mgr } = enterFinal();
+    passClearance(state, session);
+    const { mission, player } = state;
+    mission.pilotIndex = WORLD_CONFIG.mission.totalPilots - 1;
+    mission.pilotsRemaining = 1;
+    for (let death = 1; death <= mission.maxDeathsAtCheckpoint; death += 1) {
+      session.killPlayer();
+      if (death === mission.maxDeathsAtCheckpoint) {
+        expect(mission.pilotsRemaining).toBe(0);
+        expect(session.pause()).toBe(false);
+        expect(session.togglePause()).toBe(false);
+        expect(session.restartCheckpointFromPause()).toBe(false);
+        session.suffolk.restartCheckpointFromSaved(state);
+        session.suffolk.restartPhaseSpawn(state);
+        session.step(FIXED_DT, input({ reset: true }));
+        expect(player.isDead).toBe(true);
+        expect(session.suffolk.respawnTimerSec).toBeGreaterThan(0);
+      }
+      for (let frame = 0; frame < (SUFFOLK_CONFIG.respawnDelaySec + 0.1) / FIXED_DT; frame += 1) {
+        if (session.suffolk.respawnTimerSec <= 0) break;
+        session.step(FIXED_DT, input());
+      }
+    }
+    expect(mission.screen).toBe('game_over');
+    expect(player.isDead).toBe(true);
+    expect(mgr.readStatus().completed).toBe(false);
+  });
+
+  it('calls for a go-around on a level late final before the far threshold', () => {
+    const { state, session } = enterFinal();
+    passClearance(state, session);
+    const { runway, startZ, final } = SUFFOLK_RETURN;
+    const height = runway.center.y + FLIGHT_CONFIG.wheelHeight + 15;
+    const { player } = state;
+    place(state, runway.center.x, height, runway.center.z, { yaw: runway.headingDeg, speed: final.speed });
+    player.throttle = final.throttle;
+    session.step(FIXED_DT, input());
+    expect(session.suffolk.flow.landing.phase).toBe('final');
+
+    player.pos.z = startZ + 100;
+    expect(runwayReturnTask(runway, session.suffolk.flow.landing, player)).toContain('Potência máxima');
+    session.step(FIXED_DT, input());
+    expect(session.suffolk.flow.landing.phase).toBe('go_around');
+    expect(player.isOnGround).toBe(false);
+  });
+
+  it('flies two powered circuit entries without repairing or saving', () => {
+    const { state, session, mgr } = enterFinal();
+    state.player.health -= 20;
+    state.player.ammo -= 10;
+    passClearance(state, session);
+    const { player } = state;
+    const health = player.maxHealth - 20;
+    const ammo = player.maxAmmo - 10;
+    const writes = state.save.writeCount;
+    const score = state.mission.score;
+    for (let circuit = 0; circuit < 2; circuit += 1) {
+      place(state, SUFFOLK_RETURN.final.pos.x, SUFFOLK_RETURN.final.pos.y, SUFFOLK_RETURN.final.pos.z, {
+        speed: SUFFOLK_RETURN.final.speed, yaw: SUFFOLK_RETURN.runway.headingDeg,
+      });
+      player.rotationDeg.x = 8;
+      player.throttle = 1;
+      session.step(FIXED_DT, input());
+      expect(session.suffolk.flow.landing).toEqual({ phase: 'go_around', circuitLeg: 0 });
+      for (const [leg, point] of SUFFOLK_RETURN.circuit.entries()) {
+        place(state, point.x, point.y, point.z, { yaw: SUFFOLK_RETURN.runway.headingDeg });
+        if (leg === SUFFOLK_RETURN.circuit.length - 1) player.throttle = SUFFOLK_RETURN.final.throttle;
+        session.step(FIXED_DT, input());
+      }
+      expect(session.suffolk.flow.landing.phase).toBe('final');
+    }
+    expect(player.health).toBe(health);
+    expect(player.ammo).toBe(ammo);
+    expect(state.mission.deathsAtCheckpoint).toBe(0);
+    expect(state.mission.score).toBe(score);
+    expect(state.save.writeCount).toBe(writes);
+    expect(mgr.loadSave()?.progress?.phase).toBe('SUFFOLK_FINAL');
+  });
+
+  it.each(['short', 'apron', 'banked', 'misaligned', 'hard', 'fast', 'slow', 'overrun'] as const)(
+    'counts %s contact as one death and keeps the earned final',
+    (kind) => {
+      const { state, session, mgr } = enterFinal();
+      passClearance(state, session);
+      const { runway, endZ, startZ, final } = SUFFOLK_RETURN;
+      const x = kind === 'apron' ? runway.center.x - runway.width : runway.center.x;
+      const z = kind === 'short' ? endZ + 1 : kind === 'overrun' ? startZ + 0.01 : runway.center.z;
+      const wheelY = runway.center.y + FLIGHT_CONFIG.wheelHeight;
+      let speed: number = final.speed;
+      if (kind === 'fast') speed = FLIGHT_CONFIG.runway.maxTouchdownSpeed + 4;
+      if (kind === 'slow') speed = FLIGHT_CONFIG.liftFullSpeed - 4;
+      place(state, x, wheelY + 0.01, z, { yaw: runway.headingDeg, speed, airborne: kind !== 'overrun' });
+      const { player } = state;
+      player.throttle = final.throttle;
+      player.crashGraceTimer = 0;
+      player.rotationDeg.x = kind === 'hard' ? -18 : final.pitch;
+      if (kind === 'banked') player.rotationDeg.z = FLIGHT_CONFIG.runway.maxBankDeg + 4;
+      if (kind === 'misaligned') player.rotationDeg.y += FLIGHT_CONFIG.runway.maxHeadingErrorDeg + 4;
+      if (kind === 'overrun') {
+        player.takeoffMode = false;
+        session.suffolk.flow.landing.phase = 'rollout';
+      }
+      session.step(FIXED_DT, input());
+      expect(player.isDead).toBe(true);
+      expect(session.getSuffolkDebrief()).toBeNull();
+      expect(mgr.loadSave()?.deaths_at_checkpoint).toBe(1);
+      expect(mgr.loadSave()?.progress?.phase).toBe('SUFFOLK_FINAL');
+      session.step(FIXED_DT, input());
+      expect(state.mission.deathsAtCheckpoint).toBe(1);
+    },
+  );
+});
+
+describe('Suffolk weapons before gunnery', () => {
+  it('rewinds a nonzero shortage to the latest viable loadout even in the picker', () => {
+    const { state, session, storage } = makeSession();
+    const picker = createMissionSession(state, { saveManager: session.save, previewMissions: true });
+    const before = storage.dump();
+    expect(picker.startChapterReplay('suffolk')).toBe(true);
+    picker.launchMission();
+    state.player.ammo = 8;
+    picker.suffolk.combat.bombsRemaining = 1;
+    skipTakeoff(state, picker);
+    passRings(state, picker);
+    picker.suffolk.combat.bombsRemaining = 0;
+    picker.step(FIXED_DT, input());
+    expect(state.mission.screen).toBe('out_of_ordnance');
+    expect(picker.returnToCheckpointFromOutOfOrdnance()).toBe(true);
+    expect(picker.suffolk.phase).toBe('GUNNERY');
+    expect(state.player.ammo).toBe(8);
+    expect(picker.suffolk.combat.bombsRemaining).toBe(1);
+    expect(storage.dump()).toEqual(before);
+  });
+
+  it('counts future panels, partial hits, and a single multi-panel blast', () => {
+    const { state, session, mgr } = launchSuffolk();
+    const { combat } = session.suffolk;
+    state.player.ammo = 0;
+    combat.bombsRemaining = 1;
+    skipTakeoff(state, session);
+    combat.bombsRemaining = 0;
+    state.player.ammo = 8;
+    combat.panels[0]!.health = 6;
+    passRings(state, session);
+    const resumed = createMissionSession(createInitialGameState(), { saveManager: mgr });
+    expect(resumed.continueFromMenu()).toBe(true);
+    resumed.launchMission();
+    expect(resumed.suffolk.combat.panels[0]!.health).toBe(6);
+    expect(resumed.suffolk.combat.bombsRemaining).toBe(0);
+    expect(resumed.state.player.ammo).toBe(8);
+    resumed.step(FIXED_DT, input());
+    expect(resumed.state.mission.screen).toBe('mission');
+    resumed.state.player.ammo = 7;
+    resumed.step(FIXED_DT, input());
+    expect(resumed.state.mission.screen).toBe('out_of_ordnance');
   });
 });

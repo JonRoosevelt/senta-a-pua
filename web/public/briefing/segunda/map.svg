@@ -1,0 +1,35 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="594" height="594" viewBox="0 0 594 594" lang="pt-BR" role="img" aria-labelledby="title desc">
+<title id="title">Ferrovia de Ostiglia a Verona</title>
+<desc id="desc">Setor entre Ostiglia e Verona. Há trilhos dos dois lados do canal.</desc>
+<defs>
+<linearGradient id="paper" x2=".6" y2="1"><stop stop-color="#fff3cd"/><stop offset="1" stop-color="#d4bb87"/></linearGradient>
+<pattern id="grain" width="53" height="47" patternUnits="userSpaceOnUse"><path d="M1 6h12m14 7h3M10 30h5m5 7h25M38 2h10M6 22h2" stroke="#674622" opacity=".09"/></pattern>
+<clipPath id="sheet"><rect width="594" height="594"/></clipPath>
+<style>text{font-family:Arial,sans-serif;font-size:34px}</style>
+</defs>
+<g clip-path="url(#sheet)" fill="#253436">
+<rect width="594" height="594" fill="url(#paper)"/>
+<defs>
+<pattern id="field" width="172" height="141" patternUnits="userSpaceOnUse" patternTransform="rotate(-18)">
+<path d="M0 0h172v141H0zM48 0v141M48 83h124M112 83v58" fill="none" stroke="#847749" stroke-width="2"/>
+<path d="M52 5H167V78H52z" fill="#9f9e63" opacity=".48"/>
+<path d="M7 0v141m9 0V0m9 0v141m9 0V0" stroke="#ae8d55" stroke-width="3" opacity=".55"/></pattern>
+<g id="rail">
+<path d="M75 503C116 446 166 410 173 322S161 172 215 101"/>
+<path d="M447 507C431 442 411 400 414 319S445 176 524 101"/>
+</g>
+</defs>
+<rect width="594" height="594" fill="url(#field)" opacity=".58"/>
+<path d="M-20 59L220 158 410 417 622 498M-20 517L622 301" stroke="#fdf2d2" stroke-width="10" fill="none"/>
+<path d="M-20 59L220 158 410 417 622 498M-20 517L622 301" stroke="#967951" stroke-width="2" fill="none"/>
+<g transform="translate(95 207) rotate(-18)"><path d="M0 0h21v12H0zM27 8h10v22H27zM2 23h14v8H2z" fill="#926044"/><path d="M0 6h21M32 8v22" stroke="#f3d09a" stroke-width="2"/><path d="M-9 0v40" stroke="#79784c" stroke-width="8" stroke-linecap="round" stroke-dasharray="1 12"/></g><g transform="translate(472 340) rotate(-18)"><path d="M0 0h21v12H0zM27 8h10v22H27zM2 23h14v8H2z" fill="#926044"/><path d="M0 6h21M32 8v22" stroke="#f3d09a" stroke-width="2"/><path d="M-9 0v40" stroke="#79784c" stroke-width="8" stroke-linecap="round" stroke-dasharray="1 12"/></g><g transform="translate(205 503) rotate(-18)"><path d="M0 0h21v12H0zM27 8h10v22H27zM2 23h14v8H2z" fill="#926044"/><path d="M0 6h21M32 8v22" stroke="#f3d09a" stroke-width="2"/><path d="M-9 0v40" stroke="#79784c" stroke-width="8" stroke-linecap="round" stroke-dasharray="1 12"/></g><g transform="translate(388 60) rotate(-18)"><path d="M0 0h21v12H0zM27 8h10v22H27zM2 23h14v8H2z" fill="#926044"/><path d="M0 6h21M32 8v22" stroke="#f3d09a" stroke-width="2"/><path d="M-9 0v40" stroke="#79784c" stroke-width="8" stroke-linecap="round" stroke-dasharray="1 12"/></g>
+<use xlink:href="#rail" fill="none" stroke="#ad863a" stroke-width="76" opacity=".22"/>
+<g fill="none" stroke="#373d35"><use xlink:href="#rail" stroke-width="26" stroke-dasharray="5 9"/><use xlink:href="#rail" stroke-width="16"/><use xlink:href="#rail" stroke="#ebdbac" stroke-width="8"/></g>
+
+<path d="M311 -20Q248 119 310 258T302 478Q286 548 326 614" fill="none" stroke="#7399a0" stroke-width="9"/>
+<text x="218" y="299" fill="#284c55">Canal</text>
+<text x="53" y="553">Ostiglia</text>
+<text x="431" y="73">Verona</text>
+<rect width="594" height="594" fill="url(#grain)"/>
+<rect x="11" y="11" width="572" height="572" fill="none" stroke="#50391e" opacity=".6"/>
+</g></svg>

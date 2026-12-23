@@ -160,29 +160,30 @@ describe('post-respawn fire latch (held input never drains ammo involuntarily)',
     const fire = makeInput({ fire: true });
 
     stepFor(session, 0.2, fire);
+    const savedAmmo = state.player.maxAmmo - WEAPONS_CONFIG.roundsPerVolley;
     const volleysBefore = session.combat.stats.volleysFired;
     expect(volleysBefore).toBeGreaterThan(0);
-    expect(state.player.ammo).toBeLessThan(state.player.maxAmmo);
+    expect(state.player.ammo).toBeLessThan(savedAmmo);
 
     session.killPlayer();
     expect(state.player.isDead).toBe(true);
     for (let i = 0; i < 150 && state.player.isDead; i += 1) session.step(FIXED_DT, fire);
     expect(state.mission.screen).toBe('mission');
     expect(state.player.isDead).toBe(false);
-    expect(state.player.ammo).toBe(state.player.maxAmmo);
+    expect(state.player.ammo).toBe(savedAmmo);
 
     // Same finger/key is still held down after respawn: must not fire or spend ammo.
     teleportAir(session, 0, 120, 600);
     const volleysAtRespawn = session.combat.stats.volleysFired;
     stepFor(session, 0.4, fire);
     expect(session.combat.stats.volleysFired).toBe(volleysAtRespawn);
-    expect(state.player.ammo).toBe(state.player.maxAmmo);
+    expect(state.player.ammo).toBe(savedAmmo);
 
     // Release for one frame, then press fresh: firing resumes.
     session.step(FIXED_DT, makeInput());
     stepFor(session, 0.2, fire);
     expect(session.combat.stats.volleysFired).toBeGreaterThan(volleysAtRespawn);
-    expect(state.player.ammo).toBeLessThan(state.player.maxAmmo);
+    expect(state.player.ammo).toBeLessThan(savedAmmo);
   });
 
   it('holding BOMBA across death and respawn does not drop a free bomb until re-pressed', () => {
@@ -278,13 +279,14 @@ describe('post-respawn fire latch (held input never drains ammo involuntarily)',
     const { state, session } = setupAirborne();
     const fire = makeInput({ fire: true });
     stepFor(session, 0.2, fire);
+    const savedAmmo = state.player.maxAmmo - WEAPONS_CONFIG.roundsPerVolley;
     expect(session.pause()).toBe(true);
     expect(session.restartCheckpointFromPause()).toBe(true);
     expect(state.mission.screen).toBe('mission');
     teleportAir(session, 0, 120, 600);
     stepFor(session, 0.4, fire);
     expect(session.combat.stats.volleysFired).toBe(0);
-    expect(state.player.ammo).toBe(state.player.maxAmmo);
+    expect(state.player.ammo).toBe(savedAmmo);
 
     session.step(FIXED_DT, makeInput());
     stepFor(session, 0.15, fire);

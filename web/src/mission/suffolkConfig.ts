@@ -1,5 +1,6 @@
 import { BOMB_CONFIG } from '../combat/config.ts';
 import { SUFFOLK_LAYOUT } from '../world/theatreHeights.ts';
+import { SUFFOLK_RETURN } from './campaignRunways.ts';
 import type { MissionState } from './states.ts';
 
 export type SuffolkPhase =
@@ -8,6 +9,7 @@ export type SuffolkPhase =
   | 'GUNNERY'
   | 'DIVE_BOMB'
   | 'CLEARANCE'
+  | 'FINAL'
   | 'DEBRIEF'
   | 'DONE';
 
@@ -17,6 +19,7 @@ export const SUFFOLK_PHASE_ORDER: ReadonlyArray<SuffolkPhase> = [
   'GUNNERY',
   'DIVE_BOMB',
   'CLEARANCE',
+  'FINAL',
   'DEBRIEF',
   'DONE',
 ];
@@ -27,22 +30,22 @@ export const SUFFOLK_STATE_BY_PHASE: Readonly<Record<SuffolkPhase, MissionState>
   GUNNERY: 'SUFFOLK_GUNNERY',
   DIVE_BOMB: 'SUFFOLK_DIVE_BOMB',
   CLEARANCE: 'SUFFOLK_CLEARANCE',
+  FINAL: 'SUFFOLK_FINAL',
   DEBRIEF: 'SUFFOLK_DEBRIEF',
   DONE: 'PIAVE_BRIEFING',
 };
 
 const AIRBORNE_SPAWN_THROTTLE = 0.82;
-const TAKEOFF_SPAWN_THROTTLE = 0.32;
 
 // Visual ring torus radius in world/suffolkWorld.ts (TorusGeometry(16.0, 0.85)).
 export const SUFFOLK_RING_VISUAL_RADIUS = 16;
 
 export const SUFFOLK_CONFIG = {
-  groundY: 0.1,
+  groundY: SUFFOLK_LAYOUT.runway.y,
   runwayStart: SUFFOLK_LAYOUT.runwayStart,
   takeoffSpawn: { x: SUFFOLK_LAYOUT.runwayStart.x, y: 1.6, z: SUFFOLK_LAYOUT.runwayStart.z },
   spawnYawDeg: 180,
-  takeoffSpawnThrottle: TAKEOFF_SPAWN_THROTTLE,
+  takeoffSpawnThrottle: 0,
   airborneSpawnThrottle: AIRBORNE_SPAWN_THROTTLE,
   airborneSpawnSpeed: 58,
   takeoffCompleteAltitude: 0.1 + 15,
@@ -58,7 +61,6 @@ export const SUFFOLK_CONFIG = {
   bullseyeQualifyRadius: SUFFOLK_LAYOUT.bombBullseye.innerRadius,
   bullseyeDirectRadius: SUFFOLK_LAYOUT.bombBullseye.directRadius,
   diveRecoverMinAltitudeAgl: 50,
-  missResupplyBombs: 1,
   bombShakeRange: BOMB_CONFIG.shakeRange,
   clearanceRing: SUFFOLK_LAYOUT.clearanceRing,
   respawnDelaySec: 1.5,
@@ -84,6 +86,8 @@ export function suffolkPhaseSpawn(phase: SuffolkPhase): SuffolkPhaseSpawn {
       return { x: 0, y: 125, z: 2350, speed: cfg.airborneSpawnSpeed, airborne: true };
     case 'DIVE_BOMB':
       return { x: 0, y: 130, z: 3050, speed: cfg.airborneSpawnSpeed, airborne: true };
+    case 'FINAL':
+      return { ...SUFFOLK_RETURN.final.pos, speed: SUFFOLK_RETURN.final.speed, airborne: true };
     case 'CLEARANCE':
     case 'DEBRIEF':
     case 'DONE':
@@ -96,8 +100,7 @@ export type SuffolkRadioId =
   | 'suf_rings'
   | 'suf_gunnery'
   | 'suf_bombing'
-  | 'suf_clearance'
-  | 'suf_wingman';
+  | 'suf_clearance';
 
 export type SuffolkRadioSpeaker = 'Instrutor' | 'Ala 2';
 
@@ -106,9 +109,9 @@ export interface SuffolkRadioLine {
   speaker: SuffolkRadioSpeaker;
   text: string;
   durationSec: number;
+  captionOnly?: boolean;
 }
 
-// Lines and durations match the recorded Sprint 2 Suffolk radio MP3s (ship/MANIFEST.json).
 export const SUFFOLK_RADIO_LINES: Readonly<Record<SuffolkRadioId, SuffolkRadioLine>> = {
   suf_takeoff: {
     id: 'suf_takeoff',
@@ -137,14 +140,8 @@ export const SUFFOLK_RADIO_LINES: Readonly<Record<SuffolkRadioId, SuffolkRadioLi
   suf_clearance: {
     id: 'suf_clearance',
     speaker: 'Instrutor',
-    text: 'Na mosca! Treinamento concluído com louvor. Você está pronto para a Itália, siga pelo portão final!',
-    durationSec: 6.844,
-  },
-  suf_wingman: {
-    id: 'suf_wingman',
-    speaker: 'Ala 2',
-    text: 'Belo voo, companheiro! Nos vemos nos céus da Itália. Senta a Pua!',
-    durationSec: 4.351,
+    text: 'Na mosca! Passe pelo portão.',
+    durationSec: 3,
   },
 };
 
@@ -154,6 +151,7 @@ export const SUFFOLK_BANNERS: Readonly<Record<SuffolkPhase, { title: string; tex
   GUNNERY: { title: 'OBJETIVO', text: 'Rajadas curtas nos alvos de madeira (0/3)' },
   DIVE_BOMB: { title: 'OBJETIVO', text: 'Bomba no círculo quadriculado e recupere' },
   CLEARANCE: { title: 'OBJETIVO', text: 'Passe pelo portão de liberação' },
+  FINAL: { title: 'POUSO', text: 'Alinhe com a pista e pouse' },
   DEBRIEF: { title: 'TREINAMENTO CONCLUÍDO', text: 'Suffolk Field' },
   DONE: { title: 'PIAVE', text: 'Próxima missão' },
 };
@@ -164,6 +162,7 @@ export const SUFFOLK_PHASE_RANK: Readonly<Record<SuffolkPhase, number>> = {
   GUNNERY: 2,
   DIVE_BOMB: 3,
   CLEARANCE: 4,
-  DEBRIEF: 5,
-  DONE: 6,
+  FINAL: 5,
+  DEBRIEF: 6,
+  DONE: 7,
 };

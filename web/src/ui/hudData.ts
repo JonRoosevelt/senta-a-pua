@@ -6,7 +6,6 @@ import {
   TARGETS_CONFIG,
   TRAIN_CONFIG,
   TRUCKS_CONFIG,
-  WEAPONS_CONFIG,
 } from '../combat/config.ts';
 import {
   countDestroyedBoxcars,
@@ -14,24 +13,17 @@ import {
   countDestroyedPillars,
   countDestroyedTrucks,
   countKilledFighters,
-  getAimCandidates,
   isBridgeDestroyed,
   isLocomotiveDestroyed,
   predictPiaveBombImpact,
   type PiavePillarImpact,
   type CombatState,
 } from '../combat/targets.ts';
-import {
-  bombReleaseState,
-  findAimAssistTarget,
-  type AimCandidate,
-} from '../combat/weapons.ts';
+import { bombReleaseState } from '../combat/weapons.ts';
 import { WORLD_CONFIG } from '../core/config.ts';
+import { wrapDegrees } from '../core/math.ts';
 import { getControlHints, type ControllerBrand, type InputMode } from '../core/input.ts';
-import {
-  RECON_SUBTITLE,
-  type ActiveMicroTip,
-} from '../core/spotterGuidance.ts';
+import type { ActiveMicroTip } from '../core/spotterGuidance.ts';
 import type { GameState, MissionState } from '../core/state.ts';
 import { FLIGHT_CONFIG, hudSpeedMph } from '../flight/config.ts';
 import {
@@ -43,7 +35,10 @@ import {
   type MissionFlowState,
 } from '../mission/missionFlow.ts';
 import { bearingDegTo } from '../mission/bounds.ts';
+import { PIAVE_FINAL_ENTRY_Z, PIAVE_RETURN } from '../mission/campaignRunways.ts';
+import { runwayReturnTask } from '../mission/runwayReturn.ts';
 import { SECONDARY_GROUPS, type SecondaryGroupId } from '../mission/rules.ts';
+import { projectGunSight, type HudGunSight } from './hudProjection.ts';
 
 export interface HudObjectiveRow {
   id: string;
@@ -82,6 +77,7 @@ export interface HudAimLock {
   y: number;
   onScreen: boolean;
   firing: boolean;
+  labelHidden?: boolean;
 }
 
 export interface HudSpotterOverlay {
@@ -306,6 +302,8 @@ export interface HudWaypoint {
   label: string;
   bearingDeg: number;
   labelHidden?: boolean;
+  variant?: 'segunda';
+  aimId?: string;
 }
 
 export interface HudSecondaryMarker {
@@ -358,6 +356,7 @@ export interface HudOverlayData {
   health: number;
   maxHealth: number;
   radio: { speaker: string; text: string; remainingSec: number; durationSec: number } | null;
+  replaceTaskWithRadio?: boolean;
   task: Pick<HudObjectiveRow, 'label' | 'detail'> | null;
   objectives: HudObjectiveRow[];
   primaryObjectives: HudObjectiveRow[];
@@ -374,6 +373,8 @@ export interface HudOverlayData {
   target: HudTargetMarker | null;
   flakMarkers: HudWorldBracket[];
   aimLock: HudAimLock | null;
+  gunMode?: boolean;
+  gunSight?: HudGunSight | null;
   spotter: HudSpotterOverlay | null;
   waypoint: HudWaypoint | null;
   secondary: HudSecondaryMarker[];
@@ -385,6 +386,7 @@ export interface HudOverlayData {
   checkpointNotice?: number;
   bombSight: HudBombSight | null;
   flakWarning: boolean;
+  playerHitAngleRad?: number;
   hitMarker: boolean;
   stall: boolean;
   dead: boolean;
@@ -417,7 +419,6 @@ const SECONDARY_MARKER_RANGE_M = 1500;
 const camSpace = new THREE.Vector3();
 const projected = new THREE.Vector3();
 const camForward = new THREE.Vector3();
-const aimCandidatePool: AimCandidate[] = [];
 
 function projectPoint(
   pos: { x: number; y: number; z: number },
@@ -477,7 +478,7 @@ function projectPoint(
 function labelForLockedId(id: string): string {
   if (id.startsWith('flak:')) return 'FLAK';
   if (id.startsWith('pillar:')) return 'PONTE';
-  if (id.startsWith('train:')) return 'TREM';
+  if (id.startsWith('train:')) return id === 'train:loco' ? 'LOCOMOTIVA' : 'VAGÃO';
   if (id.startsWith('truck:')) return 'COMBOIO';
   if (id === 'fighter') return 'BF-109';
   return 'ALVO';
@@ -515,6 +516,9 @@ export function buildHudOverlay(
   const player = state.player;
   const cfg = MISSION_FLOW_CONFIG;
   const ord = phaseOrdinal(flow.state);
+  const returning = flow.state === 'RETURN_TO_BASE';
+  const runwayReturn = flow.runwayReturn;
+  const homeLeg = returning && runwayReturn.phase === 'final' && player.pos.z > PIAVE_FINAL_ENTRY_Z;
 
   const pillars = countDestroyedPillars(combat);
   const flaks = countDestroyedFlaks(combat);
@@ -586,9 +590,20 @@ export function buildHudOverlay(
     ATTACK_TARGET: 'Destruir pilares',
     GERMAN_RESPONSE: 'Sobreviver à reação alemã',
     EGRESS: 'Romper contato',
-    RETURN_TO_BASE: 'Voltar à base',
   };
-  const taskLabel = taskLabels[flow.state];
+  let taskLabel = taskLabels[flow.state];
+  if (returning) {
+    if (homeLeg) {
+      const aligned = Math.abs(player.pos.x - PIAVE_RETURN.runway.center.x) <= PIAVE_RETURN.runway.width / 2 &&
+        Math.abs(wrapDegrees(player.rotationDeg.y - PIAVE_RETURN.runway.headingDeg)) <= FLIGHT_CONFIG.runway.maxHeadingErrorDeg;
+      taskLabel = !aligned ? 'Siga o marcador e alinhe com a pista'
+        : player.altitudeAgl > 45 ? 'Desça de leve para a aproximação' : 'Mantenha o rumo para a pista';
+    } else {
+      taskLabel = runwayReturn.phase === 'go_around' && runwayReturn.circuitLeg === 0
+        ? 'Arremeta. Potência máxima e suba em frente'
+        : runwayReturnTask(PIAVE_RETURN.runway, runwayReturn, player);
+    }
+  }
   const task = taskLabel ? {
     label: taskLabel,
     detail: flow.state === 'ATTACK_TARGET' ? `${Math.min(pillars, cfg.pillarNeeded)}/${cfg.pillarNeeded}` : '',
@@ -664,31 +679,15 @@ export function buildHudOverlay(
     });
   }
 
-  // Live aim-cone lock via Caio's findAimAssistTarget (14 deg touch / 5.5 deg desktop, <= 950 m).
   const reconActive = Boolean(extras?.reconActive);
-  let aimLock: HudAimLock | null = null;
-  if (!player.isDead && !player.isOnGround && !reconActive) {
-    getAimCandidates(combat, player.pos, aimCandidatePool);
-    const coneDeg = state.mission.touchAssist
-      ? WEAPONS_CONFIG.touchAimAssistDeg
-      : WEAPONS_CONFIG.aimAssistDeg;
-    const maxDist = state.mission.touchAssist
-      ? WEAPONS_CONFIG.touchAimAssistMaxDist
-      : WEAPONS_CONFIG.aimAssistMaxDist;
-    const lock = findAimAssistTarget(player, aimCandidatePool, maxDist, coneDeg);
-    if (lock) {
-      const proj = projectPoint(lock.pos, camera, width, height, 108, 64);
-      aimLock = {
-        id: lock.id,
-        label: labelForLockedId(lock.id),
-        x: proj.x,
-        y: proj.y,
-        onScreen: proj.onScreen,
-        firing: combat.prevFire,
-      };
-    }
-  }
-  const activeLockId = aimLock?.id ?? combat.lockedTargetId;
+  const activeBomb = combat.bombs.items.find((b) => b.active);
+  const gunMode = !returning && !player.isOnGround && !reconActive && !activeBomb &&
+    !(flow.state === 'ATTACK_TARGET' && combat.bombsRemaining > 0);
+  const gunSight = gunMode && !player.isDead && !state.mission.paused
+    ? projectGunSight(combat.gunAim, labelForLockedId, player, camera, width, height)
+    : null;
+  const aimLock = gunSight?.aligned ? { ...gunSight, firing: combat.prevFire } : null;
+  const activeLockId = aimLock?.id ?? '';
 
   const approachingBridge = isPiaveApproachPhase(flow.state);
   let target: HudTargetMarker | null = null;
@@ -787,7 +786,7 @@ export function buildHudOverlay(
     spotter = {
       active: true,
       progress: extras?.reconProgress ?? 0,
-      subtitle: RECON_SUBTITLE,
+      subtitle: flow.radio && !flow.radio.waitSec ? `[${flow.radio.speaker}] ${flow.radio.text}` : '',
       brackets,
     };
   }
@@ -813,8 +812,18 @@ export function buildHudOverlay(
     };
   }
 
+  if (returning && !player.isDead && !reconActive && (homeLeg || runwayReturn.phase === 'go_around')) {
+    const wp = homeLeg ? PIAVE_RETURN.final.pos : PIAVE_RETURN.circuit[runwayReturn.circuitLeg]!;
+    waypoint = {
+      ...projectPoint(wp, camera, width, height),
+      distanceM: Math.hypot(wp.x - player.pos.x, wp.y - player.pos.y, wp.z - player.pos.z),
+      label: homeLeg ? 'APROXIMAÇÃO' : 'ARREMETIDA',
+      bearingDeg: bearingDegTo(player.pos, wp),
+    };
+  }
+
   const secondary: HudSecondaryMarker[] = [];
-  if (!player.isDead && !reconActive) {
+  if (!returning && !player.isDead && !reconActive) {
     const secMarginX = width < 960 ? 96 : 108;
     const secMarginY = height < 500 ? 54 : 66;
     const train = combat.train;
@@ -887,8 +896,7 @@ export function buildHudOverlay(
   if (!approachingBridge) separateSecondaryLabels(secondary, flakMarkers, height);
 
   let bombSight: HudBombSight | null = null;
-  const activeBomb = combat.bombs.items.find((b) => b.active);
-  if (!player.isDead && !player.isOnGround && !reconActive && (combat.bombsRemaining > 0 || activeBomb)) {
+  if (!returning && !player.isDead && !player.isOnGround && !reconActive && (combat.bombsRemaining > 0 || activeBomb)) {
     const impact = predictPiaveBombImpact(
       combat,
       activeBomb ?? bombReleaseState(player),
@@ -936,7 +944,8 @@ export function buildHudOverlay(
     }
   }
 
-  const radio = flow.radio
+  const urgentLanding = returning && runwayReturn.phase !== 'final';
+  const radio = !reconActive && flow.radio && !flow.radio.waitSec && (!urgentLanding || flow.radio.id !== 'return_to_base')
     ? {
         speaker: flow.radio.speaker,
         text: flow.radio.text,
@@ -974,6 +983,9 @@ export function buildHudOverlay(
     maxHealth: player.maxHealth,
     radio,
     task,
+    pauseInstruction: returning
+      ? 'Alinhe com a pista e nivele as asas. Ao tocar, leve a manete ao mínimo. Se precisar, arremeta com potência máxima.'
+      : undefined,
     objectives,
     primaryObjectives,
     secondaryGroups,
@@ -989,6 +1001,8 @@ export function buildHudOverlay(
     target,
     flakMarkers,
     aimLock,
+    gunMode,
+    gunSight,
     spotter,
     waypoint,
     secondary,

@@ -1,6 +1,7 @@
 import { BOMB_CONFIG, TARGETS_CONFIG, TRAIN_CONFIG, TRUCKS_CONFIG } from '../combat/config.ts';
-import { hasLivePlayerProjectiles, inspectOrdnance, isMissionWinnable, type OrdnanceStatus } from '../combat/ordnance.ts';
+import { hasLivePlayerProjectiles, inspectOrdnance, restoreLoadout, type OrdnanceStatus } from '../combat/ordnance.ts';
 import { stepCombat } from '../combat/simulation.ts';
+import type { SegundaDefenseId } from '../combat/segundaDefense.ts';
 import {
   countDestroyedBoxcars,
   countDestroyedFlaks,
@@ -23,6 +24,7 @@ import { stepWingmen, syncWingmenToCheckpoint } from '../combat/wingmen.ts';
 import { samplePoValleyHeight } from '../world/poValleyHeight.ts';
 import { WORLD_CONFIG } from '../core/config.ts';
 import type { FlightInput } from '../core/input.ts';
+import { distVec3 } from '../core/math.ts';
 import { createRng, type Rng } from '../core/rng.ts';
 import {
   snapshotPlayerPrevious,
@@ -34,10 +36,13 @@ import {
 } from '../core/state.ts';
 import { FLIGHT_CONFIG } from '../flight/config.ts';
 import { stepPlayerFlight } from '../flight/flightModel.ts';
+import { PIAVE_FINAL_ENTRY_Z, PIAVE_RETURN } from './campaignRunways.ts';
+import { stepRunwayReturn } from './runwayReturn.ts';
 import { SaveManager } from '../save/saveManager.ts';
 import { MemoryStorage, type StorageAdapter } from '../save/storage.ts';
-import type { SaveProgressV1, SaveSnapshotV1 } from '../save/saveSchema.ts';
+import { parseSegundaRetry, type SaveProgressV1, type SaveSnapshotV1, type SegundaRetry } from '../save/saveSchema.ts';
 import {
+  advanceToSegunda,
   applySave,
   buildSnapshot,
   checkpointDeath,
@@ -49,6 +54,7 @@ import {
   isCampaignOver,
   persistChapterBoundary,
   persistDeathState,
+  persistSegundaProgress,
   persistMissionComplete,
   prepareDeathSnapshot,
   refreshSaveRuntime,
@@ -65,7 +71,19 @@ import {
   isOutsideOperationsArea,
   returnHeadingDeg,
 } from './bounds.ts';
-import { DEBRIEF_RESULT_TEXT, MISSION_ID_PIAVE, MISSION_ID_PROLOGUE, MISSION_ID_SUFFOLK, type ChapterId } from './catalog.ts';
+import {
+  CAMPAIGN_ORDER,
+  DEBRIEF_RESULT_TEXT,
+  MISSION_ID_PIAVE,
+  MISSION_ID_PROLOGUE,
+  MISSION_ID_SEGUNDA,
+  MISSION_ID_SUFFOLK,
+  SEGUNDA_EXIT_OBJECTIVE,
+  type ChapterId,
+} from './catalog.ts';
+import { getChapterCheckpointById } from './chapterCheckpoints.ts';
+import type { SegundaTrainId } from '../combat/segundaTrain.ts';
+import { SegundaSession, type SegundaLossCause } from './segundaSession.ts';
 import { getChapter, setChapter } from './chapter.ts';
 import { CheckpointRegistry, getPhaseRespawn, type CheckpointDef } from './checkpoints.ts';
 import type { Sprint2SfxKey } from '../audio/sprint2AudioManifest.ts';
@@ -88,6 +106,7 @@ import {
   showBanner,
   showPilotLost,
   stepMissionFlow,
+  useSpotterRadio,
   type MissionFlowState,
 } from './missionFlow.ts';
 import {
@@ -103,11 +122,12 @@ export type SimEvent =
   | { type: 'radio_stop' }
   | { type: 'volley' }
   | { type: 'enemy_fire'; pos: Vec3; distance?: number }
+  | { type: 'segunda_flak_fire'; source: SegundaDefenseId; pos: Vec3; distance: number }
   | { type: 'bomb_drop' }
   | { type: 'explosion'; kind: ExplosionKind; distance?: number; pos?: Vec3 }
   | { type: 'radio'; id: string; serial?: number }
   | { type: 'player_crash' }
-  | { type: 'mission_complete' }
+  | { type: 'mission_complete'; chapter?: ChapterId }
   | { type: 'game_over' }
   | { type: 'ordnance_empty' }
   | { type: 'ui_confirm' };
@@ -147,14 +167,41 @@ export interface DebriefSummary {
   state: MissionState;
 }
 
+export interface SegundaDebriefView {
+  outcome: 'complete' | 'escaped' | 'empty' | 'crashed';
+  stopped: boolean;
+  stops: number | null;
+  integrityPct: number;
+  discoveredAll?: boolean;
+  lossCause?: SegundaLossCause;
+  pilotLost?: boolean;
+  retrySearch?: boolean;
+}
+
+const SEGUNDA_TAKEOFF = getChapterCheckpointById('segunda_takeoff')!;
+const SEGUNDA_FINAL = getChapterCheckpointById('segunda_final')!;
+const SEGUNDA_APPROACH = getChapterCheckpointById('segunda_approach')!;
+const SEGUNDA_RETRY = getChapterCheckpointById('segunda_retry')!;
+const SEGUNDA_DEBRIEF = getChapterCheckpointById('segunda_debrief')!;
+
+export type SegundaLaunchStatus = 'idle' | 'loading' | 'ready' | 'unconfigured' | 'failed';
+
+function canLaunchSegunda(status: SegundaLaunchStatus): boolean {
+  return status === 'ready' || status === 'unconfigured';
+}
+
 export interface MissionSessionOptions {
   saveManager?: SaveManager;
   storage?: StorageAdapter;
+  previewMissions?: boolean;
+  getSegundaLaunchStatus?: () => SegundaLaunchStatus;
+  onSegundaOutboundMemory?: (resume: () => void) => void;
 }
 
 interface ApplyCheckpointOptions {
   showBanner: boolean;
   clearRadio: boolean;
+  restoreScore?: boolean;
 }
 
 const GROUND_Y = WORLD_CONFIG.runway.y;
@@ -163,7 +210,7 @@ function terrainGroundAt(x: number, z: number): number {
   return Math.max(GROUND_Y, samplePoValleyHeight(x, z));
 }
 const AIRBORNE_SPAWN_THROTTLE = 0.78;
-const TAKEOFF_SPAWN_THROTTLE = 0.32;
+const TAKEOFF_SPAWN_THROTTLE = 0;
 const MAX_QUEUED_EVENTS = 128;
 
 function copyVec(target: Vec3, src: Vec3): void {
@@ -182,6 +229,7 @@ function clearProjectiles(combat: CombatState): void {
   combat.prevBomb = false;
   combat.lockedTargetId = '';
   combat.lockedTargetPos = null;
+  combat.gunAim = null;
 }
 
 export class MissionSession {
@@ -191,9 +239,17 @@ export class MissionSession {
   readonly save: SaveManager;
   readonly prologue = new PrologueRuntime();
   readonly suffolk = new SuffolkRuntime();
+  readonly segunda: SegundaSession;
+  private readonly previewMissions: boolean;
+  private readonly getSegundaLaunchStatus?: () => SegundaLaunchStatus;
+  private campaignBeforeReplay: { chapter: ChapterId; mission: GameState['mission']; fromPicker: boolean } | null = null;
+  segundaDebrief: SegundaDebriefView | null = null;
+  private segundaPilotLost = false;
+  private segundaRetry: SegundaRetry | null = null;
   respawnTimerSec = 0;
   private pendingBoundaryAbort = false;
   private boundarySnapshot: SaveSnapshotV1 | null = null;
+  private piaveCheckpoint: SaveSnapshotV1 | null = null;
 
   private rng: Rng;
   private rngSeed: number;
@@ -210,9 +266,14 @@ export class MissionSession {
   private lastExplosionId = 0;
   private lastRadioSerial = 0;
   private savedProgressSignature = '';
+  private piaveFinalSaved = false;
+  piaveRunwaySpawnRevision = 0;
 
   constructor(state: GameState, options: MissionSessionOptions = {}) {
     this.state = state;
+    this.previewMissions = options.previewMissions === true;
+    this.getSegundaLaunchStatus = options.getSegundaLaunchStatus;
+    this.segunda = new SegundaSession(options.onSegundaOutboundMemory);
     this.save =
       options.saveManager ?? new SaveManager(options.storage ?? new MemoryStorage());
     this.prologue.setSaveManager(this.save);
@@ -236,6 +297,7 @@ export class MissionSession {
   private suppressHeldInput(): void {
     this.fireLatch = false;
     this.bombLatch = false;
+    this.segunda.suppressHeldInput();
   }
 
   private captureProgress(): SaveProgressV1 {
@@ -246,14 +308,23 @@ export class MissionSession {
     this.savedProgressSignature = progressSignature(this.captureProgress());
   }
 
-  private ensureWinnableAfterRestore(): void {
-    if (isMissionWinnable(this.combat, this.state.player)) return;
-    this.state.player.ammo = this.state.player.maxAmmo;
-    this.combat.bombsRemaining = BOMB_CONFIG.count;
+  private canResumePiave(): boolean {
+    return phaseOrdinal(this.flow.state) >= phaseOrdinal('GERMAN_RESPONSE') ||
+      inspectOrdnance(this.combat, this.state.player, this.state.mission.touchAssist, false).winnable;
   }
 
   getOrdnanceStatus(): OrdnanceStatus {
-    return inspectOrdnance(this.combat, this.state.player);
+    const status = inspectOrdnance(this.combat, this.state.player, this.state.mission.touchAssist);
+    const chapter = getChapter(this.state);
+    if (chapter === MISSION_ID_SUFFOLK || chapter === MISSION_ID_PROLOGUE) {
+      const runtime = chapter === MISSION_ID_SUFFOLK ? this.suffolk : this.prologue;
+      status.bombsRemaining = runtime.combat.bombsRemaining;
+      status.winnable = runtime.hasEnoughOrdnance(this.state.player.ammo);
+      status.shortage = chapter === MISSION_ID_SUFFOLK
+        ? this.suffolk.phase === 'DIVE_BOMB' ? 'bullseye' : 'panels'
+        : status.bombsRemaining === 0 ? 'hangar' : 'guns';
+    }
+    return status;
   }
 
   getTelemetry(): CombatTelemetry {
@@ -266,41 +337,26 @@ export class MissionSession {
     this.suppressHeldInput();
     m.screen = 'mission';
     m.paused = false;
-    if (m.campaignStarted) {
-      const snapshot = this.save.loadSave(true);
-      if (snapshot) {
-        const def = CheckpointRegistry.getById(snapshot.checkpoint_id);
-        if (def && def.enabled) {
-          this.applyCheckpoint(def, prepareDeathSnapshot(snapshot), {
-            showBanner: true,
-            clearRadio: true,
-          });
-          this.ensureWinnableAfterRestore();
-          if (isMissionWinnable(this.combat, this.state.player)) return true;
-        }
-      }
+    if (getChapter(this.state) === MISSION_ID_PROLOGUE || this.isSuffolkChapter()) {
+      return this.restartCheckpointFromPause();
     }
-    const current = m.checkpointId ? CheckpointRegistry.getById(m.checkpointId) : null;
-    const def = current && current.enabled ? current : CheckpointRegistry.getById('takeoff');
-    if (!def) return false;
-    this.applyCheckpoint(def, null, { showBanner: true, clearRadio: true });
-    this.ensureWinnableAfterRestore();
+    const checkpoint = this.piaveCheckpoint;
+    const def = checkpoint && CheckpointRegistry.getById(checkpoint.checkpoint_id);
+    if (checkpoint && def?.enabled) {
+      this.applyCheckpoint(def, prepareDeathSnapshot(checkpoint), {
+        showBanner: true, clearRadio: true, restoreScore: true,
+      });
+      return true;
+    }
+    initObjectives(this.state);
+    this.launchFallbackTakeoffWithCheckpointBanner();
     return true;
   }
 
   restartMissionFromOutOfOrdnance(): boolean {
-    const m = this.state.mission;
-    if (m.screen !== 'out_of_ordnance') return false;
-    this.suppressHeldInput();
-    m.screen = 'mission';
-    if (m.campaignStarted) {
-      startCampaign(this.state);
-      clearPendingCheckpoint(this.state);
-      refreshSaveRuntime(this.state, this.save);
-      this.launchMission();
-    } else {
-      this.beginDirectMission();
-    }
+    if (this.state.mission.screen !== 'out_of_ordnance') return false;
+    clearPendingCheckpoint(this.state);
+    this.launchMission();
     return true;
   }
 
@@ -321,11 +377,12 @@ export class MissionSession {
     this.suppressHeldInput();
     this.state.mission.screen = 'menu';
     this.state.mission.paused = false;
-    refreshSaveRuntime(this.state, this.save);
+    refreshSaveRuntime(this.state, this.save, !this.previewMissions);
   }
 
   /** Programmatic New Game defaults to Piave direct-run; the menu calls newCampaign() (Prologue). */
   newGame(chapter: ChapterId = MISSION_ID_PIAVE): void {
+    this.campaignBeforeReplay = null;
     this.suppressHeldInput();
     this.prologue.active = false;
     this.suffolk.active = false;
@@ -340,22 +397,94 @@ export class MissionSession {
     this.newGame(MISSION_ID_PROLOGUE);
   }
 
+  get isReplay(): boolean {
+    return this.campaignBeforeReplay !== null;
+  }
+
+  getSelectableChapters(): readonly ChapterId[] {
+    return this.previewMissions ? CAMPAIGN_ORDER : this.save.getUnlockedChapters();
+  }
+
+  startChapterReplay(chapter: ChapterId): boolean {
+    if (this.state.mission.screen !== 'menu' || !this.getSelectableChapters().includes(chapter)) return false;
+    this.prepareChapterReplay(chapter, true);
+    return true;
+  }
+
+  private prepareChapterReplay(chapter: ChapterId, fromPicker = false): void {
+    const m = this.state.mission;
+    this.campaignBeforeReplay ??= { chapter: getChapter(this.state), mission: { ...m }, fromPicker };
+    this.suppressHeldInput();
+    this.prologue.active = false;
+    this.suffolk.active = false;
+    this.debrief = null;
+    this.segundaDebrief = null;
+    this.pendingBoundaryAbort = false;
+    this.boundarySnapshot = null;
+    this.piaveCheckpoint = null;
+    this.respawnTimerSec = 0;
+    startCampaign(this.state, chapter);
+    m.campaignStarted = false;
+    m.paused = false;
+    m.screen = 'briefing';
+    initObjectives(this.state);
+  }
+
+  private unlockAfterReplay(chapter: ChapterId): void {
+    if (this.campaignBeforeReplay?.fromPicker && !this.previewMissions) this.save.unlockNextChapter(chapter);
+  }
+
   continueFromMenu(): boolean {
     this.suppressHeldInput();
     this.prologue.active = false;
     this.suffolk.active = false;
     const snapshot = this.save.loadSave(true);
-    if (!snapshot || snapshot.campaign.completed === true) {
-      refreshSaveRuntime(this.state, this.save);
+    if (!snapshot) {
+      refreshSaveRuntime(this.state, this.save, !this.previewMissions);
       return false;
     }
-    if (!applySave(this.state, snapshot)) {
-      refreshSaveRuntime(this.state, this.save);
+    if (snapshot.campaign.completed === true) {
+      if (snapshot.mission_id !== MISSION_ID_PIAVE || !advanceToSegunda(this.state, this.save, snapshot)) {
+        return false;
+      }
+    } else if (!applySave(this.state, snapshot)) {
+      refreshSaveRuntime(this.state, this.save, !this.previewMissions);
       return false;
     }
-    refreshSaveRuntime(this.state, this.save);
+    this.campaignBeforeReplay = null;
+    refreshSaveRuntime(this.state, this.save, !this.previewMissions);
     this.state.mission.paused = false;
+    if (snapshot.mission_id === MISSION_ID_SUFFOLK && snapshot.checkpoint_id === 'suffolk_takeoff' &&
+        snapshot.progress?.phase === 'SUFFOLK_FINAL') {
+      this.launchSuffolk();
+      return true;
+    }
+    if (this.isSegundaChapter()) {
+      if (snapshot.checkpoint_id === SEGUNDA_DEBRIEF.id) {
+        consumePendingCheckpoint(this.state);
+        this.segunda.start(this.state);
+        this.showSegundaDebrief('complete', null, snapshot.player.health);
+        return true;
+      }
+      const id = this.state.mission.pendingCheckpointId;
+      this.setSegundaCheckpoint(getChapterCheckpointById(id) ?? SEGUNDA_TAKEOFF);
+    }
     this.state.mission.screen = 'briefing';
+    if (snapshot.mission_id === MISSION_ID_PIAVE && snapshot.progress?.phase === 'RETURN_TO_BASE' &&
+        snapshot.campaign.completed !== true) this.launchMission();
+    return true;
+  }
+
+  advanceFromPiaveDebrief(): boolean {
+    const m = this.state.mission;
+    if (this.isReplay || getChapter(this.state) !== MISSION_ID_PIAVE || m.screen !== 'debrief' ||
+        m.state !== 'DEBRIEFING' || this.debrief?.outcome !== 'debrief' || isCampaignOver(this.state)) {
+      return false;
+    }
+    if (!advanceToSegunda(this.state, this.save)) return false;
+    this.setSegundaCheckpoint(SEGUNDA_TAKEOFF);
+    m.screen = 'briefing';
+    this.suppressHeldInput();
     return true;
   }
 
@@ -363,11 +492,19 @@ export class MissionSession {
     this.suppressHeldInput();
     const m = this.state.mission;
     if (m.screen === 'briefing') clearPendingCheckpoint(this.state);
+    if (this.isSegundaChapter()) this.combat.explosions.length = 0;
     if (getChapter(this.state) === MISSION_ID_PROLOGUE) this.prologue.active = false;
     if (getChapter(this.state) === MISSION_ID_SUFFOLK) this.suffolk.active = false;
+    if (this.campaignBeforeReplay) {
+      const { chapter, mission } = this.campaignBeforeReplay;
+      const { invertPitch, simTimeMs, touchAssist } = m;
+      setChapter(this.state, chapter);
+      Object.assign(m, mission, { invertPitch, simTimeMs, touchAssist });
+      this.campaignBeforeReplay = null;
+    }
     m.paused = false;
     m.screen = 'menu';
-    refreshSaveRuntime(this.state, this.save);
+    refreshSaveRuntime(this.state, this.save, !this.previewMissions);
   }
 
   // ----- pause menu -----
@@ -376,11 +513,15 @@ export class MissionSession {
     this.suppressHeldInput();
     this.prologue.suppressHeldInput();
     this.suffolk.suppressHeldInput();
+    const defenses = this.isSegundaChapter() ? this.segunda.defenses : undefined;
+    if (defenses) defenses.playerHit = null;
   }
 
   pause(): boolean {
     const m = this.state.mission;
+    if (this.state.player.isDead) return false;
     if (m.screen !== 'mission' || m.paused) return false;
+    if (this.isSegundaChapter() && (this.respawnTimerSec > 0 || this.segunda.phase === 'memory')) return false;
     if (this.prologue.isFlashbackActive()) return false;
     m.paused = true;
     this.suppressPausedInput();
@@ -397,7 +538,9 @@ export class MissionSession {
 
   togglePause(): boolean {
     const m = this.state.mission;
+    if (this.state.player.isDead) return false;
     if (m.screen !== 'mission') return false;
+    if (this.isSegundaChapter() && (this.respawnTimerSec > 0 || this.segunda.phase === 'memory')) return false;
     m.paused = !m.paused;
     this.suppressPausedInput();
     return m.paused;
@@ -407,13 +550,16 @@ export class MissionSession {
   tickMissionClock(frameMs: number): void {
     const m = this.state.mission;
     if (m.screen !== 'mission' || m.paused) return;
+    if (this.isSegundaChapter() && (this.respawnTimerSec > 0 || this.segunda.phase === 'memory')) return;
     m.missionTimeMs += Math.max(0, frameMs);
   }
 
   /** Manual restart from the pause menu: never writes saves or counts a death. */
   restartCheckpointFromPause(): boolean {
     const m = this.state.mission;
+    if (this.state.player.isDead) return false;
     if (m.screen !== 'mission') return false;
+    if (this.isSegundaChapter()) return this.respawnTimerSec <= 0 && this.beginSegundaFlight(this.segundaRetry);
     m.paused = false;
     if (getChapter(this.state) === MISSION_ID_PROLOGUE) {
       this.prologue.restartApproach(this.state);
@@ -424,17 +570,19 @@ export class MissionSession {
     if (getChapter(this.state) === MISSION_ID_SUFFOLK) {
       this.suffolk.restartCheckpointFromSaved(this.state);
       this.suppressHeldInput();
-      this.updateCheckpointHud({ id: 'suffolk_takeoff', displayName: 'Decolagem — Suffolk Field' });
+      this.updateCheckpointHud({ id: 'suffolk_takeoff', displayName: m.checkpointLabel });
       return true;
     }
-    if (m.campaignStarted) {
-      const snapshot = this.save.loadSave(true);
-      if (snapshot) {
-        const def = CheckpointRegistry.getById(snapshot.checkpoint_id);
-        if (def && def.enabled) {
-          this.applyCheckpoint(def, snapshot, { showBanner: true, clearRadio: true });
-          return true;
-        }
+    if (this.flow.state === 'RETURN_TO_BASE') {
+      this.restartPiaveFinal();
+      return true;
+    }
+    const checkpoint = this.isReplay ? this.piaveCheckpoint : m.campaignStarted ? this.save.loadSave(true) : null;
+    if (checkpoint) {
+      const def = CheckpointRegistry.getById(checkpoint.checkpoint_id);
+      if (def && def.enabled) {
+        this.applyCheckpoint(def, checkpoint, { showBanner: true, clearRadio: true });
+        return true;
       }
     }
     const current = m.checkpointId ? CheckpointRegistry.getById(m.checkpointId) : null;
@@ -446,33 +594,54 @@ export class MissionSession {
 
   returnToMenuFromPause(): void {
     const m = this.state.mission;
-    if (m.screen !== 'mission') return;
+    if (m.screen !== 'mission' || this.state.player.isDead) return;
     m.paused = false;
     this.returnToMenu();
   }
 
   organizeSquadronFromGameOver(): void {
+    if (this.state.mission.screen === 'mission' && this.state.player.isDead) return;
     this.suppressHeldInput();
     const chapter = getChapter(this.state);
+    if (this.isReplay) {
+      this.prepareChapterReplay(chapter);
+      return;
+    }
     this.prologue.active = false;
     this.suffolk.active = false;
-    startCampaign(
-      this.state,
-      chapter === MISSION_ID_PROLOGUE
-        ? MISSION_ID_PROLOGUE
-        : chapter === MISSION_ID_SUFFOLK
-          ? MISSION_ID_SUFFOLK
-          : MISSION_ID_PIAVE,
-    );
-    refreshSaveRuntime(this.state, this.save);
+    startCampaign(this.state, chapter);
+    refreshSaveRuntime(this.state, this.save, !this.previewMissions);
     this.state.mission.screen = 'briefing';
   }
 
   retryMissionFromDebrief(): void {
+    if (this.state.mission.screen === 'mission' && this.state.player.isDead) return;
     this.suppressHeldInput();
-    startCampaign(this.state);
-    refreshSaveRuntime(this.state, this.save);
-    this.state.mission.screen = 'briefing';
+    if (this.isSegundaChapter()) {
+      if (this.state.mission.screen === 'debrief' && !isCampaignOver(this.state)) {
+        if (this.segundaDebrief?.outcome === 'complete') {
+          const status = this.segundaLaunchStatus;
+          if (!canLaunchSegunda(status)) return;
+          this.prepareChapterReplay(MISSION_ID_SEGUNDA);
+          this.beginSegundaFlight(null, status, SEGUNDA_TAKEOFF);
+        } else {
+          this.beginSegundaFlight(this.segundaRetry);
+        }
+      }
+      return;
+    }
+    this.prepareChapterReplay(getChapter(this.state));
+  }
+
+  restartSegundaFromDebrief(): boolean {
+    const m = this.state.mission;
+    if (!this.isSegundaChapter() || m.screen !== 'debrief' || !this.segundaRetry ||
+        this.segundaDebrief?.outcome === 'complete') return false;
+    if (!this.beginSegundaFlight(null, this.segundaLaunchStatus, SEGUNDA_TAKEOFF)) return false;
+    m.deathsAtCheckpoint = 0;
+    saveCheckpoint(this.state, this.save, SEGUNDA_TAKEOFF.id);
+    this.updateCheckpointHud(SEGUNDA_TAKEOFF);
+    return true;
   }
 
   isPrologueChapter(): boolean {
@@ -487,6 +656,11 @@ export class MissionSession {
   completePrologueFlashback(): boolean {
     const ok = this.prologue.completeFlashback(this.state);
     if (ok) {
+      if (this.isReplay) {
+        this.unlockAfterReplay(MISSION_ID_PROLOGUE);
+        this.returnToMenu();
+        return true;
+      }
       this.suppressHeldInput();
       this.updateCheckpointHud({ id: 'suffolk_briefing', displayName: 'Briefing — Suffolk Field' });
       this.emit({ type: 'ui_confirm' });
@@ -517,6 +691,10 @@ export class MissionSession {
   /** Suffolk debrief -> Piave briefing: writes the campaign boundary once (mission_id piave, piave_briefing). */
   completeSuffolkDebrief(): boolean {
     if (getChapter(this.state) !== MISSION_ID_SUFFOLK || this.state.mission.screen !== 'debrief') return false;
+    if (this.isReplay) {
+      this.returnToMenu();
+      return true;
+    }
     const m = this.state.mission;
     m.state = 'PIAVE_BRIEFING';
     m.stateLabel = getStateLabel('PIAVE_BRIEFING');
@@ -526,7 +704,7 @@ export class MissionSession {
     if (m.campaignStarted) {
       const ok = persistChapterBoundary(this.state, this.save, MISSION_ID_PIAVE, 'piave_briefing');
       if (!ok) setChapter(this.state, MISSION_ID_PIAVE);
-      refreshSaveRuntime(this.state, this.save);
+      refreshSaveRuntime(this.state, this.save, !this.previewMissions);
     } else {
       setChapter(this.state, MISSION_ID_PIAVE);
     }
@@ -534,6 +712,181 @@ export class MissionSession {
     m.paused = false;
     this.emit({ type: 'ui_confirm' });
     return true;
+  }
+
+  isSegundaChapter(): boolean {
+    return getChapter(this.state) === MISSION_ID_SEGUNDA;
+  }
+
+  private setSegundaCheckpoint(def: CheckpointDef): void {
+    const m = this.state.mission;
+    m.state = def.state;
+    m.stateLabel = getStateLabel(def.state);
+    m.checkpointId = def.id;
+    m.checkpointLabel = def.displayName;
+    this.updateCheckpointHud(def);
+  }
+
+  get segundaLaunchStatus(): SegundaLaunchStatus {
+    return this.getSegundaLaunchStatus?.() ?? 'unconfigured';
+  }
+
+  private beginSegundaFlight(
+    retry: SegundaRetry | null,
+    status = this.segundaLaunchStatus,
+    def = getChapterCheckpointById(this.state.mission.checkpointId) ?? SEGUNDA_TAKEOFF,
+    freshSortie = false,
+    legacyApproach = false,
+  ): boolean {
+    if (!canLaunchSegunda(status)) return false;
+    const m = this.state.mission;
+    this.segundaRetry = retry;
+    this.suppressHeldInput();
+    this.debrief = null;
+    this.segundaDebrief = null;
+    this.segundaPilotLost = false;
+    this.respawnTimerSec = 0;
+    this.combat.explosions.length = 0;
+    m.missionTimeMs = 0;
+    m.screen = 'mission';
+    m.paused = false;
+    const entry = def.id === SEGUNDA_FINAL.id ? 'final' : def.id === SEGUNDA_TAKEOFF.id ? 'takeoff'
+      : legacyApproach ? 'rail' : 'search';
+    this.segunda.start(this.state, status === 'ready', retry, entry, freshSortie);
+    if (retry && !this.segunda.hasEnoughAmmo(this.state.player.ammo)) {
+      return this.beginSegundaFlight(null, status, SEGUNDA_TAKEOFF);
+    }
+    this.setSegundaCheckpoint(def);
+    return true;
+  }
+
+  private launchSegunda(): void {
+    const status = this.segundaLaunchStatus;
+    if (!canLaunchSegunda(status)) return;
+    const snapshot = consumePendingCheckpoint(this.state);
+    if (!snapshot) startMission(this.state);
+    const def = getChapterCheckpointById(snapshot?.checkpoint_id ?? '') ?? SEGUNDA_TAKEOFF;
+    const atApproach = def.id === SEGUNDA_APPROACH.id;
+    const retry = snapshot ? parseSegundaRetry(snapshot.flags.segunda_retry, atApproach) : null;
+    this.beginSegundaFlight(retry, status, def, true, atApproach && !!snapshot && !retry);
+    if (!snapshot && this.state.mission.campaignStarted) this.saveSegundaCheckpoint(def);
+  }
+
+  private showSegundaDebrief(outcome: SegundaDebriefView['outcome'], stops: number | null, health: number): void {
+    this.segundaDebrief = {
+      outcome,
+      stopped: outcome === 'complete',
+      stops: this.segunda.train.identified || this.segunda.westTrain.identified ? stops : null,
+      discoveredAll: this.segunda.westTrain.identified,
+      integrityPct: Math.round(health / this.state.player.maxHealth * 100),
+      lossCause: outcome === 'crashed' ? this.segunda.fatalImpact?.cause : undefined,
+      pilotLost: outcome === 'crashed' && this.segundaPilotLost,
+      retrySearch: !this.segunda.atPisa && (!this.segunda.train.identified ||
+        (this.segunda.requiredStops === 1 && !this.segunda.westTrain.identified)),
+    };
+    this.state.mission.screen = 'debrief';
+    this.suppressHeldInput();
+    if (outcome === 'complete') this.setSegundaCheckpoint(SEGUNDA_DEBRIEF);
+  }
+
+  private beginSegundaCrash(): void {
+    const impact = this.segunda.fatalImpact;
+    if (!impact) return;
+    this.queuePlayerExplosion(impact.pos);
+    this.respawnTimerSec = MISSION_FLOW_CONFIG.respawnDelaySec;
+    this.segundaPilotLost = checkpointDeath(this.state);
+    if (this.segunda.defenses && this.segundaRetry && this.segunda.hasEnoughAmmo(this.state.player.ammo)) {
+      this.segundaRetry = this.segunda.captureRetry(this.state.player.ammo);
+    }
+    persistDeathState(this.state, this.save, this.segundaRetry);
+    const def = getChapterCheckpointById(this.state.mission.checkpointId);
+    if (def) this.updateCheckpointHud(def);
+  }
+
+  private finishSegundaCrash(): void {
+    this.showSegundaDebrief('crashed', this.segunda.requiredStops, 0);
+    if (isCampaignOver(this.state)) {
+      this.state.mission.screen = 'game_over';
+      this.emit({ type: 'game_over' });
+    }
+  }
+
+  private saveSegundaCheckpoint(def: CheckpointDef): void {
+    this.state.mission.deathsAtCheckpoint = 0;
+    const flags = this.segundaRetry ? { segunda_retry: this.segundaRetry } : undefined;
+    saveCheckpoint(this.state, this.save, def.id, null, { flags });
+    this.setSegundaCheckpoint(def);
+  }
+
+  observeSegundaCargo(id: SegundaTrainId, visible: boolean): void {
+    const m = this.state.mission;
+    if (m.screen !== 'mission' || m.paused || !this.isSegundaChapter()) {
+      this.segunda.clearLook();
+      return;
+    }
+    const before = this.segunda.searchTarget;
+    this.segunda.observeCargo(id, visible, m.simTimeMs / 1000);
+    if (before && !this.segunda.searchTarget) this.storeSegundaProgress();
+  }
+
+  private storeSegundaProgress(): void {
+    if (!this.segunda.hasEnoughAmmo(this.state.player.ammo)) return;
+    this.segundaRetry = this.segunda.captureRetry(this.state.player.ammo);
+    persistSegundaProgress(this.state, this.save, this.segundaRetry);
+  }
+
+  private stepSegunda(dt: number, input: FlightInput): void {
+    const atPisa = this.segunda.atPisa;
+    const priorStops = this.segunda.requiredStops;
+    const mountDisabled = this.segunda.defenses?.wagon.disabled;
+    const crossingDisabled = this.segunda.defenses?.crossing.disabled;
+    const priorHealth = this.state.player.health;
+    this.segunda.step(this.state, input, dt);
+    if (atPisa !== this.segunda.atPisa) {
+      if (this.segunda.atPisa) {
+        this.segundaRetry = this.segunda.captureRetry(this.state.player.ammo);
+        this.saveSegundaCheckpoint(SEGUNDA_FINAL);
+      } else {
+        this.suppressHeldInput();
+        if (this.segunda.defenses) this.segundaRetry = this.segunda.captureRetry(this.state.player.ammo);
+        this.saveSegundaCheckpoint(SEGUNDA_APPROACH);
+      }
+    }
+    for (const event of this.segunda.events) {
+      if (event.type === 'volley') this.emit({ type: 'volley' });
+      if (event.type === 'flak_fire') {
+        this.emit({
+          type: 'segunda_flak_fire', source: event.source, pos: event.pos,
+          distance: distVec3(this.state.player.pos, event.pos),
+        });
+      }
+    }
+    const stops = this.segunda.requiredStops;
+    if (stops > 0 && this.state.mission.checkpointId === SEGUNDA_APPROACH.id && this.segunda.hasEnoughAmmo(this.state.player.ammo)) {
+      this.segundaRetry = this.segunda.captureRetry(this.state.player.ammo);
+      this.saveSegundaCheckpoint(SEGUNDA_RETRY);
+    } else if (!this.segunda.atPisa && this.segunda.defenses &&
+        (stops > priorStops || mountDisabled !== this.segunda.defenses.wagon.disabled ||
+          crossingDisabled !== this.segunda.defenses.crossing.disabled)) {
+      this.storeSegundaProgress();
+    }
+    const health = this.state.player.health;
+    if (health > 0 && health < priorHealth) this.emit({ type: 'explosion', kind: 'flak_hit' });
+    switch (this.segunda.phase) {
+      case 'crashed':
+        this.beginSegundaCrash();
+        break;
+      case 'escaped':
+      case 'empty':
+        this.showSegundaDebrief(this.segunda.phase, stops, health);
+        break;
+      case 'complete':
+        reportObjective(this.state, SEGUNDA_EXIT_OBJECTIVE);
+        saveCheckpoint(this.state, this.save, SEGUNDA_DEBRIEF.id);
+        this.showSegundaDebrief('complete', stops, health);
+        this.emit({ type: 'mission_complete', chapter: MISSION_ID_SEGUNDA });
+        break;
+    }
   }
 
   private launchSuffolk(): void {
@@ -554,14 +907,19 @@ export class MissionSession {
       restorePhase,
       writeSave: true,
     });
-    this.updateCheckpointHud({ id: 'suffolk_takeoff', displayName: 'Decolagem — Suffolk Field' });
+    this.updateCheckpointHud({ id: 'suffolk_takeoff', displayName: m.checkpointLabel });
   }
 
   launchMission(): void {
+    if (this.state.mission.screen === 'mission' && this.state.player.isDead) return;
     const m = this.state.mission;
+    const chapter = getChapter(this.state);
+    if (chapter === MISSION_ID_SEGUNDA) {
+      if (m.screen === 'briefing') this.launchSegunda();
+      return;
+    }
     this.suppressHeldInput();
     m.paused = false;
-    const chapter = getChapter(this.state);
     if (chapter === MISSION_ID_PROLOGUE) {
       this.launchPrologue();
       return;
@@ -576,6 +934,7 @@ export class MissionSession {
       const def = CheckpointRegistry.getById(pendingId);
       if (def && def.enabled && pendingSnapshot) {
         m.screen = 'mission';
+        this.piaveCheckpoint = pendingSnapshot;
         this.applyCheckpoint(def, pendingSnapshot, { showBanner: true, clearRadio: true });
       } else if (pendingId === 'piave_briefing') {
         // Campaign handoff save from Suffolk: Piave briefing launch starts a clean takeoff.
@@ -588,7 +947,7 @@ export class MissionSession {
     this.cleanStartFromTakeoff();
   }
 
-  // QA/debug direct run: never touches save storage, campaignStarted stays false.
+  // QA direct runs can read the saved checkpoint on death, but cannot write it.
   beginDirectMission(): void {
     const m = this.state.mission;
     this.suppressHeldInput();
@@ -617,20 +976,25 @@ export class MissionSession {
 
   private cleanStartFromTakeoff(): void {
     const m = this.state.mission;
+    this.piaveCheckpoint = null;
     startMission(this.state);
     const def = CheckpointRegistry.getById('takeoff')!;
     this.applyCheckpoint(def, null, { showBanner: false, clearRadio: true });
     m.screen = 'mission';
     showBanner(this.flow, BANNER_MISSION_START.title, BANNER_MISSION_START.text);
     playRadio(this.flow, RADIO_LINES.takeoff);
-    if (m.campaignStarted) {
+    if (m.campaignStarted || this.isReplay) {
       this.persistCheckpoint('takeoff');
     }
     this.updateCheckpointHud(def);
   }
 
-  private writeProgressCheckpoint(def: CheckpointDef, progress: SaveProgressV1): boolean {
-    const ok = saveCheckpoint(this.state, this.save, def.id, progress);
+  private writeProgressCheckpoint(def: CheckpointDef, progress: SaveProgressV1, preserveDeaths = false): boolean {
+    const flags = { loadout: { ammo: this.state.player.ammo, bombs: this.combat.bombsRemaining,
+      health: this.combat.pillars.map(p => p.health) } };
+    this.piaveCheckpoint = buildSnapshot(this.state, def, this.save.nowSeconds(), progress);
+    this.piaveCheckpoint.flags = flags;
+    const ok = !this.isReplay && saveCheckpoint(this.state, this.save, def.id, progress, { preserveDeaths, flags });
     const label = progress.phase === def.state ? def.displayName : getStateLabel(progress.phase);
     this.state.mission.checkpointId = def.id;
     this.state.mission.checkpointLabel = label;
@@ -639,15 +1003,15 @@ export class MissionSession {
     return ok;
   }
 
-  /** Autosave wrapper: campaign.start.deaths = 0 is applied inside saveCheckpoint. */
   private persistCheckpoint(id: CheckpointId): boolean {
     const progress = this.captureProgress();
     this.savedProgressSignature = progressSignature(progress);
-    if (!isBridgeDestroyed(this.combat) && !isMissionWinnable(this.combat, this.state.player)) {
+    if (!this.canResumePiave()) {
       return false;
     }
     const def = CheckpointRegistry.getById(id);
     if (!def) return false;
+    if (this.isReplay) this.state.mission.deathsAtCheckpoint = 0;
     return this.writeProgressCheckpoint(def, progress);
   }
 
@@ -656,20 +1020,20 @@ export class MissionSession {
     const m = this.state.mission;
     const progress = this.captureProgress();
     this.savedProgressSignature = progressSignature(progress);
-    if (!m.campaignStarted) return false;
-    if (!isBridgeDestroyed(this.combat) && !isMissionWinnable(this.combat, this.state.player)) {
+    if (!m.campaignStarted && !this.isReplay) return false;
+    if (!this.canResumePiave()) {
       return false;
     }
     const current = m.checkpointId ? CheckpointRegistry.getById(m.checkpointId) : null;
     const def =
       current && current.enabled && current.savable ? current : CheckpointRegistry.getById('takeoff');
     if (!def) return false;
-    return this.writeProgressCheckpoint(def, progress);
+    return this.writeProgressCheckpoint(def, progress, def.id === m.checkpointId);
   }
 
   private maybeAutosaveProgress(): void {
     const m = this.state.mission;
-    if (!m.campaignStarted || m.screen !== 'mission' || this.state.player.isDead) return;
+    if ((!m.campaignStarted && !this.isReplay) || m.screen !== 'mission' || this.state.player.isDead) return;
     const progress = this.captureProgress();
     if (progressSignature(progress) === this.savedProgressSignature) return;
     this.persistProgress();
@@ -783,12 +1147,16 @@ export class MissionSession {
     }
     const airborne = phasePose ? phasePose.airborne : def.spawnAirborne;
     this.applyPlayerSpawnAt(player, def, pos, rot, speed, health, airborne);
+    this.piaveFinalSaved = phase === 'RETURN_TO_BASE' && snapshot !== null;
+    if (phase === 'RETURN_TO_BASE') this.configurePiaveFinal();
     snapshotPlayerPrevious(player);
 
     if (def.restoreFlags.objectives && snapshot) {
       restoreObjectives(state, snapshot.objectives);
+      if (this.isReplay || options.restoreScore) m.score = snapshot.campaign.score;
     }
     if (progress) applyMissionProgress(this.combat, progress, phase);
+    restoreLoadout(snapshot?.flags.loadout, player, this.combat, this.combat.pillars, TARGETS_CONFIG.pillarHealth);
 
     clearBanner(this.flow);
     if (options.clearRadio) clearRadio(this.flow);
@@ -809,7 +1177,8 @@ export class MissionSession {
     restoreDiscovery(this.flow, this.combat, phase);
     this.flow.wingFlakCuePlayed = this.flow.discovered.flak;
     applyMissionState(state, phase);
-    syncWingmenToCheckpoint(this.combat.wingmen, state, phase);
+    if (phase === 'RETURN_TO_BASE') this.clearPiaveReturnThreats();
+    else syncWingmenToCheckpoint(this.combat.wingmen, state, phase);
 
     const label = phase === def.state ? def.displayName : getStateLabel(phase);
     m.checkpointId = def.id;
@@ -821,9 +1190,52 @@ export class MissionSession {
       showBanner(this.flow, 'CHECKPOINT', label);
     }
     this.suppressHeldInput();
-    this.ensureWinnableAfterRestore();
+    if (snapshot && !this.canResumePiave()) {
+      this.piaveCheckpoint = null;
+      initObjectives(state);
+      this.launchFallbackTakeoffWithCheckpointBanner();
+      return;
+    }
     this.markProgressSaved();
     this.updateCheckpointHud({ ...def, displayName: label });
+  }
+
+  private configurePiaveFinal(): void {
+    const player = this.state.player;
+    player.throttle = PIAVE_RETURN.final.throttle;
+    player.crashGraceTimer = 0;
+    player.velocity.y = Math.sin(PIAVE_RETURN.final.pitch * Math.PI / 180) * player.speed;
+    player.velocity.z = -Math.cos(PIAVE_RETURN.final.pitch * Math.PI / 180) * player.speed;
+    this.flow.runwayReturn = { phase: 'final', circuitLeg: 0 };
+    for (const wingman of this.combat.wingmen) wingman.active = false;
+    this.piaveRunwaySpawnRevision += 1;
+  }
+
+  private clearPiaveReturnThreats(): void {
+    clearProjectiles(this.combat);
+    this.combat.attackStarted = false;
+    this.combat.shakeIntensity = 0;
+    this.combat.hitMarkerSec = 0;
+    if (this.combat.fighter.alive) this.combat.fighter.active = false;
+  }
+
+  private restartPiaveFinal(): void {
+    const m = this.state.mission;
+    const def = CheckpointRegistry.getById(m.checkpointId) ?? CheckpointRegistry.getById('takeoff')!;
+    const pose = getPhaseRespawn('RETURN_TO_BASE');
+    const player = this.state.player;
+    this.applyPlayerSpawnAt(player, def, pose.position, pose.rotationDeg, pose.speed, player.maxHealth, pose.airborne);
+    this.configurePiaveFinal();
+    this.clearPiaveReturnThreats();
+    this.combat.bombsRemaining = BOMB_CONFIG.count;
+    restoreLoadout(this.piaveCheckpoint?.flags.loadout, player, this.combat, this.combat.pillars, TARGETS_CONFIG.pillarHealth);
+    this.combat.explosions.length = 0;
+    this.clearOutOfBounds();
+    clearRadio(this.flow);
+    this.suppressHeldInput();
+    this.respawnTimerSec = 0;
+    m.paused = false;
+    this.updateCheckpointHud({ id: def.id, displayName: getStateLabel('RETURN_TO_BASE') });
   }
 
   private clearOutOfBounds(): void {
@@ -935,12 +1347,16 @@ export class MissionSession {
 
   // ----- fixed-step simulation -----
 
-  step(dt: number, input: FlightInput): void {
+  step(dt: number, input: FlightInput, startSpotterRecon?: () => boolean): void {
     const state = this.state;
     const player = state.player;
     const m = state.mission;
 
-    if (m.paused || m.screen === 'out_of_ordnance') return;
+    if (m.paused || m.screen === 'out_of_ordnance' || (this.isSegundaChapter() && m.screen !== 'mission')) return;
+    if (this.isSegundaChapter() && this.segunda.phase === 'memory') {
+      this.stepSegunda(dt, input);
+      return;
+    }
     snapshotPlayerPrevious(player);
     m.simTimeMs += dt * 1000;
     if (m.rngSeed !== this.rngSeed) {
@@ -952,16 +1368,34 @@ export class MissionSession {
     this.prevReset = input.reset;
     if (m.screen !== 'mission') return;
 
+    if (this.isSegundaChapter()) {
+      if (this.respawnTimerSec > 0) {
+        stepExplosions(this.combat, dt);
+        this.respawnTimerSec = Math.max(0, this.respawnTimerSec - dt);
+        if (this.respawnTimerSec === 0) this.finishSegundaCrash();
+      } else if (resetPressed) this.beginSegundaFlight(this.segundaRetry);
+      else this.stepSegunda(dt, input);
+      return;
+    }
+
     if (getChapter(this.state) === MISSION_ID_PROLOGUE) {
       this.prologue.step(this.state, input, dt);
+      this.checkTrainingOrdnance(this.prologue);
       for (const ev of this.prologue.takeEvents()) {
         this.events.length < MAX_QUEUED_EVENTS ? this.events.push(ev) : undefined;
       }
       return;
     }
     if (getChapter(this.state) === MISSION_ID_SUFFOLK) {
+      const previousLabel = m.checkpointLabel;
+      const previousDeaths = m.deathsAtCheckpoint;
       this.suffolk.step(this.state, input, dt);
+      this.checkTrainingOrdnance(this.suffolk);
+      if (m.checkpointLabel !== previousLabel || m.deathsAtCheckpoint !== previousDeaths) {
+        this.updateCheckpointHud({ id: 'suffolk_takeoff', displayName: m.checkpointLabel });
+      }
       for (const ev of this.suffolk.takeEvents()) {
+        if (ev.type === 'mission_complete') this.unlockAfterReplay(MISSION_ID_SUFFOLK);
         this.events.length < MAX_QUEUED_EVENTS ? this.events.push(ev) : undefined;
       }
       return;
@@ -978,7 +1412,11 @@ export class MissionSession {
       return;
     }
 
-    if (resetPressed) this.resetAircraftToPhaseSpawn();
+    const returning = this.flow.state === 'RETURN_TO_BASE';
+    if (resetPressed) {
+      this.resetAircraftToPhaseSpawn();
+      if (returning) return;
+    }
 
     if (!input.fire) this.fireLatch = true;
     if (!input.bomb) this.bombLatch = true;
@@ -989,7 +1427,10 @@ export class MissionSession {
     const effectiveInput: FlightInput = m.invertPitch
       ? { ...gatedInput, pitch: gatedInput.pitch === 0 ? 0 : -gatedInput.pitch }
       : gatedInput;
+    const homeLeg = returning && this.flow.runwayReturn.phase === 'final' && player.pos.z > PIAVE_FINAL_ENTRY_Z;
     const result = stepPlayerFlight(player, effectiveInput, dt, {
+      runway: (returning && !homeLeg) || (this.flow.state === 'TAKEOFF' && player.isOnGround)
+        ? PIAVE_RETURN.runway : undefined,
       groundY: GROUND_Y,
       groundHeightAt: samplePoValleyHeight,
       invincible: m.invincible,
@@ -998,6 +1439,17 @@ export class MissionSession {
     if (result.crashed) this.crashPlayer('ground');
     if (player.isDead) return;
     if (this.updateOutOfBounds(dt)) return;
+
+    if (returning) {
+      stepWingmen(this.combat.wingmen, state, this.flow.state, dt, samplePoValleyHeight);
+      const next = homeLeg ? 'final' : stepRunwayReturn(PIAVE_RETURN, this.flow.runwayReturn, player, result);
+      if (next !== 'complete') this.flow.runwayReturn.phase = next;
+      stepExplosions(this.combat, dt);
+      const flowResult = stepMissionFlow(this.flow, state, this.combat, dt, next === 'complete');
+      if (flowResult.transition === 'DEBRIEFING') this.finishMission();
+      this.collectStepEvents(this.combat.nextEventId);
+      return;
+    }
 
     if (this.flow.state === 'GERMAN_RESPONSE' && !this.combat.attackStarted) {
       this.combat.attackStarted = true;
@@ -1032,19 +1484,32 @@ export class MissionSession {
       this.onFlowTransition(flowResult.transition);
     }
     stepWingmen(this.combat.wingmen, state, this.flow.state, dt, samplePoValleyHeight);
-
-    this.maybeAutosaveProgress();
-    this.checkOrdnanceDepleted();
+    if (flowResult.transition !== 'RETURN_TO_BASE') {
+      this.maybeAutosaveProgress();
+      this.checkOrdnanceDepleted();
+    }
+    if (flowResult.transition === 'SUPPRESS_DEFENSES' && m.screen === 'mission' &&
+        !player.isDead && startSpotterRecon?.()) useSpotterRadio(this.flow);
     this.collectStepEvents(eventIdBefore);
+  }
+
+  private checkTrainingOrdnance(runtime: PrologueRuntime | SuffolkRuntime): void {
+    const { mission, player } = this.state;
+    const { playerBullets, bombs } = runtime.combat;
+    if (mission.screen === 'mission' && !player.isDead && !runtime.hasEnoughOrdnance(player.ammo) &&
+        !playerBullets.items.some(b => b.active) && !bombs.items.some(b => b.active)) this.failOrdnance();
   }
 
   private checkOrdnanceDepleted(): void {
     const m = this.state.mission;
     const player = this.state.player;
     if (m.screen !== 'mission' || player.isDead) return;
-    if (isBridgeDestroyed(this.combat)) return;
-    if (hasLivePlayerProjectiles(this.combat)) return;
-    if (isMissionWinnable(this.combat, player)) return;
+    if (hasLivePlayerProjectiles(this.combat) || this.canResumePiave()) return;
+    this.failOrdnance();
+  }
+
+  private failOrdnance(): void {
+    const m = this.state.mission;
     this.suppressHeldInput();
     m.paused = false;
     m.screen = 'out_of_ordnance';
@@ -1054,25 +1519,36 @@ export class MissionSession {
 
   private onFlowTransition(next: MissionState): void {
     const m = this.state.mission;
-    const def = CheckpointRegistry.getEnabledByState(next);
-    if (def && def.savable && m.campaignStarted) {
-      if (this.persistCheckpoint(def.id) && this.flow.banner?.title !== 'MISSÃO CUMPRIDA') {
-        showBanner(this.flow, 'Checkpoint', '', CHECKPOINT_NOTICE_SEC);
+    if (next === 'RETURN_TO_BASE') {
+      this.flow.runwayReturn = { phase: 'final', circuitLeg: 0 };
+      this.clearPiaveReturnThreats();
+      this.state.player.crashGraceTimer = 0;
+      m.deathsAtCheckpoint = 0;
+      m.checkpointLabel = getStateLabel(next);
+      this.piaveFinalSaved = this.persistProgress();
+      if (!m.campaignStarted) {
+        this.updateCheckpointHud({ id: m.checkpointId || 'takeoff', displayName: m.checkpointLabel });
       }
-    } else if (next !== 'DEBRIEFING' && m.campaignStarted) {
+      return;
+    }
+    const def = CheckpointRegistry.getEnabledByState(next);
+    if (def && def.savable && (m.campaignStarted || this.isReplay)) {
+      if (this.persistCheckpoint(def.id)) showBanner(this.flow, 'Checkpoint', '', CHECKPOINT_NOTICE_SEC);
+    } else if (m.campaignStarted || this.isReplay) {
       this.persistProgress();
     }
-    if (next === 'DEBRIEFING') this.finishMission();
   }
 
   private finishMission(): void {
     const m = this.state.mission;
     completeMission(this.state);
+    clearRadio(this.flow);
     this.debrief = this.buildDebrief('debrief');
     m.paused = false;
     m.screen = 'debrief';
     this.suppressHeldInput();
     this.emit({ type: 'mission_complete' });
+    this.unlockAfterReplay(MISSION_ID_PIAVE);
     if (m.campaignStarted) {
       persistMissionComplete(this.state, this.save, this.captureProgress());
       this.updateCheckpointHud(CheckpointRegistry.getById(m.checkpointId));
@@ -1130,14 +1606,29 @@ export class MissionSession {
     if (player.health <= 0) this.crashPlayer('damage');
   }
 
-  crashPlayer(_reason: CrashReason): void {
+  private queuePlayerExplosion(pos: Vec3): void {
+    this.lastExplosionId = Math.max(this.lastExplosionId, this.combat.nextEventId);
+    pushExplosion(this.combat, 'player', pos);
+    this.emit({ type: 'player_crash' });
+  }
+
+  crashPlayer(reason: CrashReason): void {
     const state = this.state;
     const player = state.player;
     const m = state.mission;
     if (player.isDead) return;
 
+    if (this.isSegundaChapter()) {
+      if (m.screen === 'mission') {
+        this.segunda.crash(state, reason === 'ground' ? 'ground' : 'other');
+        this.beginSegundaCrash();
+      }
+      return;
+    }
+
     player.health = 0;
     player.isDead = true;
+    m.paused = false;
     this.combat.stats.minIntegrityPct = 0;
     player.crashGraceTimer = 0;
     player.velocity.x = 0;
@@ -1147,24 +1638,24 @@ export class MissionSession {
     player.rollRate = 0;
     this.suppressHeldInput();
     this.clearOutOfBounds();
-    if (_reason !== 'boundary') {
+    if (reason !== 'boundary') {
       this.pendingBoundaryAbort = false;
       this.boundarySnapshot = null;
     }
 
-    this.lastExplosionId = Math.max(this.lastExplosionId, this.combat.nextEventId);
-    pushExplosion(this.combat, 'player', player.pos);
     clearRadio(this.flow);
-    this.emit({ type: 'player_crash' });
+    this.queuePlayerExplosion(player.pos);
 
     const pilotLost = checkpointDeath(state);
     if (pilotLost) {
       const name = state.mission.deadPilots[state.mission.deadPilots.length - 1] ?? '';
       showPilotLost(this.flow, name);
     }
-    if (m.campaignStarted) persistDeathState(state, this.save);
+    if (m.campaignStarted && (this.flow.state !== 'RETURN_TO_BASE' || this.piaveFinalSaved)) {
+      persistDeathState(state, this.save);
+    }
     this.respawnTimerSec = MISSION_FLOW_CONFIG.respawnDelaySec;
-    this.updateCheckpointHud(CheckpointRegistry.getById(m.checkpointId));
+    this.updateCheckpointHud(m.checkpointId ? { id: m.checkpointId, displayName: m.checkpointLabel } : null);
   }
 
   private finishDeathRespawn(): void {
@@ -1179,7 +1670,7 @@ export class MissionSession {
       m.paused = false;
       m.screen = 'game_over';
       this.suppressHeldInput();
-      refreshSaveRuntime(state, this.save);
+      refreshSaveRuntime(state, this.save, !this.previewMissions);
       this.updateCheckpointHud(CheckpointRegistry.getById(m.checkpointId));
       this.emit({ type: 'game_over' });
       return;
@@ -1188,7 +1679,12 @@ export class MissionSession {
     this.boundarySnapshot = null;
     const wasBoundary = this.pendingBoundaryAbort;
     this.pendingBoundaryAbort = false;
-    const snapshot = boundarySnap ?? this.save.loadSave(true);
+    if (this.flow.state === 'RETURN_TO_BASE') {
+      this.restartPiaveFinal();
+      if (wasBoundary) showBanner(this.flow, BANNER_OUT_OF_BOUNDS.title, BANNER_OUT_OF_BOUNDS.text);
+      return;
+    }
+    const snapshot = boundarySnap ?? (this.isReplay ? this.piaveCheckpoint : this.save.loadSave(true));
     if (snapshot) {
       const def = CheckpointRegistry.getById(snapshot.checkpoint_id);
       if (def && def.enabled) {
@@ -1225,6 +1721,17 @@ export class MissionSession {
 
   // R key: back to the last checkpoint spawn without touching objectives or state.
   resetAircraftToPhaseSpawn(): void {
+    if (this.state.mission.screen !== 'mission' || this.state.player.isDead) return;
+    if (this.isSegundaChapter()) {
+      if (this.state.mission.screen === 'mission' && this.respawnTimerSec <= 0) {
+        this.beginSegundaFlight(this.segundaRetry);
+      }
+      return;
+    }
+    if (this.flow.state === 'RETURN_TO_BASE') {
+      this.restartPiaveFinal();
+      return;
+    }
     const m = this.state.mission;
     const def = CheckpointRegistry.getById(m.checkpointId || 'takeoff') ?? CheckpointRegistry.getById('takeoff')!;
     const player = this.state.player;
@@ -1260,7 +1767,7 @@ export class MissionSession {
   // deaths, campaign, pending restore, or mission objectives; radio queue stays as-is.
   jumpToCheckpoint(id: string): boolean {
     const m = this.state.mission;
-    if (m.screen !== 'mission') return false;
+    if (m.screen !== 'mission' || this.state.player.isDead || this.isSegundaChapter()) return false;
     const def = CheckpointRegistry.getById(id);
     if (!def || !def.enabled) return false;
 
@@ -1304,7 +1811,6 @@ export class MissionSession {
     m.checkpointLabel = def.displayName;
     showBanner(this.flow, 'CHECKPOINT', def.displayName);
     this.suppressHeldInput();
-    this.ensureWinnableAfterRestore();
     this.markProgressSaved();
     this.updateCheckpointHud(def);
     return true;

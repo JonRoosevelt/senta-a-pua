@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { WORLD_CONFIG } from '../core/config.ts';
 import { TARGETS_CONFIG } from '../combat/config.ts';
 import { railXAtZ } from '../combat/railPath.ts';
 import type { AssetLoader } from '../render/assetLoader.ts';
@@ -144,7 +145,7 @@ function addColoredBox(
   target.push(colorGeometry(box, hex));
 }
 
-function createRedWhiteWindsockMesh(): THREE.Mesh {
+export function createRedWhiteWindsockMesh(): THREE.Mesh {
   const bands: THREE.BufferGeometry[] = [];
   const colors = [0xc94a38, 0xe6dec8, 0xc94a38, 0xe6dec8];
   const segLen = 3.1 / colors.length;
@@ -271,7 +272,7 @@ function createAirfieldChurchAndPropsFallback(): THREE.Mesh {
   return mesh;
 }
 
-function buildHangarProxyGroup(
+export function buildHangarProxyGroup(
   h: { x: number; z: number; w: number; h: number; d: number },
   woodMat: THREE.Material,
   roofMat: THREE.Material,
@@ -579,7 +580,7 @@ export function createAutumnFoliage(
     groundY?: number;
   }
 
-  const spots: TreeSpot[] = [];
+  let spots: TreeSpot[] = [];
 
   const buildingCenters: ReadonlyArray<readonly [number, number, number]> = [
     [-165, 2155, 22],
@@ -893,6 +894,12 @@ export function createAutumnFoliage(
       }
     }
   }
+
+  // Filter after placement so the approach clearance does not reseed distant groves.
+  const { centerX, width, startZ, endZ } = WORLD_CONFIG.runway;
+  spots = spots.filter(({ x, z }) =>
+    Math.abs(x - centerX) >= width / 2 + 12 || z < startZ - 250 || z > endZ + 300,
+  );
 
   const poplars = spots.filter((s) => s.kind === 'poplar');
   const oaks = spots.filter((s) => s.kind === 'oak');

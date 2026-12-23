@@ -207,12 +207,12 @@ export class AssetLoader {
         .then(async (res) => {
           if (!res.ok) return null;
           const json = (await res.json()) as Partial<AssetManifest>;
-          if (!json || typeof json !== 'object' || typeof json.assets !== 'object') {
+          if (!json || typeof json !== 'object' || !json.assets || typeof json.assets !== 'object' || Array.isArray(json.assets)) {
             return null;
           }
           return {
             schema: typeof json.schema === 'number' ? json.schema : 1,
-            assets: json.assets ?? {},
+            assets: json.assets,
           };
         })
         .catch(() => null);

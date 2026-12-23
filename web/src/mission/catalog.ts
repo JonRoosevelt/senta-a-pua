@@ -1,6 +1,3 @@
-// Campaign catalog. Piave copy ported verbatim from scripts/game_manager.gd; Sprint 2 appends
-// prologue and suffolk chapters in campaign order.
-
 export const PILOTS: ReadonlyArray<string> = [
   'Ten. Rui Moreira Lima',
   'Cap. Joel Miranda',
@@ -10,16 +7,19 @@ export const PILOTS: ReadonlyArray<string> = [
   'Ten. Josino Maia',
 ];
 
-export type ChapterId = 'prologue' | 'suffolk' | 'piave';
+export type ChapterId = 'prologue' | 'suffolk' | 'piave' | 'segunda';
 
 export const MISSION_ID_PROLOGUE = 'prologue';
 export const MISSION_ID_SUFFOLK = 'suffolk';
 export const MISSION_ID_PIAVE = 'piave';
+export const MISSION_ID_SEGUNDA = 'segunda';
+export const SEGUNDA_EXIT_OBJECTIVE = 'segunda_safe_exit';
 
 export const CAMPAIGN_ORDER: ReadonlyArray<ChapterId> = [
   MISSION_ID_PROLOGUE,
   MISSION_ID_SUFFOLK,
   MISSION_ID_PIAVE,
+  MISSION_ID_SEGUNDA,
 ];
 
 /** Legacy v1 campaign.mission_index meaning for Piave saves: 0 active, 1 Piave completed. */
@@ -49,7 +49,7 @@ export interface MissionDef {
 }
 
 export function isChapterId(value: unknown): value is ChapterId {
-  return value === MISSION_ID_PROLOGUE || value === MISSION_ID_SUFFOLK || value === MISSION_ID_PIAVE;
+  return CAMPAIGN_ORDER.some((id) => id === value);
 }
 
 export function nextChapterId(id: ChapterId): ChapterId | null {
@@ -119,7 +119,7 @@ export const MISSIONS: ReadonlyArray<MissionDef> = [
       { id: 'suffolk_clearance', label: 'Atravessar o portão de liberação', type: 'suffolk_clearance', target: 1 },
     ],
     designObjectives: {
-      primary: ['Decolar', 'Atravessar os quatro portões', 'Rajadas curtas na faixa de tiro', 'Bomba no alvo de bombardeio', 'Portão de liberação'],
+      primary: ['Decolar', 'Atravessar os quatro portões', 'Rajadas curtas na faixa de tiro', 'Bomba no alvo de bombardeio', 'Portão de liberação', 'Pousar e parar na pista'],
       secondary: ['Manter formação com o ala', 'Poupar munição'],
       optional: ['Voo estável no retorno'],
     },
@@ -158,6 +158,23 @@ export const MISSIONS: ReadonlyArray<MissionDef> = [
     },
     enemyFighters: 2,
     enemyTowers: 3,
+    checkpointDeaths: 3,
+  },
+  {
+    id: MISSION_ID_SEGUNDA,
+    title: 'Missão 2: A Segunda Passagem',
+    subtitle: '10 de dezembro de 1944 · Pisa, Itália',
+    briefing: 'Reconheça a ferrovia entre Ostiglia e Verona. Interrompa o transporte militar inimigo e volte a Pisa.',
+    objectives: [
+      { id: SEGUNDA_EXIT_OBJECTIVE, label: 'Reconhecer o setor e voltar a Pisa', type: SEGUNDA_EXIT_OBJECTIVE, target: 1 },
+    ],
+    designObjectives: {
+      primary: ['Reconhecer a ferrovia', 'Voltar a Pisa'],
+      secondary: [],
+      optional: [],
+    },
+    enemyFighters: 0,
+    enemyTowers: 0,
     checkpointDeaths: 3,
   },
 ];

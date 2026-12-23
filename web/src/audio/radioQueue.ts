@@ -1,3 +1,15 @@
+export const SPEECH_WAIT_SEC = 6;
+
+export interface SpeechClock {
+  waitSec?: number;
+}
+
+export function waitingForSpeech(clock: SpeechClock, dt: number): boolean {
+  if (!clock.waitSec) return false;
+  clock.waitSec = Math.max(0, clock.waitSec - dt);
+  return true;
+}
+
 export interface RadioQueueClip {
   id: string;
   durationSec: number;

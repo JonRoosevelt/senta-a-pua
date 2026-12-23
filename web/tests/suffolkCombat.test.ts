@@ -51,6 +51,7 @@ describe('Suffolk combat systems (guns, bullseye bomb)', () => {
     expect(panel.health).toBe(SUFFOLK_CONFIG.gunneryPanelHealth);
     for (let i = 0; i < 120 && !panel.destroyed; i += 1) {
       placePlayer(state, panel.pos.x, 20, panel.pos.z - 250);
+      state.player.rotationDeg.x = THREE.MathUtils.radToDeg(Math.atan2(panel.pos.y - state.player.pos.y, 250));
       state.player.ammo = state.player.maxAmmo;
       stepSuffolkCombat(state, combat, { fire: true, bomb: false }, FIXED_DT, rng);
     }
@@ -177,6 +178,7 @@ describe('Suffolk tutorial HUD helpers', () => {
       'suffolk_gunnery',
       'suffolk_bomb',
       'suffolk_clearance',
+      'suffolk_landing',
     ]);
     expect(overlay.primaryObjectives[0]!.done).toBe(true);
     expect(overlay.primaryObjectives[1]!.detail).toBe('1/4');

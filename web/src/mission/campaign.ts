@@ -2,6 +2,8 @@ import { WORLD_CONFIG } from '../core/config.ts';
 import type { GameState } from '../core/state.ts';
 import {
   MISSION_ID_PIAVE,
+  MISSION_ID_SEGUNDA,
+  PIAVE_COMPLETED_MISSION_INDEX,
   PILOTS,
   findMissionIndex,
   getMissionDefById,
@@ -13,6 +15,7 @@ import type { CheckpointDef } from './checkpoints.ts';
 import {
   SAVE_VERSION,
   cloneProgress,
+  type SegundaRetry,
   type SaveObjectivesV1,
   type SaveProgressV1,
   type SaveSnapshotV1,
@@ -266,14 +269,18 @@ export function buildSnapshot(
   };
 }
 
-export function refreshSaveRuntime(state: GameState, saveManager: SaveManager): void {
-  const status = saveManager.readStatus();
+export function refreshSaveRuntime(
+  state: GameState,
+  saveManager: SaveManager,
+  rememberUnlocks = state.mission.campaignStarted,
+): void {
+  const status = saveManager.readStatus(rememberUnlocks);
   const s = state.save;
   s.status = status.status;
   s.fileExists = status.fileExists;
-  s.continueVisible = status.status === 'valid' && !status.completed;
+  s.continueVisible = status.canContinue;
   s.invalidSaveNotice = status.status === 'invalid';
-  s.completedNotice = status.status === 'valid' && status.completed;
+  s.completedNotice = status.status === 'valid' && status.completed && !status.canContinue;
   s.lastCheckpointId = status.lastCheckpointId as CheckpointId | '';
   s.lastCheckpointState = status.lastCheckpointState;
   s.savedAt = status.savedAt;
@@ -286,7 +293,7 @@ function recordWrite(state: GameState, saveManager: SaveManager, ok: boolean, sa
   s.lastWriteOk = ok;
   s.lastWriteAt = saveManager.nowSeconds() * 1000;
   if (ok) s.writeCount += 1;
-  refreshSaveRuntime(state, saveManager);
+  refreshSaveRuntime(state, saveManager, true);
   if (ok) {
     s.savedAt = savedAt;
     s.schemaVersion = SAVE_VERSION;
@@ -300,26 +307,47 @@ export function saveCheckpoint(
   saveManager: SaveManager,
   checkpointId: string,
   progress?: SaveProgressV1 | null,
+  options: { flags?: SaveSnapshotV1['flags']; preserveDeaths?: boolean } = {},
 ): boolean {
   const m = state.mission;
   if (!m.campaignStarted) return false;
   const def = resolveCheckpointDef(checkpointId);
   if (!def || !def.enabled || !def.savable) return false;
   if (!checkpointBelongsToChapter(checkpointId, getChapter(state))) return false;
-  m.deathsAtCheckpoint = 0;
+  if (!options.preserveDeaths) m.deathsAtCheckpoint = 0;
   const savedAt = saveManager.nowSeconds();
   const snapshot = buildSnapshot(state, def, savedAt, progress);
+  if (options.flags) snapshot.flags = options.flags;
   const ok = saveManager.saveSnapshot(snapshot);
   recordWrite(state, saveManager, ok, savedAt);
   return ok;
 }
 
+export function persistSegundaProgress(state: GameState, saveManager: SaveManager, retry: SegundaRetry): boolean {
+  const m = state.mission;
+  if (!m.campaignStarted) return false;
+  const snapshot = saveManager.loadSave(true);
+  if (!snapshot || snapshot.mission_id !== MISSION_ID_SEGUNDA || snapshot.checkpoint_id !== m.checkpointId) return false;
+  const savedAt = saveManager.nowSeconds();
+  const ok = saveManager.saveSnapshot({
+    ...snapshot,
+    flags: { ...snapshot.flags, segunda_retry: retry },
+    saved_at: savedAt,
+  });
+  recordWrite(state, saveManager, ok, savedAt);
+  return ok;
+}
+
 /** Updates campaign/deaths/saved_at inside the existing checkpoint snapshot on death. */
-export function persistDeathState(state: GameState, saveManager: SaveManager): boolean {
+export function persistDeathState(state: GameState, saveManager: SaveManager, retry?: SegundaRetry | null): boolean {
   const m = state.mission;
   if (!m.campaignStarted) return false;
   const existing = saveManager.loadSave(true);
   if (!existing || existing.mission_id !== getChapter(state)) return false;
+  const savedSortieProgress = m.checkpointId === 'segunda_retry' || m.checkpointId === 'segunda_final';
+  const sameCheckpoint = existing.mission_id !== MISSION_ID_SEGUNDA || existing.checkpoint_id === m.checkpointId;
+  const deaths = sameCheckpoint ? m.deathsAtCheckpoint
+    : existing.campaign.pilot_index === m.pilotIndex ? existing.deaths_at_checkpoint : 0;
   const savedAt = saveManager.nowSeconds();
   const updated: SaveSnapshotV1 = {
     ...cloneSnapshot(existing),
@@ -330,11 +358,14 @@ export function persistDeathState(state: GameState, saveManager: SaveManager): b
       score: m.score,
       pilots_lost_this_mission: m.pilotsLostThisMission,
     },
-    deaths_at_checkpoint: m.deathsAtCheckpoint,
+    deaths_at_checkpoint: deaths,
+    flags: sameCheckpoint && retry && (savedSortieProgress || m.checkpointId === 'segunda_approach')
+      ? { ...existing.flags, segunda_retry: retry } : existing.flags,
     saved_at: savedAt,
   };
   const ok = saveManager.saveSnapshot(updated);
   recordWrite(state, saveManager, ok, savedAt);
+  if (!sameCheckpoint) state.save.lastWriteOk = false;
   return ok;
 }
 
@@ -345,8 +376,37 @@ export function prepareDeathSnapshot(snapshot: SaveSnapshotV1): SaveSnapshotV1 {
 }
 
 export function completeMission(state: GameState): void {
-  // Only Piave closes the campaign (legacy missionIndex 0 -> 1); earlier chapters hand off.
-  if (getChapter(state) === MISSION_ID_PIAVE) state.mission.missionIndex += 1;
+  if (getChapter(state) === MISSION_ID_PIAVE) state.mission.missionIndex = PIAVE_COMPLETED_MISSION_INDEX;
+}
+
+export function advanceToSegunda(
+  state: GameState,
+  saveManager: SaveManager,
+  completedPiave?: SaveSnapshotV1,
+): boolean {
+  const takeoff = resolveCheckpointDef('segunda_takeoff')!;
+  const staged = { ...state, mission: { ...state.mission } };
+  setChapter(staged, MISSION_ID_SEGUNDA);
+  initObjectives(staged);
+  const snapshot = buildSnapshot(staged, takeoff, saveManager.nowSeconds());
+  snapshot.player = {
+    position: [takeoff.spawnPosition.x, takeoff.spawnPosition.y, takeoff.spawnPosition.z],
+    rotation: [0, 0, 0],
+    speed: takeoff.spawnSpeed,
+    health: WORLD_CONFIG.mission.maxHealth,
+  };
+  const { pilot_index, dead_pilots, score } = completedPiave?.campaign ?? snapshot.campaign;
+  snapshot.campaign = { mission_index: 0, pilot_index, dead_pilots, score, pilots_lost_this_mission: 0 };
+  snapshot.deaths_at_checkpoint = 0;
+  const shouldSave = Boolean(completedPiave || state.mission.campaignStarted);
+  if (shouldSave) {
+    const ok = saveManager.saveSnapshot(snapshot);
+    recordWrite(state, saveManager, ok, snapshot.saved_at);
+    if (!ok) return false;
+  }
+  applySave(state, snapshot);
+  state.mission.campaignStarted = shouldSave;
+  return true;
 }
 
 /**
@@ -390,7 +450,7 @@ export function persistChapterBoundary(
   return true;
 }
 
-/** Victory terminal: writes a closed-campaign snapshot; file stays on disk but is not resumable. */
+/** Piave victory uses its v1 completion format until the player advances. */
 export function persistMissionComplete(
   state: GameState,
   saveManager: SaveManager,

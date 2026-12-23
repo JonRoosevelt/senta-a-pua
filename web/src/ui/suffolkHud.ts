@@ -2,6 +2,7 @@ import type * as THREE from 'three';
 import { BOMB_CONFIG } from '../combat/config.ts';
 import { WORLD_CONFIG } from '../core/config.ts';
 import { getControlHints, type ControllerBrand, type InputMode } from '../core/input.ts';
+import { DEG_TO_RAD, wrapDegrees } from '../core/math.ts';
 import type { ActiveMicroTip, MicroTipId } from '../core/spotterGuidance.ts';
 import type { GameState, MissionState, Vec3 } from '../core/state.ts';
 import { FLIGHT_CONFIG, hudSpeedMph } from '../flight/config.ts';
@@ -11,9 +12,11 @@ import {
   suffolkGroundHeight,
   type SuffolkCombatState,
 } from '../mission/suffolkCombat.ts';
+import { SUFFOLK_FINAL_ENTRY_Z, SUFFOLK_RETURN } from '../mission/campaignRunways.ts';
+import { runwayReturnTask } from '../mission/runwayReturn.ts';
 import { SUFFOLK_CONFIG, SUFFOLK_STATE_BY_PHASE, type SuffolkPhase } from '../mission/suffolkConfig.ts';
 import type { SuffolkFlowState } from '../mission/suffolkFlow.ts';
-import { HUD_EDGE_PADDING_PX, projectHudPoint } from './hudProjection.ts';
+import { HUD_EDGE_PADDING_PX, projectGunSight, projectHudPoint } from './hudProjection.ts';
 import type { HudObjectiveRow, HudOverlayData, HudWaypoint } from './hudData.ts';
 import { bombReleaseCommand, bombReleaseReady, waypointLabelOverlapsTouchChrome } from './hudData.ts';
 
@@ -83,7 +86,25 @@ export function buildSuffolkHudOverlay(
   const brand = extras.brand ?? 'generic';
   const phase = flow.phase;
   const cfg = SUFFOLK_CONFIG;
-  const panelsDestroyed = countSuffolkPanelsDestroyed(combat);
+  const panelsDestroyed = Math.max(countSuffolkPanelsDestroyed(combat), state.mission.objectives.progress.suffolk_gunnery ?? 0);
+  const onFinal = phase === 'FINAL';
+  const landing = flow.landing;
+  const homeLeg = onFinal && landing.phase === 'final' && player.pos.z > SUFFOLK_FINAL_ENTRY_Z;
+  let landingTask = landing.phase === 'go_around' && landing.circuitLeg === 0
+    ? 'Arremeta. Potência máxima e suba em frente'
+    : runwayReturnTask(SUFFOLK_RETURN.runway, landing, player);
+  if (homeLeg) {
+    const target = SUFFOLK_RETURN.final.pos;
+    const distance = player.pos.z - target.z;
+    const headingError = Math.abs(wrapDegrees(player.rotationDeg.y - SUFFOLK_RETURN.runway.headingDeg));
+    const glideHeight = target.y - distance * Math.tan(SUFFOLK_RETURN.final.pitch * DEG_TO_RAD);
+    if (headingError >= 90) landingTask = 'Dê meia-volta rumo à pista';
+    else if (headingError > FLIGHT_CONFIG.runway.maxHeadingErrorDeg ||
+        Math.abs(player.pos.x - target.x) > SUFFOLK_RETURN.runway.width / 2) landingTask = 'Siga o marcador e alinhe com a pista';
+    else if (player.pos.y > glideHeight) landingTask = 'Desça de leve para a aproximação';
+    else if (player.speed > FLIGHT_CONFIG.runway.maxTouchdownSpeed) landingTask = 'Reduza para 300 MPH';
+    else landingTask = 'Mantenha o rumo para a pista';
+  }
   const hint = getSuffolkHint(phase, mode, brand);
   let tip: ActiveMicroTip | null = null;
 
@@ -109,15 +130,21 @@ export function buildSuffolkHudOverlay(
     {
       id: 'suffolk_bomb',
       label: 'Bomba no círculo quadriculado',
-      done: Boolean(flow.bombDrop),
+      done: Boolean(flow.bombDrop) || state.mission.objectives.completed.includes('suffolk_bomb'),
       detail: flow.bombDrop
         ? `${Math.round(flow.bombDrop.impact.distance)} m · ${flow.bombDrop.recovered ? 'recuperado' : 'recuperar altitude'}`
-        : '0/1',
+        : state.mission.objectives.completed.includes('suffolk_bomb') ? 'Recuperado' : '0/1',
     },
     {
       id: 'suffolk_clearance',
       label: 'Portão de liberação',
       done: flow.clearancePassed,
+      detail: '',
+    },
+    {
+      id: 'suffolk_landing',
+      label: 'Pousar e parar na pista',
+      done: phase === 'DEBRIEF' || phase === 'DONE',
       detail: '',
     },
   ];
@@ -130,6 +157,7 @@ export function buildSuffolkHudOverlay(
       ? { label: 'Recuperar altitude', detail: '' }
       : { label: 'Acertar o círculo', detail: '0/1' },
     CLEARANCE: { label: 'Passar pelo portão de liberação', detail: '' },
+    FINAL: { label: landingTask, detail: '' },
     DEBRIEF: null,
     DONE: null,
   }[phase];
@@ -170,8 +198,15 @@ export function buildSuffolkHudOverlay(
   } else if (phase === 'CLEARANCE') {
     const ring = cfg.clearanceRing;
     setWaypoint({ x: ring.x, y: ring.y, z: ring.z }, 'PORTÃO DE LIBERAÇÃO');
+  } else if (onFinal && !player.isDead) {
+    if (homeLeg) setWaypoint(SUFFOLK_RETURN.final.pos, 'APROXIMAÇÃO');
+    else if (landing.phase === 'final') setWaypoint(SUFFOLK_RETURN.runway.center, 'PISTA');
+    if (landing.phase === 'go_around') setWaypoint(SUFFOLK_RETURN.circuit[landing.circuitLeg]!, 'CIRCUITO');
   }
 
+  const gunSight = !onFinal && !player.isDead && !player.isOnGround && !state.mission.paused
+    ? projectGunSight(combat.gunAim, () => 'ALVO', player, camera, width, height)
+    : null;
   let aimLock: HudOverlayData['aimLock'] = null;
   if (combat.lockedTargetId && combat.lockedTargetPos) {
     const p = projectHudPoint(combat.lockedTargetPos, camera, width, height);
@@ -220,7 +255,7 @@ export function buildSuffolkHudOverlay(
     if (flow.bombDrop || bombSight?.released) tip = { id: 'takeoff', text: 'Puxe para cima' };
   }
 
-  const radio = flow.radio
+  const radio = flow.radio && !flow.radio.waitSec
     ? {
         speaker: flow.radio.speaker,
         text: flow.radio.text,
@@ -276,12 +311,16 @@ export function buildSuffolkHudOverlay(
     target: null,
     flakMarkers: [],
     aimLock,
+    gunMode: phase === 'GUNNERY' && !player.isOnGround,
+    gunSight,
     spotter: null,
     waypoint: activeWaypoint,
     secondary: [],
     tip,
     lesson,
-    pauseInstruction: tip?.text ?? hint,
+    pauseInstruction: onFinal
+      ? 'Alinhe com a pista e nivele as asas. Ao tocar, leve a manete ao mínimo. Se precisar, arremeta com potência máxima.'
+      : tip?.text ?? hint,
     criticalTip: tip !== null,
     bombSight,
     flakWarning: false,

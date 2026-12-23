@@ -6,13 +6,14 @@ import {
   createBombPool,
   createBulletPool,
   defaultConvergencePoint,
-  findAimAssistTarget,
+  selectGunAim,
   resetBombPool,
   resetBulletPool,
   spawnBomb,
   spawnPlayerVolley,
   stepBombs,
   type AimCandidate,
+  type GunAim,
   type BombPool,
   type BulletPool,
 } from '../combat/weapons.ts';
@@ -86,10 +87,10 @@ export interface PrologueCombatState {
   fireCooldownSec: number;
   prevBomb: boolean;
   bombTouchAssist: boolean;
-  rearmTimerSec: number;
   notice: { text: string; untilSec: number } | null;
   lockedTargetId: string;
   lockedTargetPos: Vec3 | null;
+  gunAim: GunAim | null;
   hitMarkerSec: number;
   explosions: PrologueExplosion[];
   events: PrologueCombatEvent[];
@@ -145,10 +146,10 @@ export function createPrologueCombatState(): PrologueCombatState {
     fireCooldownSec: 0,
     prevBomb: false,
     bombTouchAssist: false,
-    rearmTimerSec: 0,
     notice: null,
     lockedTargetId: '',
     lockedTargetPos: null,
+    gunAim: null,
     hitMarkerSec: 0,
     explosions: [],
     events: [],
@@ -171,7 +172,6 @@ export function resetPrologueCombatState(combat: PrologueCombatState): void {
   combat.hangar = createHangar();
   clearPrologueProjectiles(combat);
   combat.bombsRemaining = BOMB_CONFIG.count;
-  combat.rearmTimerSec = 0;
   combat.notice = null;
   combat.hitMarkerSec = 0;
   combat.explosions = [];
@@ -195,6 +195,7 @@ export function clearPrologueProjectiles(combat: PrologueCombatState): void {
   combat.bombTouchAssist = false;
   combat.lockedTargetId = '';
   combat.lockedTargetPos = null;
+  combat.gunAim = null;
 }
 
 export function prologueGroundHeight(x: number, z: number): number {
@@ -380,14 +381,13 @@ export function stepPrologueCombat(
   const canFire = !player.isDead && !player.isOnGround;
   if (canFire) {
     const candidates = phase === 'HANGAR_ATTACK' ? [] : getPrologueAimCandidates(combat);
-    const lock = touchAssist
-      ? findAimAssistTarget(player, candidates, wcfg.touchAimAssistMaxDist, wcfg.touchAimAssistDeg)
-      : findAimAssistTarget(player, candidates);
-    combat.lockedTargetId = lock ? lock.id : '';
-    combat.lockedTargetPos = lock ? lock.pos : null;
+    const aim = selectGunAim(player, candidates, combat.lockedTargetId);
+    combat.gunAim = aim;
+    combat.lockedTargetId = aim?.aligned ? aim.id : '';
+    combat.lockedTargetPos = aim?.aligned ? aim.pos : null;
 
     if (input.fire && combat.fireCooldownSec <= 0 && player.ammo >= wcfg.roundsPerVolley) {
-      const aimPoint = lock ? lock.pos : defaultConvergencePoint(player);
+      const aimPoint = aim?.aligned ? aim.pos : defaultConvergencePoint(player);
       const spawned = spawnPlayerVolley(combat.playerBullets, player, aimPoint, rng);
       player.ammo = Math.max(0, player.ammo - wcfg.roundsPerVolley);
       combat.fireCooldownSec = wcfg.volleyIntervalSec;
@@ -398,6 +398,7 @@ export function stepPrologueCombat(
   } else {
     combat.lockedTargetId = '';
     combat.lockedTargetPos = null;
+    combat.gunAim = null;
   }
 
   if (input.bomb && !combat.prevBomb && canFire) {
@@ -406,7 +407,7 @@ export function stepPrologueCombat(
     } else if (combat.bombs.items.some((bomb) => bomb.active)) {
       showStrikeNotice(combat, 'AGUARDE O IMPACTO');
     } else if (combat.bombsRemaining === 0) {
-      showStrikeNotice(combat, 'SEM BOMBAS · AFASTE-SE');
+      showStrikeNotice(combat, 'SEM BOMBAS');
     } else if (player.altitudeAgl < PROLOGUE_CONFIG.minBombReleaseAgl) {
       showStrikeNotice(combat, `SUBA A ${PROLOGUE_CONFIG.minBombReleaseAgl} M DO SOLO`);
     } else {
@@ -423,7 +424,6 @@ export function stepPrologueCombat(
   stepPrologueBullets(combat, dt, player.pos);
   if (phase === 'HANGAR_ATTACK') stepPrologueBombs(combat, dt, player.pos);
   if (!combat.hangar.destroyed) {
-    if (canFire) stepPrologueRearm(combat, player, dt, phase);
     stepPrologueFlak(combat, player, dt, rng, callbacks);
   }
   stepPrologueExplosions(combat, dt);
@@ -498,24 +498,6 @@ function stepPrologueBombs(combat: PrologueCombatState, dt: number, playerPos: V
     },
     prologueGroundHeight,
   );
-}
-
-function stepPrologueRearm(combat: PrologueCombatState, player: PlayerState, dt: number, phase: ProloguePhase): void {
-  const needsBomb = phase === 'HANGAR_ATTACK' && combat.bombsRemaining === 0 &&
-    !combat.bombs.items.some((bomb) => bomb.active);
-  const needsAmmo = (phase === 'SUPPRESS_FLAK' || phase === 'DISABLE_SUPPORT') &&
-    player.ammo < WEAPONS_CONFIG.roundsPerVolley;
-  const distance = Math.hypot(player.pos.x - combat.hangar.pos.x, player.pos.z - combat.hangar.pos.z);
-  if ((!needsBomb && !needsAmmo) || distance < PROLOGUE_CONFIG.rearmDistance) {
-    combat.rearmTimerSec = 0;
-    return;
-  }
-  combat.rearmTimerSec += dt;
-  if (combat.rearmTimerSec < PROLOGUE_CONFIG.rearmDelaySec) return;
-  combat.rearmTimerSec = 0;
-  if (needsBomb) combat.bombsRemaining = 1;
-  else player.ammo = player.maxAmmo;
-  showStrikeNotice(combat, needsBomb ? '1 BOMBA REPOSTA · RETORNE' : 'MUNIÇÃO REPOSTA · RETORNE');
 }
 
 function stepPrologueFlak(

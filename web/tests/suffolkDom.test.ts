@@ -1,18 +1,23 @@
 // @vitest-environment happy-dom
 import * as THREE from 'three';
 import { describe, expect, it, vi } from 'vitest';
+import { FIXED_DT } from '../src/core/clock.ts';
+import { createFlightInput } from '../src/core/input.ts';
 import { buildWorldRenderState, createInitialGameState } from '../src/core/state.ts';
 import { setChapter } from '../src/mission/chapter.ts';
+import { createMissionSession } from '../src/mission/session.ts';
 import { createSuffolkCombatState } from '../src/mission/suffolkCombat.ts';
 import { SUFFOLK_CONFIG, SUFFOLK_RADIO_LINES } from '../src/mission/suffolkConfig.ts';
 import { createSuffolkFlowState, showSuffolkBanner } from '../src/mission/suffolkFlow.ts';
 import type { SuffolkDebriefView } from '../src/mission/suffolkSession.ts';
+import { SaveManager } from '../src/save/saveManager.ts';
+import { MemoryStorage } from '../src/save/storage.ts';
 import { HudShell } from '../src/ui/hud.ts';
 import { AppScreens, type ScreenCallbacks } from '../src/ui/screens.ts';
 import { buildSuffolkHudOverlay, getSuffolkHint } from '../src/ui/suffolkHud.ts';
 
 function makeCallbacks() {
-  const callbacks: ScreenCallbacks = {
+  const callbacks = {
     onContinue: vi.fn(),
     onNewGame: vi.fn(),
     onQuit: vi.fn(),
@@ -36,7 +41,7 @@ function makeCallbacks() {
     onBriefingSlideChime: vi.fn(),
     onFlashbackComplete: vi.fn(),
     onSuffolkContinue: vi.fn(),
-  };
+  } satisfies ScreenCallbacks;
   return callbacks;
 }
 
@@ -268,4 +273,68 @@ describe('Suffolk tutorial HUD DOM (HudShell)', () => {
     expect(root.querySelector('.hud-banner.is-visible')).toBeNull();
     root.remove();
   });
+});
+
+it('opens the landing instructions and retries final through the pause screen', () => {
+  const root = document.createElement('div');
+  document.body.appendChild(root);
+  const state = createInitialGameState();
+  const storage = new MemoryStorage();
+  const session = createMissionSession(state, { saveManager: new SaveManager(storage) });
+  session.newGame('suffolk');
+  session.launchMission();
+  session.suffolk.flow.phase = 'CLEARANCE';
+  const cue = SUFFOLK_RADIO_LINES.suf_clearance;
+  session.suffolk.flow.radio = { ...cue, remainingSec: cue.durationSec };
+  const ring = SUFFOLK_CONFIG.clearanceRing;
+  state.player.pos = { x: ring.x, y: ring.y, z: ring.z };
+  state.player.isOnGround = false;
+  session.step(FIXED_DT, createFlightInput());
+  expect(session.suffolk.phase).toBe('FINAL');
+  expect(session.pause()).toBe(true);
+  state.player.pos.x = 12;
+
+  const callbacks = makeCallbacks();
+  callbacks.onRestartCheckpoint.mockImplementation(() => { session.restartCheckpointFromPause(); });
+  const screens = new AppScreens(root, callbacks);
+  const overlay = buildSuffolkHudOverlay(state, session.suffolk.combat, session.suffolk.flow,
+    new THREE.PerspectiveCamera(), 640, 320, 0, true, { mode: 'touch' });
+  expect(overlay.radio).toMatchObject({ speaker: cue.speaker, text: cue.text });
+  expect(overlay.waypoint?.label).toBe('APROXIMAÇÃO');
+  screens.sync(state, null, true, null, null, { pauseDetails: { ...overlay, recentRadio: [] } });
+  root.querySelector<HTMLButtonElement>('[data-action="pause-details"]')!.click();
+  expect(root.querySelector('[data-role="pause-task"]')?.textContent).toBe('Dê meia-volta rumo à pista');
+  expect(root.querySelector('[data-role="pause-instruction"]')?.textContent).toContain('arremeta com potência máxima');
+  expect(root.querySelector('[data-role="pause-objectives"]')?.textContent).toContain('Pousar e parar na pista');
+  root.querySelector<HTMLButtonElement>('[data-action="restart-checkpoint"]')!.click();
+  expect(session.suffolk.phase).toBe('FINAL');
+  expect(state.player.pos.x).toBe(0);
+  expect(state.mission.paused).toBe(false);
+  expect(state.mission.deathsAtCheckpoint).toBe(0);
+  root.remove();
+});
+
+it('shows Suffolk shortages before gunnery and rewinds without losing a pilot', () => {
+  const root = document.createElement('div');
+  const state = createInitialGameState();
+  const session = createMissionSession(state);
+  session.newGame('suffolk');
+  session.launchMission();
+  state.player.ammo = 8;
+  session.suffolk.combat.bombsRemaining = 0;
+  session.step(FIXED_DT, createFlightInput());
+  const screens = new AppScreens(root, {
+    ...makeCallbacks(),
+    onRewindCheckpoint: () => session.returnToCheckpointFromOutOfOrdnance(),
+  });
+  screens.sync(state, null, false, session.getOrdnanceStatus());
+  const card = root.querySelector<HTMLElement>('[data-screen="out_of_ordnance"]')!;
+  expect(card.classList.contains('is-visible')).toBe(true);
+  expect(card.textContent).toContain('Painéis');
+  expect(card.textContent).not.toContain('ponte');
+  card.querySelector<HTMLButtonElement>('[data-action="rewind-checkpoint"]')!.click();
+  screens.sync(state, null);
+  expect(card.classList.contains('is-visible')).toBe(false);
+  expect(state.mission).toMatchObject({ screen: 'mission', pilotIndex: 0, deathsAtCheckpoint: 0 });
+  expect(state.player.ammo).toBe(state.player.maxAmmo);
 });

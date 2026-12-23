@@ -1,5 +1,5 @@
 import type * as THREE from 'three';
-import { BOMB_CONFIG, WEAPONS_CONFIG } from '../combat/config.ts';
+import { BOMB_CONFIG } from '../combat/config.ts';
 import { bombReleaseState, predictBallisticImpact } from '../combat/weapons.ts';
 import { WORLD_CONFIG } from '../core/config.ts';
 import { type ControllerBrand, type InputMode } from '../core/input.ts';
@@ -30,7 +30,7 @@ import {
   type HudTargetMarker,
   type HudWaypoint,
 } from './hudData.ts';
-import { HUD_EDGE_PADDING_PX, projectHudPoint } from './hudProjection.ts';
+import { HUD_EDGE_PADDING_PX, projectGunSight, projectHudPoint } from './hudProjection.ts';
 
 export interface PrologueHudExtras {
   mode?: InputMode;
@@ -181,6 +181,9 @@ export function buildPrologueHudOverlay(
     };
   }
 
+  const gunSight = !player.isDead && !player.isOnGround && !state.mission.paused
+    ? projectGunSight(combat.gunAim, lockLabel, player, camera, width, height)
+    : null;
   let aimLock: HudOverlayData['aimLock'] = null;
   if (combat.lockedTargetId && combat.lockedTargetPos) {
     const p = projectHudPoint(combat.lockedTargetPos, camera, width, height);
@@ -225,9 +228,7 @@ export function buildPrologueHudOverlay(
         showInFlightLabel: Boolean(activeBomb && onTarget),
       };
     }
-    if (!activeBomb && combat.bombsRemaining === 0) {
-      tip = { id: 'takeoff', text: `SEM BOMBAS · AFASTE-SE ${PROLOGUE_CONFIG.rearmDistance} M` };
-    } else if (!activeBomb && tooLow) {
+    if (!activeBomb && tooLow) {
       tip = { id: 'takeoff', text: `SUBA A ${PROLOGUE_CONFIG.minBombReleaseAgl} M DO SOLO` };
       criticalTip = true;
     } else if (!activeBomb && !combat.hangar.destroyed && !bombReleaseReady(bombSight)) {
@@ -236,9 +237,6 @@ export function buildPrologueHudOverlay(
   }
   if (!criticalTip && flightPhase && !player.isDead && combat.notice && combat.timeSec < combat.notice.untilSec) {
     tip = { id: 'takeoff', text: combat.notice.text };
-  } else if ((flow.phase === 'SUPPRESS_FLAK' || flow.phase === 'DISABLE_SUPPORT') &&
-    player.ammo < WEAPONS_CONFIG.roundsPerVolley) {
-    tip = { id: 'takeoff', text: `SEM MUNIÇÃO · AFASTE-SE ${PROLOGUE_CONFIG.rearmDistance} M` };
   }
   if (flakWarning) {
     tip = { id: 'takeoff', text: 'FLAK · MUDE O RUMO' };
@@ -255,7 +253,7 @@ export function buildPrologueHudOverlay(
     waypoint.labelHidden = waypointLabelOverlapsTouchChrome(waypoint, width, height, false);
   }
 
-  const radio = flow.radio
+  const radio = flow.radio && !flow.radio.waitSec
     ? {
         speaker: flow.radio.speaker,
         text: flow.radio.text,
@@ -293,6 +291,8 @@ export function buildPrologueHudOverlay(
     target,
     flakMarkers: [],
     aimLock,
+    gunMode: flightPhase && flow.phase !== 'HANGAR_ATTACK' && !player.isOnGround,
+    gunSight,
     spotter: null,
     waypoint,
     secondary: [],

@@ -20,6 +20,8 @@ import {
   trainCars,
 } from '../src/combat/targets.ts';
 import { isMissionWinnable } from '../src/combat/ordnance.ts';
+import { FLIGHT_CONFIG } from '../src/flight/config.ts';
+import { PIAVE_RETURN } from '../src/mission/campaignRunways.ts';
 import { FIXED_DT } from '../src/core/clock.ts';
 import { createFlightInput, type FlightInput } from '../src/core/input.ts';
 import { createInitialGameState, type GameState } from '../src/core/state.ts';
@@ -324,25 +326,103 @@ describe('Mission progress persistence (Wave 4a)', () => {
     expect(session.combat.fighter.active && !session.combat.fighter.alive).toBe(true);
   });
 
-  it('never overwrites a winnable checkpoint with an unwinnable milestone state', () => {
-    const { state, session, mgr } = makeSession();
+  it('preserves two deaths when a flak milestone keeps the same checkpoint and phase', () => {
+    const live = makeSession();
+    launchNewGame(live.session);
+    live.state.mission.invincible = true;
+    reachSuppressDefenses(live.session);
+    for (let death = 0; death < 2; death += 1) {
+      live.session.killPlayer();
+      stepFor(live.session, 1.7);
+      expect(live.state.player.isDead).toBe(false);
+    }
+    expect(live.state.mission.deathsAtCheckpoint).toBe(2);
+
+    damageFlak(live.session.combat, live.session.combat.flaks[0]!, 999);
+    live.session.step(FIXED_DT, makeInput());
+    expect(live.session.flow.state).toBe('SUPPRESS_DEFENSES');
+    expect(live.state.mission.deathsAtCheckpoint).toBe(2);
+    expect(live.mgr.loadSave()).toMatchObject({
+      checkpoint_id: 'target_run',
+      deaths_at_checkpoint: 2,
+      progress: { phase: 'SUPPRESS_DEFENSES', destroyed: { flaks: ['flak_south'] } },
+    });
+
+    const reloaded = makeSession();
+    reloaded.storage.restore(live.storage.dump());
+    reloaded.session.bootToMenu();
+    expect(reloaded.session.continueFromMenu()).toBe(true);
+    reloaded.session.launchMission();
+    expect(reloaded.state.mission.deathsAtCheckpoint).toBe(2);
+    expect(reloaded.session.combat.flaks[0]!.destroyed).toBe(true);
+
+    for (const { session, state } of [live, reloaded]) {
+      session.killPlayer();
+      expect(state.mission.pilotIndex).toBe(1);
+      expect(state.mission.deadPilots).toHaveLength(1);
+    }
+  });
+
+  it('rewinds the unsaved north pillar credit and retains the last winnable checkpoint', () => {
+    const { state, session, storage, mgr } = makeSession();
     launchNewGame(session);
     state.mission.invincible = true;
+    state.mission.score = 4;
     reachSuppressDefenses(session);
+    for (let death = 0; death < 4; death += 1) {
+      session.killPlayer();
+      stepFor(session, 1.7);
+      expect(state.player.isDead).toBe(false);
+    }
+    damageFlak(session.combat, session.combat.flaks[0]!, 999);
+    session.step(FIXED_DT, makeInput());
+
     const before = mgr.loadSave()!;
+    const bytes = storage.dump();
     const writes = state.save.writeCount;
-    expect(before.progress!.destroyed.pillars).toEqual([]);
+    const north = () => session.combat.pillars.find(({ id }) => id === 'pillar_north')!;
+    const { pilotIndex, pilotsRemaining, deadPilots, pilotsLostThisMission, deathsAtCheckpoint } = state.mission;
+    expect(pilotIndex).toBe(1);
+    expect(deadPilots).toHaveLength(1);
+    expect(deathsAtCheckpoint).toBe(1);
+    expect(before.campaign.score).toBe(4);
+    expect(before.progress!.destroyed).toMatchObject({ flaks: ['flak_south'], pillars: [] });
 
     state.player.ammo = 0;
     session.combat.bombsRemaining = 0;
-    damagePillar(session.combat, session.combat.pillars[0]!, 100, 'bomb');
+    damagePillar(session.combat, north(), north().maxHealth, 'bomb');
     session.step(FIXED_DT, makeInput());
 
     expect(state.mission.screen).toBe('out_of_ordnance');
+    expect(state.mission.score).toBe(5);
+    expect(storage.dump()).toEqual(bytes);
+
+    expect(session.returnToCheckpointFromOutOfOrdnance()).toBe(true);
+    expect(state.mission).toMatchObject({
+      screen: 'mission',
+      score: before.campaign.score,
+      objectives: before.objectives,
+      pilotIndex,
+      pilotsRemaining,
+      deadPilots,
+      pilotsLostThisMission,
+      deathsAtCheckpoint,
+    });
+    expect(session.flow.state).toBe('SUPPRESS_DEFENSES');
+    expect(north().destroyed).toBe(false);
+    expect(session.combat.flaks[0]!.destroyed).toBe(true);
+    expect(isMissionWinnable(session.combat, state.player)).toBe(true);
     expect(state.save.writeCount).toBe(writes);
-    const after = mgr.loadSave()!;
-    expect(after.progress!.destroyed.pillars).toEqual([]);
-    expect(after.progress!.phase).toBe('SUPPRESS_DEFENSES');
+    expect(storage.dump()).toEqual(bytes);
+
+    damagePillar(session.combat, north(), north().maxHealth, 'bomb');
+    session.step(FIXED_DT, makeInput());
+    expect(state.mission.score).toBe(5);
+    expect(mgr.loadSave()).toMatchObject({
+      campaign: { score: 5, pilot_index: pilotIndex, dead_pilots: deadPilots },
+      deaths_at_checkpoint: deathsAtCheckpoint,
+      progress: { destroyed: { flaks: ['flak_south'], pillars: ['pillar_north'] } },
+    });
   });
 
   it('F9 checkpoint jumps leave the persisted progress snapshot untouched', () => {
@@ -383,6 +463,15 @@ describe('Mission progress persistence (Wave 4a)', () => {
       if (phase === 'TAKEOFF') {
         expect(pose.airborne).toBe(false);
         expect(pose.position.y).toBeLessThan(5);
+      } else if (phase === 'RETURN_TO_BASE') {
+        expect(pose.airborne).toBe(true);
+        expect(pose.position).toEqual({
+          x: PIAVE_RETURN.runway.center.x,
+          y: PIAVE_RETURN.runway.center.y + FLIGHT_CONFIG.wheelHeight + 22,
+          z: PIAVE_RETURN.endZ + 300,
+        });
+        expect(pose.speed).toBe(40);
+        expect(pose.rotationDeg.x).toBe(FLIGHT_CONFIG.runway.assistFinalPitchDeg);
       } else {
         expect(pose.airborne).toBe(true);
         expect(pose.position.y).toBeGreaterThanOrEqual(90);

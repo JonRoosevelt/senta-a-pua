@@ -129,3 +129,38 @@ it('keeps boxcars aligned through proxy swap, destruction, track exit and reset'
   expect(batch.visible).toBe(true);
   expect(batch.count).toBe(cars.length);
 });
+
+it('draws December impact at contact, isolates Piave and clears reused particles', () => {
+  const scene = new THREE.Scene();
+  const visuals = new CombatVisuals(scene);
+  const combat = createCombatState();
+  const pool = (name: string) => scene.getObjectByName(name) as THREE.InstancedMesh;
+  const pools = ['explosion_puffs', 'smoke_puffs', 'ember_sparks'].map(pool);
+  const flash = pools[0]!;
+  const matrix = new THREE.Matrix4();
+  const velocity = { x: 0, y: -8, z: -60 };
+  visuals.setPiaveEntitiesVisible(false);
+  for (const cause of ['ground', 'flak'] as const) {
+    const pos = { x: 12, y: cause === 'ground' ? 0 : 96, z: -60 };
+    const impact = { cause, pos, velocity };
+    resetCombatState(combat);
+    pushExplosion(combat, 'bomb', velocity).ageSec = 0.1;
+    const event = pushExplosion(combat, 'player', pos);
+    visuals.syncFatalImpact(combat, 10, impact);
+    expect(flash.count).toBe(1);
+    flash.getMatrixAt(0, matrix);
+    expect(new THREE.Vector3().setFromMatrixPosition(matrix)).toMatchObject(pos);
+    event.ageSec = 0.6;
+    visuals.syncFatalImpact(combat, 10.6, impact);
+    const visible = new Set<THREE.Object3D>();
+    scene.traverseVisible(node => visible.add(node));
+    expect(visible.has(scene.getObjectByName('piave_combat_entities')!)).toBe(false);
+    for (const mesh of pools) {
+      expect(visible.has(mesh)).toBe(true);
+      expect(mesh.count).toBeGreaterThan(0);
+    }
+    if (cause === 'ground') visuals.resetTransientVfx();
+    else visuals.setPiaveEntitiesVisible(true);
+    for (const mesh of pools) expect(mesh.count).toBe(0);
+  }
+});

@@ -1,3 +1,4 @@
+import { waitingForSpeech, type SpeechClock } from '../audio/radioQueue.ts';
 import { LIVE_EVENTS_CONFIG, TARGETS_CONFIG } from '../combat/config.ts';
 import {
   activateSmokeColumn,
@@ -11,6 +12,7 @@ import {
 import { WORLD_CONFIG } from '../core/config.ts';
 import { OUT_OF_BOUNDS_RADIO_TEXT } from './bounds.ts';
 import type { GameState, MissionState, Vec3 } from '../core/state.ts';
+import type { RunwayReturnPhase } from './runwayReturn.ts';
 import { getStateLabel } from './states.ts';
 
 export type RadioSpeaker = 'Controle' | 'Ala 2' | 'Ala 3';
@@ -21,6 +23,7 @@ export interface RadioLine {
   text: string;
   durationSec: number;
   priority?: boolean;
+  captionOnly?: boolean;
 }
 
 export type DiscoveryGroupId = 'flak' | 'train' | 'trucks' | 'fighters';
@@ -38,7 +41,7 @@ export const DISCOVERY_PROXIMITY_CONFIG = {
   trucksM: 800,
 } as const;
 
-export interface RadioCue extends RadioLine {
+export interface RadioCue extends RadioLine, SpeechClock {
   remainingSec: number;
 }
 
@@ -59,6 +62,7 @@ export interface MissionFlowState {
   state: MissionState;
   stateTimerSec: number;
   missionElapsedSec: number;
+  runwayReturn: { phase: RunwayReturnPhase; circuitLeg: number };
   radio: RadioCue | null;
   queuedRadio: RadioLine[];
   radioSerial: number;
@@ -104,9 +108,6 @@ export const MISSION_FLOW_CONFIG = {
   germanResponseDurationSec: 8.0,
   egressExitZ: 1650,
   egressSouthPoint: { x: 0, y: 140, z: 600 },
-  returnConfirmDelaySec: 2.0,
-  baseReturnCenter: { x: 0, z: -300 },
-  baseReturnRadius: 600,
   respawnDelaySec: 1.5,
   bannerDefaultSec: 3.5,
   bridgeMarkerPos: {
@@ -126,50 +127,56 @@ export const RADIO_LINES = {
     id: 'takeoff',
     speaker: 'Controle',
     text: 'Jambock, aqui Controle. Inteligência informa movimentação ferroviária inimiga sobre o Rio Piave. Sua missão é interromper esse tráfego.',
-    durationSec: 8.56,
+    durationSec: 9.30,
   },
   formUp: {
     id: 'form_up',
     speaker: 'Ala 2',
-    text: 'Ala Dois: Na sua asa, Jambock. Rumo ao Piave!',
+    text: 'Na sua asa, Jambock. Rumo ao Piave!',
     durationSec: 3.14,
   },
   navigate: {
     id: 'navigate',
     speaker: 'Controle',
     text: 'Mantenha o rumo, Jambock. O alvo está a poucos minutos.',
-    durationSec: 3.79,
+    durationSec: 4.05,
   },
   targetRun: {
     id: 'target_run',
     speaker: 'Ala 2',
-    text: 'Ala Dois: Ponte do Piave à vista, na proa!',
+    text: 'Ponte do Piave à vista, na proa!',
     durationSec: 2.98,
+  },
+  spotterRecon: {
+    id: 'piave_spotter_recon',
+    speaker: 'Ala 2',
+    text: 'Torres Flak nas margens! Derrube as defesas antes da ponte.',
+    durationSec: 5.01,
   },
   suppress: {
     id: 'suppress',
     speaker: 'Controle',
     text: 'Artilharia antiaérea na área do alvo. Suprima as defesas!',
-    durationSec: 4.04,
+    durationSec: 4.50,
   },
   attack: {
     id: 'attack',
     speaker: 'Controle',
     text: 'Corredor aberto! Ataque a ponte, Jambock!',
-    durationSec: 2.94,
+    durationSec: 3.23,
     priority: true,
   },
   firstHit: {
     id: 'first_hit',
     speaker: 'Ala 3',
-    text: 'Ala Três: Bom impacto! Continue o ataque!',
+    text: 'Bom impacto! Continue o ataque!',
     durationSec: 3.62,
   },
   germanResponse: {
     id: 'german_response',
     speaker: 'Controle',
     text: 'Reação alemã! Caças inimigos decolando e comboio de suprimentos fugindo pelo vale. Mantenha a pressão, Jambock!',
-    durationSec: 7.00,
+    durationSec: 7.41,
     priority: true,
   },
   egress: {
@@ -182,61 +189,61 @@ export const RADIO_LINES = {
   returnToBase: {
     id: 'return_to_base',
     speaker: 'Controle',
-    text: 'Retorne à base, Jambock. A missão está cumprida.',
+    text: 'Jambock, pista livre para pouso.',
     durationSec: 3.49,
   },
   flakCleared: {
     id: 'flak_cleared',
     speaker: 'Ala 2',
-    text: 'Ala Dois: Baterias antiaéreas neutralizadas!',
+    text: 'Baterias antiaéreas neutralizadas!',
     durationSec: 3.27,
   },
   fighterDown: {
     id: 'fighter_down',
     speaker: 'Ala 3',
-    text: 'Ala Três: Caça inimigo abatido!',
+    text: 'Caça inimigo abatido!',
     durationSec: 2.60,
   },
   trucksFleeing: {
     id: 'trucks_fleeing',
     speaker: 'Ala 2',
-    text: 'Ala Dois: Caminhões de suprimento deixando o depósito!',
+    text: 'Caminhões de suprimento deixando o depósito!',
     durationSec: 3.70,
   },
   reconSmoke: {
     id: 'recon_smoke',
     speaker: 'Ala 2',
-    text: 'Ala Dois: Fumaça de locomotiva na direção da ponte!',
+    text: 'Fumaça de locomotiva na direção da ponte!',
     durationSec: 3.73,
   },
   reconFlak: {
     id: 'recon_flak',
     speaker: 'Ala 3',
-    text: 'Ala Três: Baterias antiaéreas abrindo fogo na margem norte!',
+    text: 'Baterias antiaéreas abrindo fogo na margem norte!',
     durationSec: 4.26,
   },
   wingTarget: {
     id: 'wing_target',
     speaker: 'Ala 2',
-    text: 'Ala Dois: Alvo confirmado, boa caça!',
+    text: 'Alvo confirmado, boa caça!',
     durationSec: 2.88,
   },
   wingFlak: {
     id: 'wing_flak',
     speaker: 'Ala 3',
-    text: 'Ala Três: Artilharia antiaérea na margem norte, abram os olhos!',
+    text: 'Artilharia antiaérea na margem norte, abram os olhos!',
     durationSec: 4.39,
   },
   discoverTrain: {
     id: 'discover_train',
     speaker: 'Ala 2',
-    text: 'Ala Dois: Trem de suprimentos na linha da ponte!',
+    text: 'Trem de suprimentos na linha da ponte!',
     durationSec: 3.32,
   },
   discoverFighter: {
     id: 'discover_fighter',
     speaker: 'Ala 3',
-    text: 'Ala Três: Caça inimigo em voo, vindo do norte!',
+    text: 'Caça inimigo em voo, vindo do norte!',
     durationSec: 3.65,
   },
   outOfBounds: {
@@ -248,6 +255,14 @@ export const RADIO_LINES = {
   },
 } as const satisfies Record<string, RadioLine>;
 
+const ATTACK_ORDER_IDS: readonly string[] = [
+  RADIO_LINES.suppress.id,
+  RADIO_LINES.spotterRecon.id,
+  RADIO_LINES.attack.id,
+  RADIO_LINES.firstHit.id,
+  RADIO_LINES.germanResponse.id,
+];
+
 export const CHECKPOINT_NOTICE_SEC = 1.2;
 
 export const BANNER_MISSION_START = {
@@ -258,11 +273,6 @@ export const BANNER_MISSION_START = {
 export const BANNER_FORM_UP = {
   title: 'MISSÃO',
   text: 'Forme com o esquadrão',
-} as const;
-
-export const BANNER_MISSION_COMPLETE = {
-  title: 'MISSÃO CUMPRIDA',
-  text: 'RETORNO À BASE CONFIRMADO',
 } as const;
 
 export const PHASE_ORDER: ReadonlyArray<MissionState> = [
@@ -288,6 +298,7 @@ export function createMissionFlowState(startState: MissionState = 'TAKEOFF'): Mi
     state: startState,
     stateTimerSec: 0,
     missionElapsedSec: 0,
+    runwayReturn: { phase: 'final', circuitLeg: 0 },
     radio: null,
     queuedRadio: [],
     radioSerial: 0,
@@ -414,7 +425,7 @@ export function playRadio(flow: MissionFlowState, line: RadioLine | null | undef
     if (flow.radio.id === line.id) return;
     if (flow.queuedRadio.some((q) => q.id === line.id)) return;
   }
-  if (!flow.radio || flow.radio.remainingSec <= 0) {
+  if (!flow.radio || flow.radio.remainingSec <= 0 || (flow.radio.waitSec && line.id === RADIO_LINES.outOfBounds.id)) {
     flow.radio = { ...line, remainingSec: line.durationSec };
     flow.radioSerial += 1;
     return;
@@ -425,6 +436,30 @@ export function playRadio(flow: MissionFlowState, line: RadioLine | null | undef
     if (flow.queuedRadio.length > 4) flow.queuedRadio.pop();
   } else if (flow.queuedRadio.length < 4) {
     flow.queuedRadio.push(line);
+  }
+}
+
+export function useSpotterRadio(flow: MissionFlowState): void {
+  const cue = RADIO_LINES.spotterRecon;
+  if (flow.radio?.id === RADIO_LINES.suppress.id) {
+    flow.radio = { ...cue, remainingSec: cue.durationSec };
+    return;
+  }
+  const index = flow.queuedRadio.findIndex(line => line.id === RADIO_LINES.suppress.id);
+  if (index >= 0) flow.queuedRadio[index] = cue;
+}
+
+export function advancePiaveRadio(flow: MissionFlowState, dt: number): void {
+  if (flow.radio) {
+    if (!waitingForSpeech(flow.radio, dt)) flow.radio.remainingSec -= dt;
+    if (flow.radio.remainingSec <= 0) {
+      flow.radio = null;
+      const next = flow.queuedRadio.shift();
+      if (next) {
+        flow.radio = { ...next, remainingSec: next.durationSec };
+        flow.radioSerial += 1;
+      }
+    }
   }
 }
 
@@ -451,22 +486,20 @@ export function stepMissionFlow(
   state: GameState,
   combat: CombatState,
   dt: number,
+  landingComplete = false,
 ): FlowStepResult {
   const cfg = MISSION_FLOW_CONFIG;
   const player = state.player;
 
   const previousRadio = flow.radio;
-  if (flow.radio) {
-    flow.radio.remainingSec -= dt;
-    if (flow.radio.remainingSec <= 0) {
-      flow.radio = null;
-      const next = flow.queuedRadio.shift();
-      if (next) {
-        flow.radio = { ...next, remainingSec: next.durationSec };
-        flow.radioSerial += 1;
-      }
-    }
+  if (flow.state === 'RETURN_TO_BASE' && flow.runwayReturn.phase !== 'final') {
+    const clearance = RADIO_LINES.returnToBase.id;
+    const queued = flow.queuedRadio.findIndex(line => line.id === clearance);
+    if (queued >= 0) flow.queuedRadio.splice(queued, 1);
+    if (flow.radio?.id === clearance && (flow.runwayReturn.phase === 'go_around' ||
+        flow.queuedRadio.some(line => line.priority))) flow.radio.remainingSec = 0;
   }
+  if (!state.mission.reconActive) advancePiaveRadio(flow, dt);
   const promotedRadio = flow.radio !== previousRadio ? flow.radio : null;
   if (flow.banner) {
     flow.banner.remainingSec -= dt;
@@ -481,6 +514,44 @@ export function stepMissionFlow(
     flow.stateTimerSec += dt;
     flow.missionElapsedSec += dt;
   }
+
+  const none: FlowStepResult = { transition: null, previous: null, natural: false };
+
+  const enter = (
+    next: MissionState,
+    cue?: RadioLine,
+    banner?: { title: string; text: string },
+    discover?: ReadonlyArray<DiscoveryGroupId>,
+  ): FlowStepResult => {
+    const previous = flow.state;
+    flow.state = next;
+    flow.stateTimerSec = 0;
+    applyMissionState(state, next);
+    const boundaryCall = flow.queuedRadio.find(({ id }) => id === RADIO_LINES.outOfBounds.id);
+    const trainCall = next === 'RETURN_TO_BASE'
+      ? flow.queuedRadio.find(({ id }) => id === RADIO_LINES.discoverTrain.id)
+      : undefined;
+    flow.queuedRadio.length = 0;
+    const radioId = flow.radio?.id;
+    const staleAttackOrder = next === 'RETURN_TO_BASE' && radioId && ATTACK_ORDER_IDS.includes(radioId);
+    const keepTrainDiscovery = next === 'RETURN_TO_BASE' && radioId === RADIO_LINES.discoverTrain.id;
+    // A call selected in this step hasn't reached the HUD or the audio engine yet.
+    if (staleAttackOrder || (!keepTrainDiscovery && radioId !== RADIO_LINES.outOfBounds.id &&
+      (flow.radio === promotedRadio || (cue?.priority && flow.radio !== previousRadio)))) flow.radio = null;
+    if (boundaryCall) playRadio(flow, boundaryCall);
+    if (trainCall) playRadio(flow, trainCall);
+    if (flow.banner?.title === 'Checkpoint') flow.banner = null;
+    if (banner) showBanner(flow, banner.title, banner.text);
+    if (cue) playRadio(flow, cue);
+    if (discover) for (const id of discover) discoverGroup(flow, id);
+    return { transition: next, previous, natural: true };
+  };
+
+  if (flow.state === 'RETURN_TO_BASE') {
+    return landingComplete && !player.isDead && player.isOnGround && player.speed === 0
+      ? enter('DEBRIEFING') : none;
+  }
+  if (flow.state === 'DEBRIEFING') return none;
 
   const pillarsDestroyed = countDestroyedPillars(combat);
   const flaksDestroyed = countDestroyedFlaks(combat);
@@ -590,32 +661,7 @@ export function stepMissionFlow(
 
   state.mission.stateLabel = getStateLabel(flow.state);
   void pillarsDestroyed;
-
-  const none: FlowStepResult = { transition: null, previous: null, natural: false };
-  if (player.isDead || flow.state === 'DEBRIEFING') return none;
-
-  const enter = (
-    next: MissionState,
-    cue?: RadioLine,
-    banner?: { title: string; text: string },
-    discover?: ReadonlyArray<DiscoveryGroupId>,
-  ): FlowStepResult => {
-    const previous = flow.state;
-    flow.state = next;
-    flow.stateTimerSec = 0;
-    applyMissionState(state, next);
-    const boundaryCall = flow.queuedRadio.find(({ id }) => id === RADIO_LINES.outOfBounds.id);
-    flow.queuedRadio.length = 0;
-    // A call selected in this step hasn't reached the HUD or the audio engine yet.
-    if (flow.radio?.id !== RADIO_LINES.outOfBounds.id &&
-      (flow.radio === promotedRadio || (cue?.priority && flow.radio !== previousRadio))) flow.radio = null;
-    if (boundaryCall) playRadio(flow, boundaryCall);
-    if (flow.banner?.title === 'Checkpoint') flow.banner = null;
-    if (banner) showBanner(flow, banner.title, banner.text);
-    if (cue) playRadio(flow, cue);
-    if (discover) for (const id of discover) discoverGroup(flow, id);
-    return { transition: next, previous, natural: true };
-  };
+  if (player.isDead) return none;
 
   switch (flow.state) {
     case 'TAKEOFF': {
@@ -668,13 +714,7 @@ export function stepMissionFlow(
     }
     case 'EGRESS': {
       if (player.pos.z <= cfg.egressExitZ) {
-        return enter('RETURN_TO_BASE', RADIO_LINES.returnToBase, BANNER_MISSION_COMPLETE);
-      }
-      break;
-    }
-    case 'RETURN_TO_BASE': {
-      if (flow.stateTimerSec >= cfg.returnConfirmDelaySec) {
-        return enter('DEBRIEFING');
+        return enter('RETURN_TO_BASE', RADIO_LINES.returnToBase);
       }
       break;
     }

@@ -11,7 +11,7 @@ import { TouchControls } from '../src/platform/touchControls.ts';
 import { HudShell } from '../src/ui/hud.ts';
 import { buildSuffolkHudOverlay } from '../src/ui/suffolkHud.ts';
 
-it('highlights Suffolk FOGO only while a live panel displays EM MIRA', () => {
+it('highlights Suffolk FOGO only while a live panel closes the lead circle', () => {
   const width = 844;
   const height = 390;
   const state = createInitialGameState();
@@ -42,10 +42,10 @@ it('highlights Suffolk FOGO only while a live panel displays EM MIRA', () => {
 
   try {
     const fire = touchRoot.querySelector('.touch-btn--fire')!;
-    const aimCue = hudRoot.querySelector('.hud-aim-lock')!;
+    const aimCue = hudRoot.querySelector('.hud-gun-sight')!;
     for (const [heading, locked] of [[90, false], [180, true], [270, false]] as const) {
       player.rotationDeg.y = heading;
-      stepSuffolkCombat(state, combat, createFlightInput(), FIXED_DT, rng, state.mission.touchAssist);
+      stepSuffolkCombat(state, combat, createFlightInput(), FIXED_DT, rng);
       const overlay = buildSuffolkHudOverlay(state, combat, flow, camera, width, height, 0, false, {
         mode: 'touch',
       });
@@ -54,7 +54,8 @@ it('highlights Suffolk FOGO only while a live panel displays EM MIRA', () => {
       touch.setHudLockHighlights(overlay);
       expect(aimCue.classList.contains('is-visible')).toBe(locked);
       expect(fire.classList.contains('is-locked')).toBe(locked);
-      if (locked) expect(aimCue.textContent).toContain('EM MIRA');
+      expect(aimCue.classList.contains('is-aligned')).toBe(locked);
+      if (locked) expect(aimCue.textContent).toBe('ALVO');
     }
     expect(player.ammo).toBe(player.maxAmmo);
   } finally {

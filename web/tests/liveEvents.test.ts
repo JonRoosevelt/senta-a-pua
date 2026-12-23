@@ -263,7 +263,7 @@ describe('Flak 88 elevated tower hit geometry', () => {
   it('places the Flak target center and aim candidate near the 8.4 m tower gun deck (~9 m)', () => {
     const combat = createCombatState();
     const candidates: Array<{ id: string; pos: { x: number; y: number; z: number } }> = [];
-    getAimCandidates(combat, { x: 0, y: 100, z: 2400 }, candidates);
+    getAimCandidates(combat, candidates);
     for (const flak of combat.flaks) {
       const centerY = flak.pos.y + FLAK_CONFIG.hitOffsetY;
       expect(centerY).toBeGreaterThan(8.4);
@@ -367,8 +367,8 @@ describe('Scripted mid-flight events (recon callouts, smoke beacons, flak barrag
     }
     expect(heardWingTarget).toBe(true);
     expect(session.flow.wingTargetCuePlayed).toBe(true);
-    expect(RADIO_LINES.wingTarget.text).toContain('Ala Dois');
-    expect(RADIO_LINES.wingFlak.text).toContain('Ala Três');
+    expect(RADIO_LINES.wingTarget.speaker).toBe('Ala 2');
+    expect(RADIO_LINES.wingFlak.speaker).toBe('Ala 3');
   });
 
   it('schedules a dynamic Flak barrage: fast bursts then a slow pause, staggered per emplacement', () => {

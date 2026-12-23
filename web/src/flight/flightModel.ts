@@ -13,6 +13,7 @@ import {
   quatRotateVec,
   quatToEulerYXZDeg,
   smoothstep,
+  wrapDegrees,
   type Quat,
 } from '../core/math.ts';
 import type { PlayerState, Vec3 } from '../core/state.ts';
@@ -22,7 +23,15 @@ const FORWARD_LOCAL: Vec3 = { x: 0, y: 0, z: -1 };
 const RIGHT_LOCAL: Vec3 = { x: 1, y: 0, z: 0 };
 const UP_LOCAL: Vec3 = { x: 0, y: 1, z: 0 };
 
+export interface FlightRunway {
+  center: Readonly<Vec3>;
+  headingDeg: number;
+  length: number;
+  width: number;
+}
+
 export interface FlightStepOptions {
+  runway?: FlightRunway;
   groundY: number;
   groundHeightAt?: (x: number, z: number) => number;
   invincible?: boolean;
@@ -33,6 +42,21 @@ export interface FlightStepResult {
   crashed: boolean;
   liftedOff: boolean;
   stallAmount: number;
+  runwayStatus?: 'touchdown' | 'rollout' | 'stopped';
+}
+
+function insideRunway(runway: FlightRunway, x: number, z: number): boolean {
+  const dx = x - runway.center.x;
+  const dz = z - runway.center.z;
+  const yaw = runway.headingDeg * DEG_TO_RAD;
+  const sin = Math.sin(yaw);
+  const cos = Math.cos(yaw);
+  return Math.abs(dx * cos - dz * sin) <= runway.width * 0.5
+    && Math.abs(dx * sin + dz * cos) <= runway.length * 0.5;
+}
+
+function terrainY(options: FlightStepOptions, x: number, z: number): number {
+  return Math.max(options.groundY, options.groundHeightAt?.(x, z) ?? options.groundY);
 }
 
 function groundThrustFraction(throttle: number): number {
@@ -61,20 +85,23 @@ function stepGroundRoll(
   player: PlayerState,
   input: FlightInput,
   dt: number,
-  groundY: number,
-  effThrottle: number,
-  assist: boolean,
-  groundHeightAt?: (x: number, z: number) => number,
+  options: FlightStepOptions,
 ): FlightStepResult {
   const cfg = FLIGHT_CONFIG;
+  const { runway } = options;
+  const rollout = Boolean(runway && !player.takeoffMode);
+  const effThrottle = groundThrustFraction(player.throttle);
 
   let accel = cfg.groundThrustAccel * effThrottle - cfg.groundDragK * player.speed * player.speed;
-  if (effThrottle <= 0) accel -= cfg.rollingFriction;
+  if (effThrottle <= 0) accel -= rollout ? cfg.runway.idleBrakeAccel : cfg.rollingFriction;
   if (player.speed <= 0 && accel < 0) accel = 0;
   player.speed = clamp(player.speed + accel * dt, 0, cfg.maxSpeed);
 
-  const canRotate = player.speed >= cfg.takeoffRotateSpeed;
-  const pitchCmd = assist ? Math.max(clamp(input.pitch, -1, 1), cfg.assistTakeoffRotatePitch) : clamp(input.pitch, -1, 1);
+  const canRotate = !rollout && player.speed >= cfg.takeoffRotateSpeed;
+  const manualPitch = clamp(input.pitch, -1, 1);
+  const pitchCmd = options.assist && !runway
+    ? Math.max(manualPitch, cfg.assistTakeoffRotatePitch)
+    : manualPitch;
   const targetPitchRate = canRotate ? pitchCmd * cfg.groundPitchRate : 0;
   player.pitchRate = damp(player.pitchRate, targetPitchRate, cfg.pitchDampingTau, dt);
   player.rollRate = 0;
@@ -87,16 +114,23 @@ function stepGroundRoll(
   player.rotationDeg.x = pitchDeg;
   player.rotationDeg.z = 0;
 
+  if (runway) {
+    const steer = clamp(input.yaw || input.roll, -1, 1);
+    const authority = clamp01(player.speed / cfg.runway.fullSteeringSpeed);
+    player.rotationDeg.y = wrapDegrees(player.rotationDeg.y - steer * authority * cfg.runway.steerRateDeg * dt);
+  }
   const yawRad = player.rotationDeg.y * DEG_TO_RAD;
   const fwdX = -Math.sin(yawRad);
   const fwdZ = -Math.cos(yawRad);
 
   player.pos.x += fwdX * player.speed * dt;
   player.pos.z += fwdZ * player.speed * dt;
-  const surfaceY = groundHeightAt
-    ? Math.max(groundY, groundHeightAt(player.pos.x, player.pos.z))
-    : groundY;
-  player.pos.y = surfaceY + cfg.wheelHeight;
+  const ground = terrainY(options, player.pos.x, player.pos.z);
+  const stripY = runway && ground <= runway.center.y && insideRunway(runway, player.pos.x, player.pos.z)
+    ? runway.center.y
+    : undefined;
+  const onStrip = stripY !== undefined;
+  player.pos.y = (stripY ?? ground) + cfg.wheelHeight;
 
   player.velocity.x = fwdX * player.speed;
   player.velocity.y = 0;
@@ -104,7 +138,7 @@ function stepGroundRoll(
 
   let liftedOff = false;
   const noseUp = Math.sin(player.rotationDeg.x * DEG_TO_RAD);
-  if (player.speed >= cfg.takeoffClimbSpeed && noseUp > cfg.liftoffNoseUpMin) {
+  if ((!runway || onStrip) && !rollout && player.speed >= cfg.takeoffClimbSpeed && noseUp > cfg.liftoffNoseUpMin) {
     liftedOff = true;
     player.isOnGround = false;
     player.takeoffMode = false;
@@ -119,19 +153,19 @@ function stepGroundRoll(
   player.altitudeY = player.pos.y;
   player.altitudeAgl = 0;
   advancePropeller(player, dt);
-  return { crashed: false, liftedOff, stallAmount: 0 };
+  const result: FlightStepResult = { crashed: Boolean(runway && !onStrip && !options.invincible), liftedOff, stallAmount: 0 };
+  if (rollout && onStrip) result.runwayStatus = player.speed === 0 ? 'stopped' : 'rollout';
+  return result;
 }
 
 function stepAirborne(
   player: PlayerState,
   input: FlightInput,
   dt: number,
-  groundY: number,
-  invincible: boolean,
-  assist: boolean,
-  groundHeightAt?: (x: number, z: number) => number,
+  options: FlightStepOptions,
 ): FlightStepResult {
   const cfg = FLIGHT_CONFIG;
+  const { assist, runway } = options;
   const speed0 = player.speed;
 
   const eff = clamp(speed0 / cfg.controlRefSpeed, cfg.minControlEffectiveness, 1);
@@ -163,10 +197,12 @@ function stepAirborne(
     rollTarget = rollCmd * cfg.rollSpeed * eff;
   }
   if (assist && Math.abs(pitchCmd) < stickCentered) {
-    const targetPitchDeg =
-      player.altitudeAgl < cfg.assistLowAltitudeM
-        ? cfg.assistClimbPitchDeg
-        : cfg.assistCruisePitchDeg;
+    let targetPitchDeg: number = player.altitudeAgl < cfg.assistLowAltitudeM
+      ? cfg.assistClimbPitchDeg
+      : cfg.assistCruisePitchDeg;
+    if (runway && !player.takeoffMode && player.throttle < cfg.runway.assistGoAroundThrottle) {
+      targetPitchDeg = cfg.runway.assistFinalPitchDeg;
+    }
     const errRad = (targetPitchDeg - player.rotationDeg.x) * DEG_TO_RAD;
     const levelRate = clamp(
       errRad * cfg.assistPitchLevelGain,
@@ -210,18 +246,48 @@ function stepAirborne(
   player.velocity.y = forward.y * player.speed + sagY;
   player.velocity.z = forward.z * player.speed;
 
+  const startY = player.pos.y;
   player.pos.x += player.velocity.x * dt;
   player.pos.y += player.velocity.y * dt;
   player.pos.z += player.velocity.z * dt;
 
-  let crashed = false;
-  const surfaceY = groundHeightAt
-    ? Math.max(groundY, groundHeightAt(player.pos.x, player.pos.z))
-    : groundY;
+  quatToEulerYXZDeg(q, player.rotationDeg);
+  const ground = terrainY(options, player.pos.x, player.pos.z);
+  let surfaceY = ground;
+  let touchdown = false;
+  if (runway && ground <= runway.center.y) {
+    if (insideRunway(runway, player.pos.x, player.pos.z)) surfaceY = runway.center.y;
+
+    // ponytail: A single wheel-plane point models contact. Sloped strips need separate gear contacts.
+    const wheelY = runway.center.y + cfg.wheelHeight;
+    if (player.velocity.y < 0 && startY >= wheelY && player.pos.y <= wheelY) {
+      const secondsAfterContact = (player.pos.y - wheelY) / player.velocity.y;
+      const x = player.pos.x - player.velocity.x * secondsAfterContact;
+      const z = player.pos.z - player.velocity.z * secondsAfterContact;
+      if (insideRunway(runway, x, z) && terrainY(options, x, z) <= runway.center.y) {
+        surfaceY = runway.center.y;
+        player.pos.x = x;
+        player.pos.z = z;
+        const limits = cfg.runway;
+        touchdown = player.speed >= cfg.liftFullSpeed && player.speed <= limits.maxTouchdownSpeed
+          && player.velocity.y >= -limits.maxSinkSpeed
+          && Math.abs(player.rotationDeg.z) <= limits.maxBankDeg
+          && Math.abs(wrapDegrees(player.rotationDeg.y - runway.headingDeg)) <= limits.maxHeadingErrorDeg;
+      }
+    }
+  }
   const floorY = surfaceY + cfg.wheelHeight;
-  if (player.pos.y <= floorY) {
+  let crashed = false;
+  if (touchdown) {
+    player.isOnGround = true;
+    player.takeoffMode = false;
+    player.crashGraceTimer = 0;
+    player.speed = Math.hypot(player.velocity.x, player.velocity.z);
+    player.velocity.y = 0;
     player.pos.y = floorY;
-    if (invincible || player.crashGraceTimer > 0) {
+  } else if (player.pos.y <= floorY) {
+    player.pos.y = floorY;
+    if (options.invincible || player.crashGraceTimer > 0) {
       if (player.velocity.y < 0) player.velocity.y = 0;
     } else {
       crashed = true;
@@ -232,12 +298,13 @@ function stepAirborne(
     player.crashGraceTimer = Math.max(0, player.crashGraceTimer - dt);
   }
 
-  quatToEulerYXZDeg(q, player.rotationDeg);
   player.altitudeY = player.pos.y;
   player.altitudeAgl = Math.max(0, player.pos.y - floorY);
   advancePropeller(player, dt);
 
-  return { crashed, liftedOff: false, stallAmount };
+  const result: FlightStepResult = { crashed, liftedOff: false, stallAmount };
+  if (touchdown) result.runwayStatus = 'touchdown';
+  return result;
 }
 
 // Pure fixed-step flight integrator. Caller snapshots prev fields before invoking.
@@ -249,12 +316,11 @@ export function stepPlayerFlight(
 ): FlightStepResult {
   const cfg = FLIGHT_CONFIG;
 
-  const assist = Boolean(options.assist);
   const throttleIn = clamp(input.throttleDelta, -1, 1);
   if (throttleIn !== 0) {
     player.throttle = clamp(player.throttle + throttleIn * cfg.throttleRate * dt, 0, 1);
   }
-  if (assist && player.isOnGround && throttleIn >= 0 && player.throttle < cfg.assistAutoTakeoffThrottle) {
+  if (options.assist && !options.runway && player.isOnGround && throttleIn >= 0 && player.throttle < cfg.assistAutoTakeoffThrottle) {
     player.throttle = Math.min(
       cfg.assistAutoTakeoffThrottle,
       player.throttle + cfg.assistAutoTakeoffRate * dt,
@@ -262,24 +328,7 @@ export function stepPlayerFlight(
   }
   updateLook(player, input, dt);
 
-  if (player.isOnGround) {
-    return stepGroundRoll(
-      player,
-      input,
-      dt,
-      options.groundY,
-      groundThrustFraction(player.throttle),
-      assist,
-      options.groundHeightAt,
-    );
-  }
-  return stepAirborne(
-    player,
-    input,
-    dt,
-    options.groundY,
-    Boolean(options.invincible),
-    assist,
-    options.groundHeightAt,
-  );
+  return player.isOnGround
+    ? stepGroundRoll(player, input, dt, options)
+    : stepAirborne(player, input, dt, options);
 }

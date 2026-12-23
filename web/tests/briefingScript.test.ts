@@ -156,7 +156,7 @@ describe('Briefing cutscene script (Wave 8 spoiler-free re-cut / pm_santa audio)
     const [s1, s2, s3, s4] = BRIEFING_SLIDES;
     expect(s1!.captions.map((c) => c.text)).toEqual([
       'Pilotos do Primeiro Grupo de Aviação de Caça.',
-      'Os alemães movem homens e suprimentos pela ferrovia do Rio Piave.',
+      'A inteligência confirmou: os alemães movem homens e suprimentos pela ferrovia do Rio Piave.',
       'Uma única ponte. E ela vai cair.',
     ]);
     expect(s1!.ttsText).toBe(

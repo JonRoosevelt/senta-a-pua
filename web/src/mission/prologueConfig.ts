@@ -46,8 +46,6 @@ export const PROLOGUE_CONFIG = {
   hangarBombRadius: 22,
   hangarTouchBombRadius: 30,
   minBombReleaseAgl: 55,
-  rearmDistance: 520,
-  rearmDelaySec: 2,
   flakHitOffsetY: 7,
   flakHitRadius: 9,
   flakHealth: 40,

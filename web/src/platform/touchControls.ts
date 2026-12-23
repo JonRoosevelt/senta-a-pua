@@ -11,6 +11,8 @@ import { bombReleaseActionable, type HudOverlayData } from '../ui/hudData.ts';
 export interface TouchControlsOptions {
   getThrottle: () => number;
   getOnGround?: () => boolean;
+  allowTakeoffThrottlePreset?: () => boolean;
+  cadet?: boolean;
   base: InputSource;
 }
 
@@ -68,9 +70,7 @@ export class TouchControls implements InputSource {
 
   constructor(root: HTMLElement, options: TouchControlsOptions) {
     this.options = options;
-    const initialThrottle = options.getThrottle();
-    const onGround = options.getOnGround?.() ?? true;
-    this.desiredThrottle = onGround && initialThrottle < 0.5 ? TOUCH_DEFAULT_THROTTLE : initialThrottle;
+    this.desiredThrottle = this.throttleAtSync(true);
 
     this.root = document.createElement('div');
     this.root.className = 'touch-controls';
@@ -109,6 +109,12 @@ export class TouchControls implements InputSource {
     this.bombBtn.type = 'button';
     this.bombBtn.className = 'touch-btn touch-btn--bomb';
     this.bombBtn.textContent = 'BOMBA';
+    if (options.cadet) {
+      this.fireBtn.style.visibility = 'hidden';
+      this.fireBtn.disabled = true;
+      this.bombBtn.hidden = true;
+      this.bombBtn.disabled = true;
+    }
     buttons.append(this.fireBtn, this.bombBtn);
     right.append(this.throttleEl, buttons);
 
@@ -117,14 +123,20 @@ export class TouchControls implements InputSource {
 
     this.bindStick();
     this.bindThrottle();
-    this.bindButton(this.fireBtn, FIRE_BUTTON_KEY);
-    this.bindButton(this.bombBtn, BOMB_BUTTON_KEY);
+    if (!options.cadet) {
+      this.bindButton(this.fireBtn, FIRE_BUTTON_KEY);
+      this.bindButton(this.bombBtn, BOMB_BUTTON_KEY);
+    }
     this.bindLifecycle();
     this.positionKnob();
     this.applyThrottleVisual();
   }
 
   private bindLifecycle(): void {
+    // A held touch keeps its original target after the controls hide, but its click can hit the debrief.
+    this.bind(this.root, 'touchend', (event) => {
+      if (event.cancelable) event.preventDefault();
+    });
     this.bind(window, 'blur', () => this.clearHeldActions());
     this.bind(window, 'pointercancel', (event) => this.releasePointer(event.pointerId));
     this.bind(window, 'pointerup', (event) => this.releasePointer(event.pointerId));
@@ -281,6 +293,7 @@ export class TouchControls implements InputSource {
     });
     this.bind(this.throttleEl, 'pointerup', release);
     this.bind(this.throttleEl, 'pointercancel', release);
+    this.bind(this.throttleEl, 'lostpointercapture', release);
   }
 
   private bindButton(btn: HTMLButtonElement, key: string): void {
@@ -331,14 +344,27 @@ export class TouchControls implements InputSource {
       this.clearHeldActions();
       this.setLockHighlights(false, false);
     } else {
-      const current = this.options.getThrottle();
-      const onGround = this.options.getOnGround?.() ?? false;
-      this.desiredThrottle = onGround && current < 0.5 ? TOUCH_DEFAULT_THROTTLE : current;
-      this.applyThrottleVisual();
+      this.syncThrottle();
     }
   }
 
-  setHudLockHighlights(overlay: Pick<HudOverlayData, 'aimLock' | 'bombSight'>): void {
+  private throttleAtSync(defaultOnGround: boolean): number {
+    const current = this.options.getThrottle();
+    const onGround = this.options.getOnGround?.() ?? defaultOnGround;
+    const allowPreset = this.options.allowTakeoffThrottlePreset?.() ?? true;
+    return allowPreset && onGround && current < 0.5 ? TOUCH_DEFAULT_THROTTLE : current;
+  }
+
+  syncThrottle(): void {
+    this.desiredThrottle = this.throttleAtSync(false);
+    this.applyThrottleVisual();
+  }
+
+  setBombAvailable(available: boolean): void {
+    this.bombBtn.hidden = !available;
+  }
+
+  setHudLockHighlights(overlay: HudOverlayData): void {
     this.setLockHighlights(overlay.aimLock !== null, bombReleaseActionable(overlay));
   }
 
@@ -367,6 +393,7 @@ export class TouchControls implements InputSource {
 
     if (this.visible) {
       applyVirtualStick(overlay, this.stickX, this.stickY);
+      if (this.options.cadet && this.baseFrame.throttleDelta && this.throttlePointer === null) this.syncThrottle();
       overlay.throttleDelta = throttleDeltaToward(
         this.options.getThrottle(),
         this.desiredThrottle,
