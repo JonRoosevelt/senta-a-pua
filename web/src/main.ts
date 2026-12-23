@@ -130,6 +130,7 @@ function boot(): void {
   });
   const arrival = new FlightArrival(hudRoot, canvas);
   const sound = new SoundEngine();
+  let contextLost = false;
   const canopyOil = new CanopyOilVfx(document.body);
 
   const state = createInitialGameState();
@@ -541,6 +542,9 @@ function boot(): void {
           }
         : undefined,
     });
+    sound.syncMusic(document.hidden || contextLost || screens.isOpening() ? null : state.mission,
+      chapter === 'segunda' && (session.segunda.phase === 'intercept' || session.segunda.phase === 'braking'),
+      screens.flashbackSlideId);
   };
 
   let debugHandle: DebugHandle | null = null;
@@ -585,6 +589,10 @@ function boot(): void {
   };
 
   const screenCallbacks: ScreenCallbacks = {
+    onStart: () => {
+      sound.unlock();
+      syncScreens();
+    },
     onReviewSegundaMemory: () => {
       if (state.mission.paused && session.isSegundaChapter() && memory.start(world.scene, () => {
         resetInputs();
@@ -921,6 +929,7 @@ function boot(): void {
   document.addEventListener('visibilitychange', () => {
     memory.suspend(document.hidden || contextLost);
     if (document.visibilityState === 'hidden') {
+      sound.syncMusic(null);
       resetInputs();
       sound.clearSegundaEffects();
     }
@@ -939,6 +948,11 @@ function boot(): void {
   window.addEventListener('touchstart', () => sound.unlock(), { passive: true });
   window.addEventListener('keydown', (event) => {
     sound.unlock();
+    if (screens.isOpening() && event.key === 'Enter') {
+      event.preventDefault();
+      if (!event.repeat) screens.handleGamepadConfirm();
+      return;
+    }
     if (memory.active && event.code !== 'KeyM') {
       if (event.code === 'Space' || event.code === 'Escape' || event.code === 'KeyP') event.preventDefault();
       if (!event.repeat && (event.code === 'Escape' || event.code === 'KeyP')) {
@@ -1023,10 +1037,10 @@ function boot(): void {
     );
   };
 
-  let contextLost = false;
   canvas.addEventListener('webglcontextlost', (event) => {
     event.preventDefault();
     contextLost = true;
+    sound.syncMusic(null);
     memory.suspend(true);
     sound.clearSegundaEffects();
     session.segunda.clearLook();

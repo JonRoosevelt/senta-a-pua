@@ -142,36 +142,11 @@
   animation: none;
 }
 
-.menu-card {
-  max-width: 640px;
-  text-align: left;
-}
-
 .menu-title {
   font-size: clamp(42px, 8vw, 76px);
   color: #e0b020;
   letter-spacing: 0.04em;
   text-shadow: 0 3px 0 rgba(0, 0, 0, 0.45);
-}
-
-.menu-tagline {
-  font-size: 13px;
-  letter-spacing: 0.18em;
-  color: #c7bfa8;
-  margin-top: 4px;
-}
-
-.menu-actions {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin-top: 24px;
-  max-width: 340px;
-}
-
-.menu-actions .screen-btn {
-  text-align: left;
-  width: 100%;
 }
 
 .menu-actions .screen-btn[hidden] {
@@ -304,12 +279,6 @@
 }
 
 @media (max-height: 400px) and (min-width: 431px) {
-  .menu-card .menu-actions {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    max-width: none;
-  }
-
   .missions-card > p {
     margin: 6px 0 10px;
     font-size: 12px;
@@ -1897,10 +1866,6 @@
   filter: drop-shadow(0 3px 6px rgba(0, 0, 0, 0.45));
 }
 
-.menu-header-text {
-  min-width: 0;
-}
-
 .menu-tagline-row {
   display: flex;
   align-items: center;
@@ -1921,10 +1886,6 @@
   height: 22px;
   object-fit: contain;
   flex: 0 0 auto;
-}
-
-.menu-tagline-row .menu-tagline {
-  margin-top: 0;
 }
 
 .debrief-heading-block {
@@ -1970,6 +1931,7 @@
   display: contents;
 }
 
+.screen--briefing:not(.is-cutscene),
 .screen--segunda {
   padding: max(8px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
     max(8px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
@@ -2184,25 +2146,6 @@
     gap: 6px;
   }
 
-  .menu-actions {
-    margin-top: 12px;
-    gap: 7px;
-  }
-
-  .menu-actions .screen-btn {
-    min-height: 44px;
-    padding: 5px 12px;
-    font-size: 13px;
-  }
-
-  .menu-card .screen-rule {
-    margin: 8px 0;
-  }
-
-  .menu-footer {
-    margin-top: 10px;
-  }
-
   .debrief-emblem {
     width: 40px;
     height: 40px;
@@ -2357,4 +2300,216 @@
 
 .segunda-memory > .segunda-memory-help {
   width: 80px;
+}
+
+.screen.screen--main-menu {
+  --gold: #ffce66;
+  --veil: linear-gradient(90deg, #061c2d, #081f32 32%, #081f32f5 36%, transparent 55%);
+  padding: 0;
+  background: #0b283b url('/opening/pisa.webp') center/cover;
+  color: #fff4d8;
+  font: 700 14px/1.2 'Avenir Next', Arial, sans-serif;
+  text-align: center;
+  text-transform: uppercase;
+  letter-spacing: .1em;
+  text-shadow: 0 2px 5px #041c2b;
+}
+
+.paintings, .paintings > div, .paintings::after, .opening-title {
+  position: absolute;
+  inset: 0;
+}
+
+.paintings::after {
+  content: '';
+  background: var(--veil);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .paintings > div {
+    opacity: 0;
+    background: center/cover no-repeat;
+    animation: painting 48s ease-in-out infinite;
+  }
+
+  .paintings > :nth-child(1) { background-image: url('/opening/rio.webp'); }
+  .paintings > :nth-child(2) { background-image: url('/opening/suffolk.webp'); animation-delay: 8s; }
+  .paintings > :nth-child(3) { background-image: url('/opening/piave.webp'); animation-delay: 16s; }
+  .paintings > :nth-child(4) { background-image: url('/opening/ostiglia.webp'); animation-delay: 24s; }
+  .paintings > :nth-child(5) {
+    background-image: url('/opening/ritorno.webp');
+    animation-delay: 32s;
+    animation-name: homecoming;
+  }
+
+  /* Keep the outgoing painting opaque until its successor covers it. */
+  @keyframes painting {
+    0%, 12.5%, 35%, 100% { opacity: 0; }
+    16.666667%, 34% { opacity: 1; }
+  }
+
+  @keyframes homecoming {
+    0%, 12.5%, 33.333333%, 100% { opacity: 0; }
+    16.666667%, 29.166667% { opacity: 1; }
+  }
+}
+
+.opening-title {
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+  text-transform: inherit;
+  letter-spacing: inherit;
+}
+
+.opening-title:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: -4px;
+}
+
+.opening-panel {
+  display: block;
+  position: relative;
+  width: 30%;
+  margin: auto auto auto max(4%, env(safe-area-inset-left));
+  padding-block: max(4px, env(safe-area-inset-top)) max(4px, env(safe-area-inset-bottom));
+}
+
+.opening-panel[hidden] { display: none; }
+
+.opening-label {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  color: var(--gold);
+  font-size: clamp(11px, .95vw, 18px);
+  letter-spacing: .16em;
+}
+
+.opening-title img, .menu-header-row .menu-emblem {
+  display: block;
+  width: min(94%, 49dvh);
+  height: auto;
+  aspect-ratio: 1;
+  margin: 2dvh auto;
+  filter: drop-shadow(0 6px 8px #04162199);
+}
+
+.opening-title strong {
+  display: block;
+  margin-bottom: 1dvh;
+  font: italic 700 clamp(16px, 2.06vw, 36px)/1.2 Georgia, serif;
+  letter-spacing: -.04em;
+  text-transform: none;
+}
+
+[data-role="start-prompt"] {
+  display: block;
+  margin-top: 5dvh;
+  line-height: 44px;
+  font-size: clamp(13px, 1.1vw, 20px);
+}
+
+.menu-header-row .menu-emblem {
+  width: min(63%, 31dvh);
+  margin: 0 auto 1dvh;
+}
+
+.menu-card .menu-actions {
+  width: 80%;
+  margin: 2dvh auto 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.menu-actions .screen-btn {
+  border: none;
+  border-bottom: 1px solid #fff4d837;
+  padding: 2px 8px;
+  min-height: max(44px, 6.5dvh);
+  font: inherit;
+  font-size: clamp(13px, 1.24vw, 22px);
+  letter-spacing: .09em;
+  color: inherit;
+  background: transparent;
+}
+
+.menu-actions:not(:has(:hover, :focus-visible, .is-gamepad-focus)) .screen-btn:nth-child(1 of :not([hidden])),
+.menu-actions .screen-btn:is(:hover, :focus-visible, .is-gamepad-focus) {
+  background: var(--gold);
+  color: #102a38;
+  clip-path: polygon(4% 0, 100% 0, 96% 100%, 0 100%);
+}
+
+.menu-card .menu-footer {
+  color: #dfd7c3;
+  margin-top: 1.5dvh;
+  letter-spacing: .04em;
+  text-transform: none;
+}
+
+.screen--briefing:not(.is-cutscene), .chapter-loading {
+  background: linear-gradient(90deg, #081f32ef 20%, transparent 65%), var(--chapter-art) center/cover;
+}
+
+.briefing-cutscene:has(.chapter-loading:not([hidden])) .cutscene-stamp {
+  visibility: hidden;
+}
+
+.chapter-loading {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  padding-left: max(6%, env(safe-area-inset-left));
+  color: #ffce66;
+  font: 700 clamp(13px, 1.1vw, 20px) 'Avenir Next', Arial, sans-serif;
+  text-transform: uppercase;
+}
+
+.chapter-loading:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2dvh;
+}
+
+.chapter-loading img { width: min(14vw, 20dvh); }
+.chapter-loading strong {
+  width: 35%;
+  font: 700 clamp(24px, 3.6vw, 64px)/1 Georgia, serif;
+  color: #fff4d8;
+  text-transform: none;
+}
+
+@media (max-width: 1050px), (max-height: 560px) {
+  .screen.screen--main-menu {
+    --veil: linear-gradient(90deg, #061c2d, #081f32f5 41%, transparent 62%);
+  }
+  .opening-panel { width: 38%; margin-left: max(2%, env(safe-area-inset-left)); }
+  .menu-header-row .menu-emblem { width: min(40%, 19dvh); }
+  .menu-card .menu-actions { width: 100%; margin-top: 4px; }
+  .menu-actions .screen-btn { letter-spacing: .04em; }
+  .menu-card .menu-notice { margin-top: 3px; padding: 3px; text-transform: none; }
+  .menu-card .menu-footer {
+    position: fixed;
+    right: max(8px, env(safe-area-inset-right));
+    bottom: max(8px, env(safe-area-inset-bottom));
+    width: 46%;
+    padding: 5px;
+    background: #081f32d9;
+  }
+  [data-role="start-prompt"] { margin-top: 2dvh; border-block: 1px solid #ffce6680; }
+}
+
+@media (max-height: 390px) {
+  .menu-card .menu-tagline-row { display: none; }
+  .menu-card:has(.menu-notice:not([hidden])) .menu-emblem { width: 11dvh; }
+  .chapter-loading { padding-bottom: 6dvh; }
+  .chapter-loading img { width: 14dvh; }
+  .chapter-loading strong { width: 45%; }
+  .menu-header-row .menu-emblem { width: 16dvh; margin-bottom: 0; }
 }

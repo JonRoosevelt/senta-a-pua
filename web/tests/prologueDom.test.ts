@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from 'vitest';
+import { campaignMusic } from '../src/audio/music.ts';
 import { createInitialGameState, type GameState } from '../src/core/state.ts';
 import { setChapter } from '../src/mission/chapter.ts';
 import { FLASHBACK_SLIDES } from '../src/ui/briefingScript.ts';
@@ -198,6 +199,22 @@ describe('Sprint 2 UI: chapter briefings (briefingScript -> AppScreens DOM)', ()
 });
 
 describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', () => {
+  it('plays Brazil from João Pessoa through Natal and switches back on departure', () => {
+    const root = makeRoot();
+    const screens = new AppScreens(root, makeCallbacks().callbacks);
+    const state = flashbackState();
+    const { mission } = state;
+    screens.sync(state, null, false, null, null, { flashbackActive: true });
+    const next = root.querySelector<HTMLButtonElement>('[data-role="fb-next"]')!;
+    const tracks = FLASHBACK_SLIDES.map(() => {
+      const track = campaignMusic(mission.screen, mission.state, false, undefined, screens.flashbackSlideId);
+      next.click();
+      return track;
+    });
+    expect(tracks).toEqual(['briefing', 'brazil', 'brazil', 'brazil', 'briefing', 'briefing']);
+    expect(screens.flashbackSlideId).toBeUndefined();
+  });
+
   it('renders 6 emblem-mapped slides, advances by click, and completes on the final CONTINUAR', () => {
     const root = makeRoot();
     const { callbacks, played } = makeCallbacks();

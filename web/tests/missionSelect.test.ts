@@ -28,10 +28,11 @@ function legacyPiave(missionIndex: number): SaveSnapshotV1 {
   };
 }
 
-function mountMenu(session: MissionSession) {
+function mountMenu(session: MissionSession, onStart?: () => void) {
   const root = document.createElement('div');
   document.body.append(root);
   const callbacks: ScreenCallbacks = {
+    onStart,
     getSelectableChapters: () => session.getSelectableChapters(),
     onSelectChapter: vi.fn((chapter) => { session.startChapterReplay(chapter); }),
     onContinue: () => { session.continueFromMenu(); },
@@ -63,12 +64,41 @@ function mountMenu(session: MissionSession) {
     render();
   };
   render();
-  return { root, callbacks, button, click, render };
+  return { root, callbacks, button, click, render, screens };
 }
 
-afterEach(() => document.body.replaceChildren());
+afterEach(() => {
+  vi.unstubAllEnvs();
+  document.body.replaceChildren();
+});
 
 describe('mission selection', () => {
+  it.each([false, true])('opens once and focuses the first available action with save=%s', saved => {
+    const storage = new MemoryStorage();
+    const save = new SaveManager(storage);
+    if (saved) storage.setItem(save.key, JSON.stringify(legacyPiave(0)));
+    const session = createMissionSession(createInitialGameState(), { saveManager: save });
+    session.bootToMenu();
+    const before = storage.dump();
+    const start = vi.fn();
+    const ui = mountMenu(session, start);
+    expect(document.activeElement).toBe(ui.button('[data-action="start"]'));
+    expect(ui.button('.menu-card').hidden).toBe(true);
+    if (saved) ui.screens.handleGamepadConfirm();
+    else ui.click('[data-action="start"]');
+    expect(start).toHaveBeenCalledOnce();
+    expect(storage.dump()).toEqual(before);
+    const action = saved ? '[data-action="continue"]' : '[data-action="new-game"]';
+    expect(document.activeElement).toBe(ui.button(action));
+    ui.click(action);
+    expect(getChapter(session.state)).toBe(saved ? 'piave' : 'prologue');
+    expect(session.state.mission.screen).toBe('briefing');
+    session.returnToMenu();
+    ui.render();
+    expect(ui.button('.menu-card').hidden).toBe(false);
+    expect(ui.screens.isOpening()).toBe(false);
+  });
+
   it('keeps locked chapter metadata out of the picker and returns focus on Escape', () => {
     const session = createMissionSession(createInitialGameState());
     session.bootToMenu();
@@ -103,6 +133,10 @@ describe('mission selection', () => {
     ['piave', 'takeoff', 'MISSÃO 01 · PONTE DO PIAVE'],
     ['segunda', 'segunda_takeoff', 'MISSÃO 02 · A SEGUNDA PASSAGEM'],
   ] as const)('opens %s briefing and starts at %s on a clean Preview', (chapter, checkpoint, story) => {
+    vi.stubEnv('BASE_URL', './');
+    const base = document.createElement('base');
+    base.href = 'https://example.test/game/';
+    document.body.append(base);
     const storage = new MemoryStorage();
     const session = createMissionSession(createInitialGameState(), { storage, previewMissions: true });
     session.bootToMenu();
@@ -113,8 +147,16 @@ describe('mission selection', () => {
     expect(getChapter(session.state)).toBe(chapter);
     expect(session.state.mission.screen).toBe('briefing');
     expect(ui.root.querySelector('[data-role="cutscene-eyebrow"]')?.textContent).toBe(story);
+    const art = { prologue: 'ritorno', suffolk: 'suffolk', piave: 'piave', segunda: 'ostiglia' };
+    const briefing = ui.button('[data-screen="briefing"]');
+    const expectedArt = `url("https://example.test/game/opening/${art[chapter]}.webp")`;
+    expect(briefing.style.getPropertyValue('--chapter-art')).toBe(expectedArt);
+    expect(ui.button('.chapter-loading').hidden).toBe(false);
+    ui.button('.cutscene-plate.is-active').dispatchEvent(new Event(chapter === 'suffolk' ? 'error' : 'load'));
+    expect(ui.button('.chapter-loading').hidden).toBe(true);
     ui.click('[data-action="cutscene-skip"]');
     if (chapter === 'segunda') ui.click('[data-action="cutscene-skip"]');
+    expect(briefing.style.getPropertyValue('--chapter-art')).toBe(expectedArt);
     ui.click('[data-role="briefing-card"]:not([hidden]) [data-action="launch"]');
     expect(session.state.mission.screen).toBe('mission');
     expect(session.state.mission.checkpointId).toBe(checkpoint);
