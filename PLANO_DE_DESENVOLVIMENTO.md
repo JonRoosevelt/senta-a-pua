@@ -347,7 +347,10 @@ Documentação: [`docs/PLANO_CHECKPOINTS.md`](./docs/PLANO_CHECKPOINTS.md) (arqu
 - [x] Usar os controles normais de voo no Brasil. A câmera fica para trás enquanto Ramos e Peixoto se afastam. A equipe verificou oito voos e ouviu as seis novas falas de Joel em dois retornos à Itália.
 - [x] Reduzir a cintilação das faixas de Pisa, Suffolk e Piave. A equipe comparou 24 aproximações com pousos e arremetidas no Chromium, em telas de computador e celular emulado. As bordas ainda oscilam um pouco em Pisa e as faixas distantes ficam mais suaves na névoa do Piave.
 - [x] Verificar a versão candidata com 730 testes, análise de tipos sem erros e builds de produção e QA.
-- [ ] Verificar a campanha publicada e repetir os pousos em celular físico.
+- [x] Conferir os 161 arquivos públicos da campanha após a integração da PR #3 em `699b13e`.
+- [x] Integrar a abertura ilustrada e a trilha sonora (`47f0f72`). O título e o menu compartilham seis pinturas. Com movimento reduzido, Pisa fica em tela. O choro começa ao abrir o menu. A música muda conforme a etapa da campanha.
+- [x] Verificar os 378 arquivos da versão candidata. A análise de tipos e os 746 testes passaram. Os builds de produção, QA e prévia terminaram com avisos de tamanho dos pacotes. Os 18 cenários no Chromium incluíram toque simulado em 640 × 320 com margens de segurança. No conteúdo baixado da prévia protegida, os quatro capítulos e a opção Continuar com um save simulado do Piave chegaram ao voo.
+- [ ] Conferir a abertura em produção, ouvir a mixagem nos alto-falantes e completar um voo com a nova trilha. Repetir os pousos em celular físico.
 
 ---
 
@@ -382,4 +385,4 @@ A direção de arte do projeto segue o estilo **low-poly de alto contraste**:
 >
 > **Referências do Godot:** `e9fea17` (checkpoint do Piave), `74b039b` (reorganização) e `bba624b` (checkpoints para debug).
 >
-> **Navegador:** Piave publicado em `02bc4c6`. A Segunda Passagem e as correções de pista passaram nos testes locais em `4f56e63`.
+> **Navegador:** A Segunda Passagem e as correções de pista estão em produção desde `699b13e`. A abertura e a trilha de `47f0f72` passaram na prévia protegida e aguardam publicação.

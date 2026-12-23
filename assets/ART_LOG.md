@@ -31,3 +31,11 @@ Caio identified the game's Senta a Pua emblem as the source for all three opaque
 - `web/public/icons/game-180.png` is the 180 × 180 Apple touch icon.
 - `web/public/icons/game-192.png` is the 192 × 192 web app manifest icon.
 - `web/public/icons/game-512.png` is the 512 × 512 web app manifest icon.
+
+## Opening paintings and music
+
+23 December 2026, `47f0f72`. License and attribution review remains open for all twelve files.
+
+Luz used Codex imagegen with text prompts and no external artwork. The six paintings in `web/public/opening/` interpret the campaign. Aircraft markings vary between scenes. Caio encoded `pisa.webp` and `piave.webp` from the PNG originals at quality 85. Luz exported `rio.webp`, `suffolk.webp`, `ostiglia.webp` and `ritorno.webp` at quality 89. Suzzara reuses the return scene in `ritorno.webp`.
+
+Sound generated six instrumentals. Luz edited the loops, adjusted gain and encoded the MP3s with LAME. The files in `web/public/audio/music/` match her exports byte for byte. The menu plays `menu-choro.mp3` (54.33 seconds). The march is `menu.mp3`. The remaining cues are `briefing.mp3`, `flight.mp3`, `combat.mp3` and `brazil.mp3`.
