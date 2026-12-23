@@ -41,6 +41,7 @@ function blastCaption(remainingSec: number): string {
 }
 
 export interface ScreenCallbacks {
+  onStart?: () => void;
   onContinue: () => void;
   onNewGame: () => void;
   getSelectableChapters?: () => readonly ChapterId[];
@@ -128,6 +129,13 @@ type ScreenName =
   | 'pause';
 
 type BriefingViewMode = 'cutscene' | 'card';
+
+const CHAPTER_PAINTING = {
+  prologue: { image: 'ritorno', title: 'Suzzara' },
+  suffolk: { image: 'suffolk', title: 'Suffolk Field' },
+  piave: { image: 'piave', title: 'Ponte do Piave' },
+  segunda: { image: 'ostiglia', title: 'A Segunda Passagem' },
+} satisfies Record<ChapterId, { image: string; title: string }>;
 
 const CHAPTER_EYEBROW: Record<ChapterId, string> = {
   prologue: 'PRÓLOGO · O DEPÓSITO DE SUZZARA',
@@ -335,6 +343,7 @@ export class AppScreens {
   private readonly ordnanceTextEl: HTMLDivElement;
   private readonly menuInputModeBtn: HTMLButtonElement;
   private readonly pauseInputModeBtn: HTMLButtonElement;
+  private readonly startButton: HTMLButtonElement;
   private readonly menuFooterEl: HTMLDivElement;
   private readonly pauseLegendEl: HTMLDivElement;
   private readonly pauseInstructionEl: HTMLParagraphElement;
@@ -404,20 +413,27 @@ export class AppScreens {
     menu.className = 'screen screen--main-menu';
     menu.dataset.screen = 'menu';
     menu.innerHTML = `
-      <div class="screen-card menu-card">
-        <div class="menu-header-row">
-          <img class="menu-emblem" data-role="menu-emblem" src="${EMBLEM_ASSETS.sentaAPua}" alt="" aria-hidden="true" />
-          <div class="menu-header-text">
-            <div class="screen-eyebrow">1º Grupo de Aviação de Caça · Itália 1944–1945</div>
-            <h1 class="screen-title menu-title">Senta a Pua!</h1>
-          </div>
+      <div class="paintings" aria-hidden="true">
+        <div></div><div></div><div></div><div></div><div></div>
+      </div>
+      <button type="button" class="opening-title" data-action="start">
+        <span class="opening-panel">
+          <span class="opening-label menu-tagline">FORÇA AÉREA BRASILEIRA</span>
+          <img src="${EMBLEM_ASSETS.sentaAPua}" alt="Senta a Pua!" />
+          <strong>1º Grupo de Aviação de Caça</strong>
+          <span class="opening-label">Itália · 1944–1945</span>
+          <span data-role="start-prompt"></span>
+        </span>
+      </button>
+      <div class="opening-panel menu-card">
+        <h1 class="menu-header-row">
+          <img class="menu-emblem" data-role="menu-emblem" src="${EMBLEM_ASSETS.sentaAPua}" alt="Senta a Pua!" />
+        </h1>
+        <div class="menu-tagline-row opening-label">
+          <img class="menu-flag" data-role="menu-flag" src="${EMBLEM_ASSETS.flagBrazil}" alt="" />
+          <span>Campanha da Itália</span>
+          <img class="menu-fab" data-role="menu-fab" src="${EMBLEM_ASSETS.fabRoundel}" alt="" />
         </div>
-        <div class="menu-tagline-row">
-          <img class="menu-flag" data-role="menu-flag" src="${EMBLEM_ASSETS.flagBrazil}" alt="" aria-hidden="true" />
-          <img class="menu-fab" data-role="menu-fab" src="${EMBLEM_ASSETS.fabRoundel}" alt="" aria-hidden="true" />
-          <span class="menu-tagline">FORÇA AÉREA BRASILEIRA</span>
-        </div>
-        <div class="screen-rule"></div>
         <div class="menu-actions">
           <button type="button" class="screen-btn screen-btn--primary" data-action="continue">CONTINUAR</button>
           <button type="button" class="screen-btn" data-action="new-game">NOVO JOGO</button>
@@ -429,6 +445,10 @@ export class AppScreens {
         <div class="menu-notice menu-notice--complete" data-role="complete-notice" hidden>Campanha concluída.</div>
         <div class="menu-footer" data-role="menu-footer"></div>
       </div>`;
+
+    this.startButton = q<HTMLButtonElement>(menu, '[data-action="start"]');
+    this.startButton.hidden = !callbacks.onStart;
+    q(menu, '.menu-card').hidden = !this.startButton.hidden;
 
     const missions = document.createElement('div');
     missions.className = 'screen screen--missions';
@@ -450,6 +470,11 @@ export class AppScreens {
     briefing.innerHTML = `
       <div class="briefing-cutscene" data-role="briefing-cutscene">
         <div class="cutscene-stage">
+          <div class="chapter-loading" role="status" hidden>
+            <img src="${EMBLEM_ASSETS.sentaAPua}" alt="" />
+            <strong></strong>
+            <span>Carregando missão…</span>
+          </div>
           <div class="cutscene-art">
             <img class="cutscene-plate cutscene-plate--a" data-role="plate-a" alt="" decoding="async" aria-hidden="true" />
             <img class="cutscene-plate cutscene-plate--b" data-role="plate-b" alt="" decoding="async" aria-hidden="true" />
@@ -849,6 +874,9 @@ export class AppScreens {
     });
 
     root.addEventListener('keydown', (event) => {
+      if (this.active === 'menu' && event.repeat && (event.key === 'Enter' || event.code === 'Space')) {
+        event.preventDefault();
+      }
       if (event.key === 'Escape' && this.active === 'missions') {
         event.preventDefault();
         event.stopPropagation();
@@ -882,6 +910,12 @@ export class AppScreens {
 
   private handleAction(action: string, button: HTMLElement): void {
     switch (action) {
+      case 'start':
+        if (!this.isOpening()) return;
+        this.dismissTitle();
+        this.callbacks.onStart?.();
+        q(this.screens.menu, '.menu-actions button:not([hidden])').focus({ preventScroll: true });
+        break;
       case 'continue':
         this.callbacks.onContinue();
         break;
@@ -1034,6 +1068,10 @@ export class AppScreens {
   private closeMissions(): void {
     this.show('menu');
     q(this.screens.menu, '[data-action="open-missions"]').focus();
+  }
+
+  get flashbackSlideId(): string | undefined {
+    return this.active === 'flashback' && !this.fbCompleted ? this.flashbackSlides[this.fbSlideIndex]?.id : undefined;
   }
 
   isCutsceneActive(): boolean {
@@ -1404,6 +1442,11 @@ export class AppScreens {
     nextImg.style.setProperty('--kb-to-x', `${kb.to.translateXPct}%`);
     nextImg.style.setProperty('--kb-to-y', `${kb.to.translateYPct}%`);
     nextImg.style.setProperty('--kb-dur', `${slide.durationSec.toFixed(2)}s`);
+    const loading = q(this.briefingCutsceneEl, '.chapter-loading');
+    loading.hidden = index !== 0;
+    nextImg.onload = nextImg.onerror = () => {
+      if (this.cutscenePlates[this.activePlateSlot] === nextImg) loading.hidden = true;
+    };
     nextImg.src = resolvePublicUrl(slide.image);
     nextImg.alt = slide.imageAlt ?? slide.captions[0]?.text ?? '';
     nextImg.removeAttribute('aria-hidden');
@@ -1488,6 +1531,10 @@ export class AppScreens {
   private applyChapterView(chapter: ChapterId): void {
     this.chapter = chapter;
     this.cutsceneSlides = getBriefingSlides(chapter);
+    const painting = CHAPTER_PAINTING[chapter];
+    const art = new URL(resolvePublicUrl(`/opening/${painting.image}.webp`), document.baseURI).href;
+    this.screens.briefing.style.setProperty('--chapter-art', `url("${art}")`);
+    q(this.briefingCutsceneEl, '.chapter-loading strong').textContent = painting.title;
     this.preloadedSlides = false;
     const segunda = chapter === 'segunda';
     this.screens.briefing.classList.toggle('screen--segunda', segunda);
@@ -1539,6 +1586,16 @@ export class AppScreens {
     }
   }
 
+  isOpening(): boolean {
+    return this.active === 'menu' && !this.startButton.hidden;
+  }
+
+  private dismissTitle(): void {
+    this.startButton.hidden = true;
+    q(this.screens.menu, '.menu-card').hidden = false;
+    this.clearGamepadFocus();
+  }
+
   show(screen: ScreenName | null): void {
     if (this.active === screen) return;
     const prev = this.active;
@@ -1560,6 +1617,8 @@ export class AppScreens {
       node.classList.toggle('is-visible', on);
       node.hidden = !on;
     }
+    if (this.isOpening()) this.startButton.focus({ preventScroll: true });
+    else if (!this.startButton.hidden) this.dismissTitle();
     if (screen === 'pause') {
       const pause = this.screens.pause;
       for (const button of pause.querySelectorAll<HTMLButtonElement>('[data-action="pause-details"]')) {
@@ -1958,6 +2017,10 @@ export class AppScreens {
       ui.available.length,
     );
     const canCycle = ui.available.length > 1;
+    q(this.startButton, '[data-role="start-prompt"]').textContent = ui.mode === 'touch'
+      ? 'Toque para iniciar'
+      : ui.mode === 'gamepad' ? `Pressione ${ui.brand === 'playstation' ? '×' : 'A'} para iniciar`
+        : 'Pressione Enter para iniciar';
     this.menuInputModeBtn.hidden = !canCycle;
     this.pauseInputModeBtn.hidden = !canCycle;
     this.menuInputModeBtn.textContent = buttonText;

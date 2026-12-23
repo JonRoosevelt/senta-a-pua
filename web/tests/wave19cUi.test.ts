@@ -139,14 +139,13 @@ describe('Wave 19C identity emblems (happy-dom)', () => {
     expect(flag.getAttribute('src')).toContain('/emblems/flag_brazil_1944.png');
     const fab = menu.querySelector<HTMLImageElement>('[data-role="menu-fab"]')!;
     expect(fab.getAttribute('src')).toContain('/emblems/emblem_fab_roundel.png');
-    // Emblem sits in the header row before the title; flags sit on the tagline row beside the subtitle.
     const headingRow = menu.querySelector('.menu-header-row')!;
     expect(headingRow.contains(emblem)).toBe(true);
-    expect(headingRow.textContent).toContain('Senta a Pua!');
+    expect(emblem.alt).toContain('Senta a Pua!');
     const taglineRow = menu.querySelector('.menu-tagline-row')!;
     expect(taglineRow.contains(flag)).toBe(true);
     expect(taglineRow.contains(fab)).toBe(true);
-    expect(taglineRow.textContent).toContain('FORÇA AÉREA BRASILEIRA');
+    expect(taglineRow.textContent).toContain('Campanha da Itália');
     expect(menu.querySelector('[data-action="continue"]')).not.toBeNull();
     menu.querySelector<HTMLButtonElement>('[data-action="new-game"]')!.click();
     expect(callbacks.onNewGame).toHaveBeenCalledTimes(1);

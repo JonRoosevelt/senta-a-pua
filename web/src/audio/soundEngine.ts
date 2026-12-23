@@ -1,6 +1,7 @@
 import type { ExplosionKind } from '../combat/targets.ts';
 import type { SegundaTrainId } from '../combat/segundaTrain.ts';
-import type { Vec3 } from '../core/state.ts';
+import { campaignMusic, type MusicTrack } from './music.ts';
+import type { MissionRuntimeState, Vec3 } from '../core/state.ts';
 import type { SimEvent } from '../mission/session.ts';
 import type { MemoryPlayback } from '../ui/segundaMemory.ts';
 import {
@@ -143,7 +144,7 @@ function createWarmSaturationCurve(): Float32Array<ArrayBuffer> {
   return curve;
 }
 
-function rampMemoryGain(gain: AudioParam, value: number, now: number, seconds: number): void {
+function rampGain(gain: AudioParam, value: number, now: number, seconds: number): void {
   const current = gain.value;
   gain.cancelScheduledValues(now);
   // A hold on a settled parameter can leave the ramp anchored to an older event.
@@ -198,6 +199,13 @@ export class SoundEngine {
   private voiceTimeout?: ReturnType<typeof setTimeout>;
   private voiceBlocked = false;
   private voicePlaying = false;
+  private music?: {
+    track: MusicTrack;
+    request: AbortController;
+    source?: AudioBufferSourceNode;
+    gain?: GainNode;
+    level: number;
+  };
   private muted = false;
   private paused = false;
   private engineState: EngineUpdate = {
@@ -258,6 +266,60 @@ export class SoundEngine {
     return this.muted;
   }
 
+  syncMusic(mission: MissionRuntimeState | null, railAttack = false, flashbackSlideId?: string): void {
+    const { ctx, master } = this;
+    if (!ctx || !master) return;
+    const track = mission && campaignMusic(mission.screen, mission.state, railAttack, this.memoryPlayback?.phase, flashbackSlideId);
+    const speech = this.voicePlaying || this.radioSource || this.memoryPlayback?.cue;
+    if (this.music && this.music.track !== track) {
+      const { request, source, gain } = this.music;
+      request.abort();
+      if (source && gain) {
+        const now = ctx.currentTime;
+        const fade = ctx.state === 'running' ? 0.06 : 0;
+        rampGain(gain.gain, 0, now, fade);
+        const disconnect = () => {
+          source.onended = null;
+          source.disconnect();
+          gain.disconnect();
+        };
+        if (fade) source.onended = disconnect;
+        source.stop(now + fade);
+        if (!fade) disconnect();
+      }
+      this.music = undefined;
+    }
+    if (!track) return;
+    const menuMusic = track === 'menu' || track === 'menu-choro';
+    const level = speech
+      ? (menuMusic || track === 'brazil' ? 0.045 : 0.11)
+      : (menuMusic ? 0.25 : track === 'brazil' ? 0.13 : 0.23);
+    if (this.music) {
+      if (this.music.level !== level) {
+        this.music.level = level;
+        this.music.gain?.gain.setTargetAtTime(level, ctx.currentTime, speech ? 0.025 : 0.3);
+      }
+      return;
+    }
+    if (this.paused || this.muted || ctx.state !== 'running') return;
+    const request = new AbortController();
+    this.music = { track, request, level };
+    void this.loadBuffer(ctx, `/audio/music/${track}.mp3`, null, track, { signal: request.signal }).then(buffer => {
+      if (!buffer || this.music?.request !== request) return;
+      const source = ctx.createBufferSource();
+      const gain = ctx.createGain();
+      source.buffer = buffer;
+      source.loop = true;
+      gain.gain.value = 0;
+      gain.gain.setTargetAtTime(this.music.level, ctx.currentTime, 0.25);
+      source.connect(gain);
+      gain.connect(master);
+      this.music.source = source;
+      this.music.gain = gain;
+      source.start();
+    });
+  }
+
   playBriefingChime(): void {
     if (this.muted || !this.ctx || !this.master) return;
     this.playRadioChime();
@@ -297,24 +359,24 @@ export class SoundEngine {
     if (!frame && previous) {
       this.stopMemoryWake(immediate ? 0 : MEMORY_CANCEL_FADE_SEC);
       const fade = previous.phase === 'italy' && !previous.cue ? previous.fadeSeconds : MEMORY_RESUME_FADE_SEC;
-      rampMemoryGain(gain, 1, now, immediate ? 0 : fade);
+      rampGain(gain, 1, now, immediate ? 0 : fade);
     } else if (frame?.phase === 'approach' && !previous) {
-      rampMemoryGain(gain, 0.78, now, frame.fadeSeconds);
+      rampGain(gain, 0.78, now, frame.fadeSeconds);
     } else if (frame?.phase === 'deck' && previous?.phase !== 'deck') {
       this.stopMemoryWake(0);
-      rampMemoryGain(gain, 0, now, immediate ? 0 : frame.fadeSeconds);
+      rampGain(gain, 0, now, immediate ? 0 : frame.fadeSeconds);
       this.startMemoryWake(frame.fadeSeconds);
     } else if (frame && previous?.phase === 'deck' && frame.phase !== 'deck') {
       const fadeSeconds = immediate ? 0 : frame.fadeSeconds;
       this.stopMemoryWake(fadeSeconds);
-      rampMemoryGain(gain, 1, now, fadeSeconds);
+      rampGain(gain, 1, now, fadeSeconds);
     } else if (frame?.phase === 'closing' && !frame.paused) {
       const distance = Math.max(0, (frame.phaseSeconds ?? 0) - 0.5);
       gain.setTargetAtTime(1 / (1 + distance * distance), now, 0.08);
     } else if (frame?.phase === 'italy' && previous?.phase === 'closing') {
-      rampMemoryGain(gain, 1, now, frame.fadeSeconds);
+      rampGain(gain, 1, now, frame.fadeSeconds);
     } else if (frame?.phase === 'italy' && !frame.cue && previous?.cue === 'italy') {
-      rampMemoryGain(gain, 0.62, now, frame.fadeSeconds);
+      rampGain(gain, 0.62, now, frame.fadeSeconds);
     } else if (frame?.phase === 'deck' && !this.memoryWake) {
       this.startMemoryWake(MEMORY_RESUME_FADE_SEC);
     }
@@ -434,7 +496,7 @@ export class SoundEngine {
     try {
       if (fadeSeconds > 0) {
         const now = ctx.currentTime;
-        rampMemoryGain(memoryWake.gain.gain, 0, now, fadeSeconds);
+        rampGain(memoryWake.gain.gain, 0, now, fadeSeconds);
         memoryWake.source.stop(now + fadeSeconds);
         return;
       }
@@ -701,11 +763,11 @@ export class SoundEngine {
   private async loadBuffer<K>(
     ctx: AudioContext,
     url: string,
-    cache: Map<K, AudioBuffer>,
+    cache: Map<K, AudioBuffer> | null,
     key: K,
     options?: RequestInit,
   ): Promise<AudioBuffer | null> {
-    const cached = cache.get(key);
+    const cached = cache?.get(key);
     if (cached) return cached;
     try {
       const res = await fetch(url, options);
@@ -714,7 +776,7 @@ export class SoundEngine {
       if (this.ctx !== ctx) return null;
       const decoded = await ctx.decodeAudioData(bytes);
       if (this.ctx !== ctx) return null;
-      cache.set(key, decoded);
+      cache?.set(key, decoded);
       return decoded;
     } catch {
       return null;
