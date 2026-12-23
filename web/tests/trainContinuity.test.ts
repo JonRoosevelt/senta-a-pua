@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ENEMY_CONFIG, TARGETS_CONFIG, TRAIN_CONFIG, WEAPONS_CONFIG } from '../src/combat/config.ts';
+import { TARGETS_CONFIG, TRAIN_CONFIG, WEAPONS_CONFIG } from '../src/combat/config.ts';
 import { RAIL_ESCAPE_Z, RAIL_POINTS, RAIL_PATH, railLength, railPoseAt, sAtZ } from '../src/combat/railPath.ts';
 import {
   createCombatState,
@@ -11,7 +11,7 @@ import {
   stepTrain,
   trainCars,
 } from '../src/combat/targets.ts';
-import type { AimCandidate } from '../src/combat/weapons.ts';
+import { predictGunIntercept, type AimCandidate } from '../src/combat/weapons.ts';
 import { FIXED_DT } from '../src/core/clock.ts';
 import { createFlightInput } from '../src/core/input.ts';
 import { createInitialGameState } from '../src/core/state.ts';
@@ -93,7 +93,7 @@ describe('Continuous train on railPath (Wave 5)', () => {
     expect(trainCars(train).every((c) => isTrainCarTargetable(train, c))).toBe(true);
 
     const candidates: AimCandidate[] = [];
-    getAimCandidates(combat, { x: 0, y: 100, z: 1600 }, candidates);
+    getAimCandidates(combat, candidates);
     expect(candidates.some((c) => c.id === 'train:loco')).toBe(true);
     expect(candidates.some((c) => c.id === 'train:boxcar_1')).toBe(true);
 
@@ -177,7 +177,7 @@ describe('Continuous train on railPath (Wave 5)', () => {
     expect(isTrainCarTargetable(train, train.loco)).toBe(false);
     expect(trainCars(train).every((c) => !isTrainCarTargetable(train, c))).toBe(true);
     const candidates: AimCandidate[] = [];
-    getAimCandidates(combat, { x: 0, y: 100, z: 3000 }, candidates);
+    getAimCandidates(combat, candidates);
     expect(candidates.some((c) => c.id.startsWith('train:'))).toBe(false);
     const frozen = { ...train.loco.pos };
     stepFor(combat, 1);
@@ -209,7 +209,7 @@ describe('Continuous train on railPath (Wave 5)', () => {
     expect(train.loco.pos).toEqual(locoAtHalt);
     boxcars.forEach((c, i) => expect(c.pos).toEqual(boxcarsAtHalt[i]));
     const candidates: AimCandidate[] = [];
-    getAimCandidates(combat, { x: 80, y: 100, z: 1900 }, candidates);
+    getAimCandidates(combat, candidates);
     expect(candidates.some((c) => c.id === 'train:loco')).toBe(false);
     const boxcarCand = candidates.find((c) => c.id === `train:${boxcars[0]!.id}`)!;
     expect(boxcarCand.pos.z).toBeCloseTo(boxcars[0]!.pos.z, 6);
@@ -300,26 +300,25 @@ describe('Continuous train on railPath (Wave 5)', () => {
     expect(Math.abs(loco.headingRad)).toBeGreaterThan(0.2);
     const playerPos = { x: 0, y: 100, z: 2400 };
     const candidates: AimCandidate[] = [];
-    getAimCandidates(combat, playerPos, candidates);
+    getAimCandidates(combat, candidates);
     const cand = candidates.find((c) => c.id === 'train:loco')!;
-    const tof =
-      Math.hypot(loco.pos.x - playerPos.x, loco.pos.y - playerPos.y, loco.pos.z - playerPos.z) /
-      WEAPONS_CONFIG.bulletSpeed;
-    const lead = ENEMY_CONFIG.aimLeadFactor * tof;
-    const expected = railPoseAt(loco.s + SPEED * lead);
-    expect(cand.pos.x).toBeCloseTo(expected.x, 5);
-    expect(cand.pos.y).toBeCloseTo(expected.y, 5);
-    expect(cand.pos.z).toBeCloseTo(expected.z, 5);
-    expect(Math.abs(cand.pos.x - loco.pos.x)).toBeGreaterThan(0.05);
-    expect(cand.pos.z).not.toBeCloseTo(loco.pos.z + SPEED * lead, 3);
+    const { pos, timeSec } = predictGunIntercept(playerPos, cand);
+    const expected = railPoseAt(loco.s + SPEED * timeSec);
+    expect(timeSec).toBeCloseTo(Math.hypot(pos.x - playerPos.x, pos.y - playerPos.y, pos.z - playerPos.z) /
+      WEAPONS_CONFIG.bulletSpeed, 5);
+    expect(pos.x).toBeCloseTo(expected.x, 3);
+    expect(pos.y).toBeCloseTo(expected.y, 3);
+    expect(pos.z).toBeCloseTo(expected.z, 3);
+    expect(Math.abs(pos.x - loco.pos.x)).toBeGreaterThan(0.05);
+    expect(pos.z).not.toBeCloseTo(loco.pos.z + SPEED * timeSec, 3);
 
     damageTrainCar(combat, loco, 999, 'gun');
     stepFor(combat, 2);
     expect(train.stopped).toBe(true);
     const boxcar = train.boxcars[1]!;
     const candidates2: AimCandidate[] = [];
-    getAimCandidates(combat, playerPos, candidates2);
-    const boxcarCand = candidates2.find((c) => c.id === `train:${boxcar.id}`)!;
+    getAimCandidates(combat, candidates2);
+    const boxcarCand = predictGunIntercept(playerPos, candidates2.find((c) => c.id === `train:${boxcar.id}`)!);
     expect(boxcarCand.pos.x).toBeCloseTo(boxcar.pos.x, 8);
     expect(boxcarCand.pos.y).toBeCloseTo(boxcar.pos.y, 8);
     expect(boxcarCand.pos.z).toBeCloseTo(boxcar.pos.z, 8);

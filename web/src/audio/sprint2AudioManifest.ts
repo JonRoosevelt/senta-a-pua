@@ -30,7 +30,7 @@ export const SPRINT2_RADIO_DURATIONS: Readonly<Record<Sprint2RadioId, number>> =
   suf_wingman: 4.351,
   suf_gunnery: 8.016,
   suf_bombing: 8.179,
-  suf_clearance: 6.844,
+  suf_clearance: 2.862,
 };
 
 export const SPRINT2_RADIO_PRIORITY: ReadonlyArray<Sprint2RadioId> = ['pro_hit_blind'];

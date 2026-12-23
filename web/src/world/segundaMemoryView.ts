@@ -1,0 +1,159 @@
+import * as THREE from 'three';
+import { ChaseCameraController } from '../render/camera.ts';
+import type { SegundaMemoryFlight } from '../mission/segundaMemoryFlight.ts';
+import { brazilLandscape } from './segundaBrazil.ts';
+
+export const APPROACH_SECONDS = 4;
+export interface MemoryFrame {
+  width: number;
+  height: number;
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
+const radians = THREE.MathUtils.degToRad;
+const pitch = radians(28);
+const span = 12.43;
+
+function framePair(camera: THREE.PerspectiveCamera, frame: MemoryFrame,
+  gap: number, lead: number, unit: number) {
+  const { width, height, left, right, top, bottom } = frame;
+  const distance = 9 + Math.abs(gap);
+  const halfDepth = Math.abs(lead) / 2 + 0.55;
+  const nearest = distance - halfDepth * Math.cos(pitch) - 0.4 * Math.sin(pitch);
+  const pixels = Math.min((width - left - right) / (Math.abs(gap) + 1.12),
+    (height - top - bottom) / (2 * (halfDepth * Math.sin(pitch) + 0.4)));
+  camera.zoom = 2 * nearest * pixels * Math.tan(radians(camera.fov / 2)) / height;
+  camera.setViewOffset(width, height, (right - left) / 2, (bottom - top) / 2, width, height);
+  camera.position.set(0, Math.sin(pitch), Math.cos(pitch)).multiplyScalar(distance * unit);
+  camera.rotation.set(-pitch, 0, 0);
+}
+
+export class SegundaMemoryView {
+  private readonly chase = new ChaseCameraController(1);
+  private readonly lastChase = new THREE.Vector3();
+  private readonly stopped = new THREE.Vector3();
+  private readonly focus = new THREE.Vector3();
+  private readonly chaseRotation = new THREE.Quaternion();
+  private lastFlightTime = 0;
+  private readonly camera = new THREE.PerspectiveCamera(42, 1, 0.1, 9500);
+  private readonly brazil = new THREE.Scene();
+  private readonly ground: ReturnType<typeof brazilLandscape>;
+  private readonly cadets = new THREE.Group();
+  private readonly italy = new THREE.Group();
+  private readonly player: THREE.Object3D;
+  private readonly escorts: THREE.Object3D[];
+  private readonly sortie: THREE.Scene;
+  private readonly origin = new THREE.Vector3();
+  private readonly heading: number;
+  private readonly startGap: number;
+  private readonly startTrail: number;
+
+  constructor(sortie: THREE.Scene, trainer: THREE.Object3D) {
+    const player = sortie.getObjectByName('player_aircraft');
+    const escorts = sortie.getObjectByName('segunda_world_root')?.children.filter(
+      node => node.getObjectByName('propeller')) ?? [];
+    const joel = escorts[0];
+    if (!player?.getObjectByName('fuselage') || !joel?.getObjectByName('fuselage') ||
+      !trainer.getObjectByName('propeller')) throw new Error('Memory aircraft unavailable');
+    this.ground = brazilLandscape(this.brazil, 14);
+    this.sortie = sortie;
+    this.player = player;
+    this.escorts = escorts;
+    this.origin.copy(player.position);
+    this.heading = new THREE.Euler().setFromQuaternion(player.quaternion, 'YXZ').y;
+    const delta = joel.position.clone().sub(this.origin).applyAxisAngle(THREE.Object3D.DEFAULT_UP, -this.heading);
+    this.startGap = THREE.MathUtils.clamp(-delta.x / span, 2, 4);
+    this.startTrail = THREE.MathUtils.clamp(delta.z / span, 1.6, 3);
+    this.italy.add(player.clone(), joel.clone());
+    this.cadets.add(trainer.clone(), trainer.clone());
+    this.brazil.background = new THREE.Color(0xf8e3b8);
+    this.brazil.fog = new THREE.Fog(0x91aa87, 420, 2058);
+    const sun = new THREE.DirectionalLight(0xffe6bd, 2.4);
+    sun.position.set(-5, 6, 2);
+    this.brazil.add(this.cadets, new THREE.HemisphereLight(0xfff5dc, 0x9ca87c, 1.7), sun);
+  }
+
+  render(renderer: THREE.WebGLRenderer, flight: Pick<SegundaMemoryFlight, 'phase' | 'planes'>,
+    frame: MemoryFrame, phaseSeconds: number, elapsedSeconds: number) {
+    const { phase, planes } = flight;
+    if (phase === 'deck' || phase === 'finished' || phase === 'cancelled') return;
+    if (phase === 'approach' || phase === 'italy') {
+      const returning = phase === 'italy';
+      const t = THREE.MathUtils.smoothstep(phaseSeconds, 0, returning ? 1.4 : 2.6);
+      const dip = Math.sin(Math.PI * THREE.MathUtils.smoothstep(phaseSeconds, 3.1, APPROACH_SECONDS));
+      const gap = THREE.MathUtils.lerp(returning ? 1.6 : this.startGap, 1.6, t);
+      const lead = (returning ? 0.3 : this.startTrail) * (1 - t);
+      this.italy.position.set(0, 0, -phaseSeconds * 38).applyAxisAngle(THREE.Object3D.DEFAULT_UP, this.heading)
+        .add(this.origin);
+      this.italy.rotation.y = this.heading;
+      this.place(this.italy, frame, gap, lead, span, elapsedSeconds,
+        returning ? -planes.ramos.rotationDeg.z * (1 - t) : 0, returning ? -planes.peixoto.rotationDeg.z * (1 - t) : -14 * dip);
+      const originals = [this.player, ...this.escorts];
+      const visibility = originals.map(node => node.visible);
+      originals.forEach(node => { node.visible = false; });
+      this.sortie.add(this.italy);
+      try {
+        renderer.render(this.sortie, this.camera);
+      } finally {
+        this.italy.removeFromParent();
+        originals.forEach((node, i) => { node.visible = visibility[i]!; });
+      }
+      return;
+    }
+    const { ramos, peixoto } = planes;
+    for (const [index, pose] of [ramos, peixoto].entries()) {
+      const trainer = this.cadets.children[index]!;
+      trainer.position.copy(pose.pos);
+      trainer.scale.setScalar(8);
+      const { x, y, z } = pose.rotationDeg;
+      trainer.rotation.set(radians(x), radians(y), radians(z), 'YXZ');
+      trainer.getObjectByName('propeller')!.rotation.z = pose.propAngle;
+    }
+    this.chase.updateProjection(frame.width, frame.height);
+    this.chase.update(ramos, elapsedSeconds - this.lastFlightTime);
+    this.lastFlightTime = elapsedSeconds;
+    const camera = this.chase.camera;
+    if (phase === 'closing') {
+      const brake = THREE.MathUtils.smoothstep(phaseSeconds, 0, 1.6);
+      this.stopped.addScaledVector(this.focus.subVectors(camera.position, this.lastChase), 1 - brake);
+      this.lastChase.copy(camera.position);
+      camera.position.copy(this.stopped);
+      this.chaseRotation.copy(camera.quaternion);
+      // Keep Ramos in frame while a distant wingman catches up.
+      this.focus.subVectors(peixoto.pos, ramos.pos).multiplyScalar(0.5).clampLength(0, 10).add(ramos.pos);
+      camera.lookAt(this.focus);
+      camera.quaternion.slerp(this.chaseRotation, 1 - THREE.MathUtils.smoothstep(phaseSeconds, 0, 1));
+    } else {
+      this.lastChase.copy(camera.position);
+      this.stopped.copy(camera.position);
+    }
+    this.ground.move(camera);
+    renderer.render(this.brazil, this.chase.camera);
+  }
+
+  private place(pair: THREE.Group, frame: MemoryFrame, gap: number, lead: number, unit: number,
+    seconds: number, rightBank: number, leftBank: number) {
+    const right = pair.children[0]!;
+    const left = pair.children[1]!;
+    right.visible = left.visible = true;
+    right.position.set(0, 0, 0);
+    left.position.set(-gap * unit, 0, lead * unit);
+    right.rotation.set(0, 0, -radians(rightBank));
+    left.rotation.set(0, 0, -radians(leftBank));
+    for (const plane of pair.children) {
+      const prop = plane.getObjectByName('propeller');
+      if (prop) prop.rotation.z = seconds * 47;
+    }
+    framePair(this.camera, frame, gap, lead, unit);
+    this.camera.position.addScaledVector(left.position, 0.5);
+    this.camera.position.applyQuaternion(pair.quaternion).add(pair.position);
+    this.camera.quaternion.premultiply(pair.quaternion);
+  }
+
+  dispose() {
+    this.ground.dispose();
+  }
+}

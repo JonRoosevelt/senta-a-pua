@@ -323,66 +323,30 @@ describe('Mobile aim assist (.50 cal and bombs)', () => {
     p.ammo = p.maxAmmo;
   }
 
-  it('locks targets inside the wider mobile gun cone and ignores those outside it', () => {
-    // ~10.5 deg below the nose: outside desktop 5.5 deg, inside mobile 14 deg.
-    const desktop = combatHarness();
-    placeAbovePillar(desktop, 10.5);
-    desktop.step({ fire: true }, 2, false);
-    expect(desktop.combat.lockedTargetId).toBe('');
-    expect(desktop.combat.stats.roundsFired).toBeGreaterThan(0);
-
-    const mobile = combatHarness();
-    placeAbovePillar(mobile, 10.5);
-    mobile.step({ fire: true }, 2, true);
-    expect(mobile.combat.lockedTargetId.startsWith('pillar:')).toBe(true);
-    desktop.step({ fire: false }, 1, false);
-    mobile.step({ fire: false }, 1, true);
-
-    // Within the desktop cone both modes lock.
-    const near = combatHarness();
-    placeAbovePillar(near, 3);
-    near.step({ fire: true }, 2, false);
-    expect(near.combat.lockedTargetId.startsWith('pillar:')).toBe(true);
-
-    // Outside both cones (20 deg) mobile does not lock.
-    const far = combatHarness();
-    placeAbovePillar(far, 20);
-    far.step({ fire: true }, 2, true);
-    expect(far.combat.lockedTargetId).toBe('');
-    expect(WEAPONS_CONFIG.touchAimAssistDeg).toBeGreaterThan(WEAPONS_CONFIG.aimAssistDeg);
-    expect(WEAPONS_CONFIG.touchAimAssistDeg).toBeGreaterThanOrEqual(12);
-  });
-
-  it('converging gunfire on mobile destroys a pillar that desktop fire at the same aim misses', () => {
-    const run = (touchAssist: boolean): {
-      locked: string;
-      pillarLocked: boolean;
-      destroyedCount: number;
-      minHealth: number;
-    } => {
+  it.each([false, true])('uses the same nose correction and collision rules with touch assist %s', (touchAssist) => {
+    const run = (errorDeg: number) => {
       const h = combatHarness();
-      placeAbovePillar(h, 10.5);
-      let locked = '';
-      let pillarLocked = false;
-      for (let i = 0; i < 60 * 4; i += 1) {
-        h.step({ fire: true }, 1, touchAssist);
-        if (h.combat.lockedTargetId) locked = h.combat.lockedTargetId;
-        if (h.combat.lockedTargetId.startsWith('pillar:')) pillarLocked = true;
-      }
-      const destroyed = h.combat.pillars.filter((pl) => pl.destroyed);
-      const minHealth = Math.min(...h.combat.pillars.map((pl) => pl.health));
-      return { locked, pillarLocked, destroyedCount: destroyed.length, minHealth };
+      placeAbovePillar(h, errorDeg);
+      h.combat.train.escaped = true;
+      const pillar = h.combat.pillars[1]!;
+      for (const other of h.combat.pillars) if (other !== pillar) other.destroyed = true;
+      h.step({ fire: true }, 1, touchAssist);
+      const aim = h.combat.gunAim;
+      expect(h.combat.stats.roundsFired).toBe(WEAPONS_CONFIG.roundsPerVolley);
+      expect(h.combat.hitMarkerSec).toBe(0);
+      h.step({ fire: false }, Math.ceil(WEAPONS_CONFIG.bulletTtlSec / FIXED_DT), touchAssist);
+      return { aim, pillar, hits: h.combat.stats.roundsHit };
     };
-    const desktop = run(false);
-    expect(desktop.locked).toBe('');
-    expect(desktop.pillarLocked).toBe(false);
-    expect(desktop.destroyedCount).toBe(0);
-    expect(desktop.minHealth).toBe(100);
 
-    const mobile = run(true);
-    expect(mobile.pillarLocked).toBe(true);
-    expect(mobile.destroyedCount).toBeGreaterThanOrEqual(1);
-    expect(mobile.minHealth).toBe(0);
+    const miss = run(WEAPONS_CONFIG.aimAssistDeg * 5);
+    expect(miss.aim).toMatchObject({ id: 'pillar:pillar_center', aligned: false });
+    expect(miss.pillar.health).toBe(miss.pillar.maxHealth);
+    expect(miss.hits).toBe(0);
+
+    const near = run(WEAPONS_CONFIG.aimAssistDeg * 0.8);
+    expect(near.aim).toMatchObject({ id: 'pillar:pillar_center', aligned: true });
+    expect(near.pillar.health).toBeLessThan(near.pillar.maxHealth);
+    expect(near.hits).toBeGreaterThan(0);
   });
 
   function dropPiaveBomb(
@@ -535,6 +499,6 @@ describe('Session touch assist flag', () => {
     // With assist on, wingman takeoff is rolling and the player is auto-leveled (not spinning out).
     expect(session.combat.wingmen[0]!.active).toBe(true);
     const aimCandidates: Array<{ id: string; pos: { x: number; y: number; z: number } }> = [];
-    expect(getAimCandidates(session.combat, state.player.pos, aimCandidates).length).toBeGreaterThan(0);
+    expect(getAimCandidates(session.combat, aimCandidates).length).toBeGreaterThan(0);
   });
 });

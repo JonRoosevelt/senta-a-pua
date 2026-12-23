@@ -1,3 +1,4 @@
+import { landAtPiave } from './piaveLandingFixture.ts';
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import {
@@ -332,11 +333,15 @@ describe('Wave 8 dynamic hidden -> discovered secondary objectives', () => {
     for (const line of lines) {
       expect(['Controle', 'Ala 2', 'Ala 3']).toContain(line.speaker);
       expect(line.text.length).toBeGreaterThan(0);
+      expect(line.durationSec).toBeGreaterThanOrEqual(2.4);
+      if (line.id === 'piave_spotter_recon') {
+        expect(line.speaker).toBe('Ala 2');
+        expect(line.text).toBe('Torres Flak nas margens! Derrube as defesas antes da ponte.');
+        continue;
+      }
       expect(line.text).not.toMatch(/[0-9]/);
       expect(line.text).not.toMatch(forbidden);
-      expect(line.durationSec).toBeGreaterThanOrEqual(2.4);
-      if (line.speaker === 'Ala 2') expect(line.text.startsWith('Ala Dois:')).toBe(true);
-      if (line.speaker === 'Ala 3') expect(line.text.startsWith('Ala Três:')).toBe(true);
+      expect(line.text).not.toMatch(/^Ala (Dois|Três):/);
       if (line.speaker === 'Controle') expect(line.text.startsWith('Ala ')).toBe(false);
     }
     expect(RADIO_LINES.takeoff.speaker).toBe('Controle');
@@ -456,7 +461,9 @@ describe('Wave 8 conservative ordnance balance and combat telemetry', () => {
     expect(session.flow.state).toBe('EGRESS');
     state.player.pos.z = 1600;
     state.player.prevPos.z = 1600;
-    for (let i = 0; i < Math.round(2.2 / FIXED_DT); i += 1) session.step(FIXED_DT, makeInput());
+    session.step(FIXED_DT, makeInput());
+    expect(session.flow.state).toBe('RETURN_TO_BASE');
+    landAtPiave(session);
 
     expect(state.mission.screen).toBe('debrief');
     const debrief = session.getDebrief();

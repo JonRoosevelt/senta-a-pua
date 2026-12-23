@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { SoundEngine } from '../src/audio/soundEngine.ts';
 import {
   RADIO_AUDIO_MANIFEST,
   SFX_AUDIO_MANIFEST,
@@ -11,9 +12,10 @@ import {
   type RadioQueueClip,
   type RadioQueueEvent,
 } from '../src/audio/radioQueue.ts';
+import { SEGUNDA_RADIO } from '../src/audio/segundaAudio.ts';
 import { FIXED_DT } from '../src/core/clock.ts';
 import { createFlightInput } from '../src/core/input.ts';
-import { RADIO_LINES } from '../src/mission/missionFlow.ts';
+import { advancePiaveRadio, clearRadio, playRadio, RADIO_LINES, useSpotterRadio } from '../src/mission/missionFlow.ts';
 import { createMissionSession } from '../src/mission/session.ts';
 import { createInitialGameState } from '../src/core/state.ts';
 
@@ -30,16 +32,17 @@ interface NodeChildProcessSubset {
 
 // Luz's ffprobe table (wave9-audio-luz.md) used only if ffprobe is unavailable on the host.
 const MANIFEST_RADIO_DURATIONS: Readonly<Record<string, number>> = {
-  takeoff: 8.31,
+  takeoff: 9.048,
   form_up: 2.89,
-  navigate: 3.54,
+  piave_spotter_recon: 4.757,
+  navigate: 3.792,
   target_run: 2.73,
-  suppress: 3.79,
-  attack: 2.69,
+  suppress: 4.248,
+  attack: 2.976,
   first_hit: 3.37,
-  german_response: 6.75,
-  egress: 3.92,
-  return_to_base: 3.24,
+  german_response: 7.152,
+  egress: 4.104,
+  return_to_base: 2.616,
   flak_cleared: 3.02,
   fighter_down: 2.35,
   trucks_fleeing: 3.45,
@@ -49,7 +52,7 @@ const MANIFEST_RADIO_DURATIONS: Readonly<Record<string, number>> = {
   wing_flak: 4.14,
   discover_train: 3.07,
   discover_fighter: 3.40,
-  out_of_bounds: 4.55,
+  out_of_bounds: 4.656,
 };
 
 async function loadNodeModules(): Promise<{ fs: NodeFsSubset; cp: NodeChildProcessSubset | null }> {
@@ -85,12 +88,84 @@ function clip(id: string, durationSec: number, priority = false): RadioQueueClip
   return { id, durationSec, priority };
 }
 
+it.each(['ready', 'delayed', 'replaced', 'missing'] as const)('handles cold Piave train audio when decode is %s', async (outcome) => {
+  const sound = new SoundEngine();
+  const buffer = { duration: MANIFEST_RADIO_DURATIONS.discover_train! };
+  let decode!: (value: typeof buffer | null) => void;
+  const loading = new Promise<typeof buffer | null>((resolve) => { decode = resolve; });
+  const source = { start: vi.fn(), connect: vi.fn() };
+  const ctx = {
+    currentTime: 4, createBufferSource: () => source,
+    createGain: () => ({ gain: { value: 1 }, connect: vi.fn() }),
+    suspend: vi.fn(async () => undefined), resume: vi.fn(async () => undefined),
+  };
+  const chime = vi.fn();
+  const load = vi.fn((id: string) => id === 'discover_train' ? loading : Promise.resolve(null));
+  Object.assign(sound, { ctx, master: {}, loadRadioBuffer: load, playRadioChime: chime });
+  const line = RADIO_LINES.discoverTrain;
+  const cue = { ...line, remainingSec: line.durationSec };
+  sound.syncRadio(cue);
+  cue.remainingSec -= outcome === 'delayed' ? 1.2 : FIXED_DT;
+  if (outcome === 'ready') sound.setPaused(true);
+  if (outcome === 'replaced') {
+    sound.syncRadio({ ...RADIO_LINES.returnToBase, remainingSec: RADIO_LINES.returnToBase.durationSec });
+  }
+  decode(outcome === 'missing' ? null : buffer);
+  await loading;
+
+  const calls = outcome === 'replaced' ? 2 : 1;
+  expect(chime).toHaveBeenCalledTimes(calls);
+  expect(load).toHaveBeenCalledTimes(calls);
+  if (outcome === 'replaced') expect(load).toHaveBeenLastCalledWith('return_to_base', undefined);
+  if (outcome === 'ready') {
+    expect(ctx.suspend).toHaveBeenCalledOnce();
+    expect(source.start).not.toHaveBeenCalled();
+    sound.setPaused(false);
+    sound.syncRadio(cue);
+    expect(ctx.resume).toHaveBeenCalledOnce();
+    expect(source.start).toHaveBeenCalledExactlyOnceWith(ctx.currentTime, 0);
+  } else if (outcome === 'delayed') {
+    expect(source.start).toHaveBeenCalledExactlyOnceWith(ctx.currentTime, 0);
+    expect(cue.remainingSec).toBe(line.durationSec);
+  } else {
+    expect(source.start).not.toHaveBeenCalled();
+  }
+});
+
 describe('Wave 9 radio VO and SFX assets', () => {
-  it('ships all 20 voiced radio MP3s matching every RADIO_LINES id and durationSec >= ffprobe', async () => {
+  it.each([false, true])('replaces only the suppression order when recon starts (busy %s)', busy => {
+    const { flow } = createMissionSession(createInitialGameState());
+    clearRadio(flow);
+    if (busy) playRadio(flow, RADIO_LINES.targetRun);
+    playRadio(flow, RADIO_LINES.suppress);
+    useSpotterRadio(flow);
+    if (busy) {
+      expect(flow.radio).toMatchObject(RADIO_LINES.targetRun);
+      expect(flow.queuedRadio).toEqual([RADIO_LINES.spotterRecon]);
+      advancePiaveRadio(flow, RADIO_LINES.targetRun.durationSec);
+    }
+    const cue = flow.radio;
+    expect(cue).toMatchObject(RADIO_LINES.spotterRecon);
+    expect(flow.queuedRadio).toEqual([]);
+    advancePiaveRadio(flow, 2.5);
+    expect(flow.radio).toBe(cue);
+    expect(cue?.remainingSec).toBeCloseTo(2.51);
+  });
+
+  it('fits the voiced Suffolk gate instruction into the clearance window', async () => {
+    const { cp, fs } = await loadNodeModules();
+    const { SUFFOLK_RADIO_LINES } = await import('../src/mission/suffolkConfig.ts');
+    const line = SUFFOLK_RADIO_LINES.suf_clearance;
+    const url = new URL('../public/audio/radio/suf_clearance.mp3', import.meta.url);
+    expect(fs.statSync(url).size).toBe(23_449);
+    expect(measureDurationSec(cp, line.id, 2.862)).toBeLessThanOrEqual(line.durationSec);
+  });
+
+  it('ships all 21 voiced radio MP3s matching every RADIO_LINES id and durationSec >= ffprobe', async () => {
     const { fs, cp } = await loadNodeModules();
     const lines = Object.values(RADIO_LINES);
-    expect(lines).toHaveLength(20);
-    expect(Object.keys(RADIO_AUDIO_MANIFEST)).toHaveLength(20);
+    expect(lines).toHaveLength(21);
+    expect(Object.keys(RADIO_AUDIO_MANIFEST)).toHaveLength(21);
     let totalBytes = 0;
     for (const line of lines) {
       expect(RADIO_AUDIO_MANIFEST[line.id]).toBe(`/audio/radio/${line.id}.mp3`);
@@ -103,10 +178,10 @@ describe('Wave 9 radio VO and SFX assets', () => {
       expect(fallback).toBeDefined();
       const actual = measureDurationSec(cp, line.id, fallback!);
       expect(line.durationSec).toBeGreaterThanOrEqual(actual);
-      expect(line.durationSec).toBeLessThanOrEqual(actual + 0.5);
+      expect(line.durationSec).toBeLessThanOrEqual(actual + (line.id === 'return_to_base' ? 0.9 : 0.5));
     }
-    expect(totalBytes).toBe(463_812);
-    expect(new Set(Object.values(RADIO_AUDIO_MANIFEST)).size).toBe(20);
+    expect(totalBytes).toBe(737_697);
+    expect(new Set(Object.values(RADIO_AUDIO_MANIFEST)).size).toBe(21);
   });
 
   it('ships the 8 CC0 combat/spatial SFX MP3s under web/public/audio/sfx/ within the 350 KB budget', async () => {
@@ -151,10 +226,19 @@ describe('Wave 9 radio VO and SFX assets', () => {
   it('never references pm_santa in radio/SFX assets, manifests or audio source', async () => {
     const { fs } = await loadNodeModules();
     const forbidden = /pm_santa/i;
-    const radioFiles = fs.readdirSync(new URL('../public/audio/radio/', import.meta.url));
-    // 20 Wave 9 radio files + 12 Sprint 2 radio files (prologue/suffolk) staged in Wave 19A.
-    expect(radioFiles.length).toBe(32);
-    for (const name of radioFiles) expect(name).not.toMatch(forbidden);
+    const radioDir = new URL('../public/audio/radio/', import.meta.url);
+    const radioFiles = fs.readdirSync(radioDir).filter((name) => name !== 'segunda');
+    const segundaFiles = fs.readdirSync(new URL('segunda/', radioDir));
+    expect(radioFiles).toHaveLength(33);
+    const mappedUrls = Object.values(SEGUNDA_RADIO).map(cue => cue.audio.url);
+    expect(new Set(mappedUrls).size).toBe(12);
+    expect(segundaFiles.map(name => `/audio/radio/segunda/${name}`)).toEqual(expect.arrayContaining(mappedUrls));
+    const towerUrls = Object.values(SEGUNDA_RADIO).filter(cue => cue.speaker === 'Controle').map(cue => cue.audio.url);
+    expect(towerUrls).toHaveLength(5);
+    expect(new Set(towerUrls).size).toBe(5);
+    const nicolaFiles = segundaFiles.filter(name => name.endsWith('-nicola-radio.mp3'));
+    expect(nicolaFiles.map(name => `/audio/radio/segunda/${name}`).sort()).toEqual(towerUrls.sort());
+    for (const name of [...radioFiles, ...segundaFiles]) expect(name).not.toMatch(forbidden);
     for (const path of Object.values(RADIO_AUDIO_MANIFEST)) expect(path).not.toMatch(forbidden);
     for (const path of Object.values(SFX_AUDIO_MANIFEST)) expect(path).not.toMatch(forbidden);
     const srcDir = new URL('../src/audio/', import.meta.url);

@@ -3,10 +3,12 @@ import { damagePillar } from '../src/combat/targets.ts';
 import { FIXED_DT } from '../src/core/clock.ts';
 import { createFlightInput, type FlightInput } from '../src/core/input.ts';
 import { createInitialGameState, type GameState } from '../src/core/state.ts';
+import { getChapter } from '../src/mission/chapter.ts';
 import { createMissionSession, type MissionSession } from '../src/mission/session.ts';
 import { SaveManager } from '../src/save/saveManager.ts';
 import { MemoryStorage } from '../src/save/storage.ts';
 import { SAVE_VERSION } from '../src/save/saveSchema.ts';
+import { landAtPiave } from './piaveLandingFixture.ts';
 
 const FIXED_NOW = 1_700_000_000;
 
@@ -64,7 +66,6 @@ function holdStep(
 }
 
 function completeMissionOne(session: MissionSession, state: GameState): void {
-  session.newGame();
   session.launchMission();
   state.mission.invincible = true;
 
@@ -84,24 +85,43 @@ function completeMissionOne(session: MissionSession, state: GameState): void {
   expect(session.flow.state).toBe('EGRESS');
   holdStep(session, 80, 150, 1600, 0, 0.2);
   expect(session.flow.state).toBe('RETURN_TO_BASE');
-  expect(session.flow.banner).toMatchObject({
-    title: 'MISSÃO CUMPRIDA',
-    text: 'RETORNO À BASE CONFIRMADO',
-  });
+  expect(session.flow.banner).toBeNull();
+  holdStep(session, 80, 150, 1600, 0, 3.0);
+  expect(session.flow.state).toBe('RETURN_TO_BASE');
+  expect(state.mission.missionIndex).toBe(0);
+  expect(session.save.readStatus().completed).toBe(false);
 
-  holdStep(session, 80, 150, 1600, 0, 3.0, () => session.flow.state === 'DEBRIEFING');
+  landAtPiave(session);
   expect(session.flow.state).toBe('DEBRIEFING');
   expect(state.mission.screen).toBe('debrief');
   expect(state.mission.missionIndex).toBe(1);
 }
 
 describe('Mission 1 completion save regression (Wave 6)', () => {
-  it('writes a valid, non-resumable completed save and never shows the invalid-save banner', () => {
+  it('unlocks the next chapter from Piave in Missões without completing the campaign save', () => {
+    const state = createInitialGameState();
+    const storage = new MemoryStorage();
+    const mgr = new SaveManager(storage);
+    const session = createMissionSession(state, { saveManager: mgr });
+    session.newGame();
+    session.launchMission();
+    session.returnToMenu();
+    const original = storage.dump();
+    expect(session.startChapterReplay('piave')).toBe(true);
+    completeMissionOne(session, state);
+
+    expect(storage.dump()).toEqual({ ...original, [`${mgr.key}.chapters`]: 'segunda' });
+    expect(mgr.readStatus().completed).toBe(false);
+    expect(session.advanceFromPiaveDebrief()).toBe(false);
+  });
+
+  it('carries the completed Piave campaign into December from debrief', () => {
     const state = createInitialGameState();
     const storage = new MemoryStorage();
     const mgr = new SaveManager(storage, { now: () => FIXED_NOW });
     const session = createMissionSession(state, { saveManager: mgr });
     session.bootToMenu();
+    session.newGame();
     completeMissionOne(session, state);
 
     expect(mgr.saveFileExists()).toBe(true);
@@ -110,7 +130,7 @@ describe('Mission 1 completion save regression (Wave 6)', () => {
     expect(status.status).toBe('valid');
     expect(status.completed).toBe(true);
     expect(status.isInvalid).toBe(false);
-    expect(status.canContinue).toBe(false);
+    expect(status.canContinue).toBe(true);
     expect(status.lastCheckpointId).not.toBe('');
 
     const loaded = mgr.load();
@@ -120,31 +140,18 @@ describe('Mission 1 completion save regression (Wave 6)', () => {
     expect(loaded!.checkpoint_id).toBe('target_run');
     expect(loaded!.state).toBe(3);
 
-    session.returnToMenu();
-    expect(state.mission.screen).toBe('menu');
-    expect(state.save.status).toBe('valid');
-    expect(state.save.continueVisible).toBe(false);
-    expect(state.save.invalidSaveNotice).toBe(false);
-    expect(state.save.completedNotice).toBe(true);
-    expect(session.continueFromMenu()).toBe(false);
-    expect(state.mission.screen).toBe('menu');
-
-    const reloadedState = createInitialGameState();
-    const reloadedMgr = new SaveManager(storage, { now: () => FIXED_NOW });
-    const reloaded = createMissionSession(reloadedState, { saveManager: reloadedMgr });
-    reloaded.bootToMenu();
-    expect(reloadedMgr.load()).not.toBeNull();
-    expect(reloadedMgr.readStatus()).toMatchObject({
-      status: 'valid',
-      completed: true,
-      canContinue: false,
-      isInvalid: false,
+    const previous = mgr.load()!;
+    expect(session.advanceFromPiaveDebrief()).toBe(true);
+    expect(session.advanceFromPiaveDebrief()).toBe(false);
+    expect(getChapter(state)).toBe('segunda');
+    expect(state.mission.screen).toBe('briefing');
+    expect(mgr.load()).toMatchObject({
+      mission_id: 'segunda',
+      checkpoint_id: 'segunda_takeoff',
+      campaign: { mission_index: 0, pilot_index: previous.campaign.pilot_index, score: previous.campaign.score },
     });
-    expect(reloadedState.save.continueVisible).toBe(false);
-    expect(reloadedState.save.invalidSaveNotice).toBe(false);
-    expect(reloadedState.save.completedNotice).toBe(true);
-    expect(reloaded.continueFromMenu()).toBe(false);
-    expect(reloadedState.mission.screen).toBe('menu');
+    expect(state.save.invalidSaveNotice).toBe(false);
+    expect(state.save.completedNotice).toBe(false);
   });
 
   it('migrates a legacy Wave 5 closed-campaign snapshot to a valid completed save', () => {
@@ -187,7 +194,7 @@ describe('Mission 1 completion save regression (Wave 6)', () => {
     expect(status).toMatchObject({
       status: 'valid',
       completed: true,
-      canContinue: false,
+      canContinue: true,
       isInvalid: false,
     });
     expect(mgr.hasSave()).toBe(false);
@@ -196,8 +203,8 @@ describe('Mission 1 completion save regression (Wave 6)', () => {
     const session = createMissionSession(state, { saveManager: mgr });
     session.bootToMenu();
     expect(state.save.status).toBe('valid');
-    expect(state.save.continueVisible).toBe(false);
+    expect(state.save.continueVisible).toBe(true);
     expect(state.save.invalidSaveNotice).toBe(false);
-    expect(state.save.completedNotice).toBe(true);
+    expect(state.save.completedNotice).toBe(false);
   });
 });

@@ -1,0 +1,276 @@
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { FIXED_DT } from '../src/core/clock.ts';
+import { createFlightInput } from '../src/core/input.ts';
+import { createInitialGameState } from '../src/core/state.ts';
+import { CAMPAIGN_ORDER } from '../src/mission/catalog.ts';
+import { getChapter } from '../src/mission/chapter.ts';
+import { isPrivatePreviewHost } from '../src/mission/previewMissions.ts';
+import { createMissionSession, type MissionSession } from '../src/mission/session.ts';
+import { stateIndex } from '../src/mission/states.ts';
+import { SaveManager } from '../src/save/saveManager.ts';
+import type { SaveSnapshotV1 } from '../src/save/saveSchema.ts';
+import { MemoryStorage } from '../src/save/storage.ts';
+import { AppScreens, type ScreenCallbacks } from '../src/ui/screens.ts';
+
+function legacyPiave(missionIndex: number): SaveSnapshotV1 {
+  return {
+    version: 1,
+    mission_id: 'piave',
+    checkpoint_id: 'target_run',
+    state: stateIndex('TARGET_RUN'),
+    player: { position: [80, 100, 1600], rotation: [0, 180, 0], speed: 60, health: 100 },
+    objectives: { progress: { pillar_1: 1 }, completed: ['pillar_1'] },
+    campaign: { mission_index: missionIndex, pilot_index: 2, dead_pilots: ['A', 'B'], score: 9 },
+    deaths_at_checkpoint: 1,
+    flags: {},
+    saved_at: 1700000000,
+  };
+}
+
+function mountMenu(session: MissionSession) {
+  const root = document.createElement('div');
+  document.body.append(root);
+  const callbacks: ScreenCallbacks = {
+    getSelectableChapters: () => session.getSelectableChapters(),
+    onSelectChapter: vi.fn((chapter) => { session.startChapterReplay(chapter); }),
+    onContinue: () => { session.continueFromMenu(); },
+    onNewGame: () => session.newCampaign(),
+    onLaunch: () => session.launchMission(),
+    onBackToMenu: () => session.returnToMenu(),
+    onFlashbackComplete: () => { session.completePrologueFlashback(); },
+    onQuit: vi.fn(),
+    onRetry: vi.fn(),
+    onReorganize: vi.fn(),
+    onFarewellBack: vi.fn(),
+    onResume: vi.fn(),
+    onRestartCheckpoint: vi.fn(),
+    onToggleSound: vi.fn(),
+    onToggleInvertPitch: vi.fn(),
+    onPauseMenu: vi.fn(),
+    onRewindCheckpoint: vi.fn(),
+    onRestartMission: vi.fn(),
+    onToggleInputMode: vi.fn(),
+  };
+  const screens = new AppScreens(root, callbacks);
+  const render = () => screens.sync(session.state, null, false, null, null, {
+    replay: session.isReplay,
+    flashbackActive: session.isFlashbackActive(),
+  });
+  const button = (selector: string) => root.querySelector<HTMLButtonElement>(selector)!;
+  const click = (selector: string) => {
+    button(selector).click();
+    render();
+  };
+  render();
+  return { root, callbacks, button, click, render };
+}
+
+afterEach(() => document.body.replaceChildren());
+
+describe('mission selection', () => {
+  it('keeps locked chapter metadata out of the picker and returns focus on Escape', () => {
+    const session = createMissionSession(createInitialGameState());
+    session.bootToMenu();
+    const ui = mountMenu(session);
+    const open = '[data-action="open-missions"]';
+    ui.click(open);
+    const picker = ui.root.querySelector<HTMLElement>('[data-screen="missions"]')!;
+    expect(picker.hidden).toBe(false);
+    expect(document.activeElement?.textContent).toBe('Missões');
+    expect(picker.querySelectorAll('[data-action="select-chapter"]')).toHaveLength(1);
+    expect(picker.querySelectorAll('.mission-entry-locked')).toHaveLength(3);
+    expect(picker.innerHTML).not.toMatch(/Suffolk|Piave|Segunda Passagem|Long Island|Vêneto|Pisa|<img/i);
+    expect(picker.querySelector('p')?.textContent).toContain('Novo Jogo ou Continuar');
+    expect(picker.querySelector('[data-role="mission-unlock-hint"]')?.textContent).toContain('última missão liberada');
+    const prologue = ui.button('[data-chapter="prologue"]');
+    prologue.dataset.chapter = 'piave';
+    prologue.click();
+    expect(ui.callbacks.onSelectChapter).not.toHaveBeenCalled();
+    expect(session.startChapterReplay('piave')).toBe(false);
+
+    document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(picker.hidden).toBe(true);
+    expect(document.activeElement).toBe(ui.button(open));
+    ui.click('[data-action="new-game"]');
+    expect(getChapter(session.state)).toBe('prologue');
+    expect(session.state.mission.campaignStarted).toBe(true);
+  });
+
+  it.each([
+    ['prologue', 'prologue_approach', 'PRÓLOGO · O DEPÓSITO DE SUZZARA'],
+    ['suffolk', 'suffolk_takeoff', 'TREINAMENTO · SUFFOLK FIELD'],
+    ['piave', 'takeoff', 'MISSÃO 01 · PONTE DO PIAVE'],
+    ['segunda', 'segunda_takeoff', 'MISSÃO 02 · A SEGUNDA PASSAGEM'],
+  ] as const)('opens %s briefing and starts at %s on a clean Preview', (chapter, checkpoint, story) => {
+    const storage = new MemoryStorage();
+    const session = createMissionSession(createInitialGameState(), { storage, previewMissions: true });
+    session.bootToMenu();
+    const ui = mountMenu(session);
+    ui.click('[data-action="open-missions"]');
+    expect(ui.root.querySelectorAll('[data-action="select-chapter"]')).toHaveLength(CAMPAIGN_ORDER.length);
+    ui.click(`[data-chapter="${chapter}"]`);
+    expect(getChapter(session.state)).toBe(chapter);
+    expect(session.state.mission.screen).toBe('briefing');
+    expect(ui.root.querySelector('[data-role="cutscene-eyebrow"]')?.textContent).toBe(story);
+    ui.click('[data-action="cutscene-skip"]');
+    if (chapter === 'segunda') ui.click('[data-action="cutscene-skip"]');
+    ui.click('[data-role="briefing-card"]:not([hidden]) [data-action="launch"]');
+    expect(session.state.mission.screen).toBe('mission');
+    expect(session.state.mission.checkpointId).toBe(checkpoint);
+    expect(storage.dump()).toEqual({});
+  });
+
+  it.each([undefined, 'suffolk', 'invalid'])(
+    'keeps Preview status and picker read-only with a legacy save and unlock %s',
+    (unlock) => {
+      const storage = new MemoryStorage();
+      const save = new SaveManager(storage);
+      storage.setItem(save.key, JSON.stringify(legacyPiave(0)));
+      if (unlock !== undefined) storage.setItem(`${save.key}.chapters`, unlock);
+      const before = storage.dump();
+
+      const session = createMissionSession(createInitialGameState(), { saveManager: save, previewMissions: true });
+      session.bootToMenu();
+      expect(session.state.save).toMatchObject({ status: 'valid', continueVisible: true });
+      expect(storage.dump()).toEqual(before);
+      const ui = mountMenu(session);
+      ui.click('[data-action="open-missions"]');
+      expect(ui.root.querySelectorAll('[data-action="select-chapter"]')).toHaveLength(CAMPAIGN_ORDER.length);
+      expect(storage.dump()).toEqual(before);
+      ui.click('[data-chapter="piave"]');
+      expect(session.isReplay).toBe(true);
+      session.returnToMenu();
+      expect(storage.dump()).toEqual(before);
+
+      const production = createMissionSession(createInitialGameState(), { saveManager: save });
+      production.bootToMenu();
+      expect(storage.getItem(`${save.key}.chapters`)).toBe('piave');
+    },
+  );
+
+  it('retains a completed legacy Piave unlock across New Game and reload', () => {
+    const storage = new MemoryStorage();
+    const save = new SaveManager(storage);
+    const active = legacyPiave(0);
+    storage.setItem(save.key, JSON.stringify({ ...active, state: 999 }));
+    expect(save.getUnlockedChapters()).toEqual(['prologue']);
+    storage.setItem(save.key, JSON.stringify(active));
+    expect(save.getUnlockedChapters()).toEqual(['prologue', 'suffolk', 'piave']);
+    const complete = legacyPiave(1);
+    storage.setItem(save.key, JSON.stringify(complete));
+
+    const session = createMissionSession(createInitialGameState(), { saveManager: save });
+    session.bootToMenu();
+    expect(session.getSelectableChapters()).toEqual(CAMPAIGN_ORDER);
+    const ui = mountMenu(session);
+    ui.click('[data-action="continue"]');
+    expect(getChapter(session.state)).toBe('segunda');
+    expect(session.state.mission).toMatchObject({ pilotIndex: 2, score: 9, campaignStarted: true });
+    session.returnToMenu();
+    session.newCampaign();
+    expect(new SaveManager(storage).getUnlockedChapters()).toEqual(CAMPAIGN_ORDER);
+    expect(save.loadSave()).toBeNull();
+  });
+
+  it('keeps campaign checkpoint and pilot stats through replay death, restart and Continue', () => {
+    const storage = new MemoryStorage();
+    const save = new SaveManager(storage);
+    const legacy = legacyPiave(0);
+    storage.setItem(save.key, JSON.stringify(legacy));
+    const session = createMissionSession(createInitialGameState(), { saveManager: save });
+    session.bootToMenu();
+    expect(session.continueFromMenu()).toBe(true);
+    session.launchMission();
+    session.returnToMenu();
+    const original = storage.dump();
+
+    expect(session.startChapterReplay('piave')).toBe(true);
+    session.launchMission();
+    expect(session.state.mission).toMatchObject({ checkpointId: 'takeoff', pilotIndex: 0, score: 0 });
+    expect(session.jumpToCheckpoint('navigate')).toBe(true);
+    session.killPlayer();
+    const idle = createFlightInput();
+    for (let frame = 0; frame < 300 && session.state.player.isDead; frame += 1) {
+      session.step(FIXED_DT, idle);
+    }
+    expect(session.state.player.isDead).toBe(false);
+    expect(session.state.mission.checkpointId).toBe('takeoff');
+    expect(session.restartCheckpointFromPause()).toBe(true);
+    expect(storage.dump()).toEqual(original);
+
+    session.returnToMenu();
+    expect(session.state.mission).toMatchObject({ checkpointId: 'target_run', pilotIndex: 2, score: 9 });
+    expect(session.continueFromMenu()).toBe(true);
+    session.launchMission();
+    expect(session.state.mission).toMatchObject({
+      checkpointId: 'target_run', pilotIndex: 2, deadPilots: ['A', 'B'], score: 9, deathsAtCheckpoint: 1,
+    });
+    expect(save.loadSave()).toEqual(legacy);
+  });
+
+  it.each([
+    { entry: 'fresh production', previewMissions: false, hasPiaveSave: false, unlocksTraining: true },
+    { entry: 'protected Preview', previewMissions: true, hasPiaveSave: false, unlocksTraining: false },
+    { entry: 'earlier production replay', previewMissions: false, hasPiaveSave: true, unlocksTraining: false },
+  ])('handles Suzzara completion from Missões on $entry', ({ previewMissions, hasPiaveSave, unlocksTraining }) => {
+    const storage = new MemoryStorage();
+    const save = new SaveManager(storage);
+    if (hasPiaveSave) storage.setItem(save.key, JSON.stringify(legacyPiave(0)));
+    const session = createMissionSession(createInitialGameState(), { storage, previewMissions });
+    session.bootToMenu();
+    const original = storage.dump();
+    const ui = mountMenu(session);
+    ui.click('[data-action="open-missions"]');
+    ui.click('[data-chapter="prologue"]');
+    ui.click('[data-action="cutscene-skip"]');
+    ui.click('[data-role="briefing-card"]:not([hidden]) [data-action="launch"]');
+    expect(session.state.mission.screen).toBe('mission');
+    expect(storage.dump()).toEqual(original);
+
+    session.killPlayer();
+    expect(session.state.player.isDead).toBe(true);
+    expect(session.completePrologueFlashback()).toBe(false);
+    expect(storage.dump()).toEqual(original);
+    expect(session.restartCheckpointFromPause()).toBe(false);
+    for (let frame = 0; frame < 300 && session.state.player.isDead; frame += 1) {
+      session.step(FIXED_DT, createFlightInput());
+    }
+    expect(session.state.player.isDead).toBe(false);
+    session.prologue.flow.phase = 'FLASHBACK_LIFE';
+    ui.render();
+    ui.click('[data-action="flashback-skip"]');
+    expect(session.state.mission.screen).toBe('menu');
+    expect(storage.dump()).toEqual(unlocksTraining ? { [`${save.key}.chapters`]: 'suffolk' } : original);
+    if (unlocksTraining) {
+      expect(new SaveManager(storage).getUnlockedChapters()).toEqual(['prologue', 'suffolk']);
+      ui.click('[data-action="open-missions"]');
+      expect(ui.button('[data-chapter="suffolk"]')).toBeTruthy();
+      expect(ui.root.querySelectorAll('.mission-entry-locked')).toHaveLength(2);
+      expect(ui.button('[data-action="continue"]').hidden).toBe(true);
+    }
+  });
+
+  it.each([false, true])('continues the campaign into training (Preview %s)', (previewMissions) => {
+    const storage = new MemoryStorage();
+    const session = createMissionSession(createInitialGameState(), { storage, previewMissions });
+    session.bootToMenu();
+    session.newCampaign();
+    session.launchMission();
+    session.prologue.flow.phase = 'FLASHBACK_LIFE';
+    expect(session.completePrologueFlashback()).toBe(true);
+    expect(getChapter(session.state)).toBe('suffolk');
+    expect(new SaveManager(storage).getUnlockedChapters()).toEqual(['prologue', 'suffolk']);
+  });
+
+  it('limits Preview access to the project’s HTTPS Preview hosts', () => {
+    const alias = new URL('https://senta-a-pua-preview-jonroosevelts-projects.vercel.app/');
+    const deployment = new URL('https://senta-a-npk12wjhx-jonroosevelts-projects.vercel.app/');
+    const production = new URL('https://senta-a-pua.vercel.app/?debug=1&preview=1');
+    expect(isPrivatePreviewHost(alias)).toBe(true);
+    expect(isPrivatePreviewHost(deployment)).toBe(true);
+    expect(isPrivatePreviewHost(production)).toBe(false);
+    expect(isPrivatePreviewHost(new URL('http://localhost:4173/?preview=1'))).toBe(false);
+    expect(isPrivatePreviewHost(new URL(`${alias.origin}.example.org/`))).toBe(false);
+  });
+});

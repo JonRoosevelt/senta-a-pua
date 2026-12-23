@@ -67,16 +67,22 @@ function rule(css: string, selector: string, from = 0): string {
   return css.slice(idx, css.indexOf('}', idx));
 }
 
+it('keeps captions visible when the spotter closes and the flashback opens', async () => {
+  const { screens, hud } = await loadCss();
+  expect(rule(hud, '.hud-radio.is-visible')).not.toContain('transition: opacity');
+  expect(rule(hud, '.hud-radio.is-visible.is-fading')).toContain('transition: opacity');
+  expect(rule(screens, '.screen--flashback.is-visible')).toContain('animation: none');
+});
+
 describe('Wave 21 #1: briefing topbar/emblems layout & menu copy', () => {
-  it('shows the campaign subtitle on the main menu instead of the stale Mission 1 line', () => {
+  it('shows the neutral Air Force subtitle on the main menu', () => {
     const root = makeRoot();
     const screens = new AppScreens(root, makeCallbacks());
     const state = createInitialGameState();
     state.mission.screen = 'menu';
     screens.sync(state, null, false, null, null);
     const tagline = root.querySelector('.menu-tagline')!;
-    expect(tagline.textContent).toBe('PRÓLOGO · TREINAMENTO · PONTE DO PIAVE');
-    expect(tagline.textContent).not.toContain('BATISMO DE FOGO');
+    expect(tagline.textContent).toBe('FORÇA AÉREA BRASILEIRA');
     expect(root.querySelector('[data-role="menu-emblem"]')!.getAttribute('src')).toContain(
       '/emblems/emblem_senta_a_pua.png',
     );
@@ -197,6 +203,7 @@ describe('Wave 21 #4/#5: clean objective rows & touch HUD stacking', () => {
       'Destruir alvos na faixa de tiro',
       'Bomba no círculo quadriculado',
       'Portão de liberação',
+      'Pousar e parar na pista',
     ]);
     expect(overlay.primaryObjectives[0]!.detail).toBe('');
     expect(overlay.primaryObjectives[1]!.detail).toBe('0/4');

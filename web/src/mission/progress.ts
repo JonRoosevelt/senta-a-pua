@@ -37,8 +37,13 @@ const PHASE_RANK: Record<MissionState, number> = {
   SUFFOLK_GUNNERY: 3,
   SUFFOLK_DIVE_BOMB: 4,
   SUFFOLK_CLEARANCE: 5,
-  SUFFOLK_DEBRIEF: 6,
+  SUFFOLK_FINAL: 6,
+  SUFFOLK_DEBRIEF: 7,
   PIAVE_BRIEFING: 0,
+  SEGUNDA_APPROACH: 0,
+  SEGUNDA_RETRY: 0,
+  SEGUNDA_TAKEOFF: 0,
+  SEGUNDA_FINAL: 0,
 };
 
 export function captureMissionProgress(combat: CombatState, phase: MissionState): SaveProgressV1 {
@@ -137,7 +142,7 @@ export function applyMissionProgress(
     f.health = 0;
     combat.attackStarted = true;
   }
-  if (phase === 'GERMAN_RESPONSE' || phase === 'EGRESS' || phase === 'RETURN_TO_BASE') {
+  if (phase === 'GERMAN_RESPONSE' || phase === 'EGRESS') {
     combat.attackStarted = true;
     if (phase !== 'GERMAN_RESPONSE') combat.attackElapsedSec = ENEMY_CONFIG.spawnDelaySec;
   }

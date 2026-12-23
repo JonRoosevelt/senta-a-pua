@@ -59,8 +59,6 @@ describe('Mission rules single source (Wave 5)', () => {
     expect(MISSION_RULES.victory.pillarHealth).toBe(TARGETS_CONFIG.pillarHealth);
     expect(MISSION_RULES.victory.pillarHealth).toBe(100);
     expect(MISSION_RULES.victory.egressExitZ).toBe(1650);
-    expect(MISSION_RULES.victory.returnConfirmDelaySec).toBe(2);
-    expect(MISSION_RULES.victory.baseReturnRadius).toBe(600);
 
     expect(MISSION_RULES.failure.pilotsTotal).toBe(WORLD_CONFIG.mission.totalPilots);
     expect(MISSION_RULES.failure.pilotsTotal).toBe(6);

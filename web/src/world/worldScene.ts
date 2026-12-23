@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import type { CombatState } from '../combat/targets.ts';
 import type { WorldRenderState } from '../core/state.ts';
 import { computePropSpinRate } from '../flight/flightModel.ts';
+import type { SegundaTrainId } from '../combat/segundaTrain.ts';
+import type { SegundaSession } from '../mission/segundaSession.ts';
 import type { AssetLoader } from '../render/assetLoader.ts';
 import { computeSunDirectionTuple, LIGHTING_CONFIG, PALETTE } from '../render/palette.ts';
 import { DEFAULT_LIVE_TUNING, type LiveTuning } from '../tuning/tuningSchema.ts';
@@ -25,6 +27,7 @@ import {
 } from './poValley.ts';
 import { createPrologueWorld, type PrologueWorld } from './prologueWorld.ts';
 import { createRunwayGroup } from './runway.ts';
+import { SegundaWorld } from './segundaWorld.ts';
 import { createPaintedSky, createSkyDome, updateSkyColors, updateSkySunDirection } from './sky.ts';
 import { createSuffolkWorld, type SuffolkWorld } from './suffolkWorld.ts';
 import { THEATRE_ATMOSPHERE, type TheatreId } from './theatreHeights.ts';
@@ -107,6 +110,7 @@ export class PoValleyWorldScene {
   private activeTheatre: TheatreId = 'piave';
   private prologueWorld: PrologueWorld | null = null;
   private suffolkWorld: SuffolkWorld | null = null;
+  private segundaWorld: SegundaWorld | null = null;
   private lastSimTimeSec = 0;
   private propellerNode: THREE.Object3D | null = null;
   private atmosphereEnabled = true;
@@ -340,6 +344,7 @@ export class PoValleyWorldScene {
   }
 
   setTheatre(theatre: TheatreId): void {
+    if (this.activeTheatre === 'segunda' && theatre !== 'segunda') this.resetSegunda();
     this.activeTheatre = theatre;
     if (theatre === 'prologue') {
       this.getPrologueWorld();
@@ -347,6 +352,11 @@ export class PoValleyWorldScene {
       this.getSuffolkWorld();
     }
 
+    if (theatre === 'segunda' && !this.segundaWorld) {
+      this.segundaWorld = new SegundaWorld(this.assetLoader, this.sunDir);
+      this.scene.add(this.segundaWorld.group);
+    }
+    if (this.segundaWorld) this.segundaWorld.group.visible = theatre === 'segunda';
     this.piaveRoot.visible = theatre === 'piave';
     if (this.prologueWorld) {
       this.prologueWorld.group.visible = theatre === 'prologue';
@@ -369,7 +379,7 @@ export class PoValleyWorldScene {
   }
 
   private selectSky(theatre: TheatreId): void {
-    if (theatre === 'piave' || typeof document === 'undefined') return;
+    if (theatre === 'piave' || theatre === 'segunda' || typeof document === 'undefined') return;
     const show = (texture: THREE.Texture) => {
       if (this.activeTheatre !== theatre) return;
       const preset = THEATRE_ATMOSPHERE[theatre];
@@ -429,6 +439,9 @@ export class PoValleyWorldScene {
       mid: preset.skyMid,
       horizon: preset.skyHorizon,
       sun: preset.sunColor,
+      mistWarmth: this.activeTheatre === 'segunda' ? 0.24 : 1,
+      december: this.activeTheatre === 'segunda',
+      sunDisc: this.activeTheatre === 'segunda' ? 2 : 0,
     });
     updateSkySunDirection(this.skyDome, this.sunDir);
     this.selectSky(this.activeTheatre);
@@ -596,6 +609,35 @@ export class PoValleyWorldScene {
     this.atmosphereEnabled = enabled;
     this.atmosphere.setEnabled(enabled);
     this.applyFogAndMist();
+  }
+
+  get segundaDefenseStatus() {
+    return this.segundaWorld?.defenseStatus ?? 'idle';
+  }
+
+  get segundaDefensesReady(): boolean {
+    return this.activeTheatre === 'segunda' && this.segundaDefenseStatus === 'ready';
+  }
+
+  segundaCargoVisible(id: SegundaTrainId, camera: THREE.PerspectiveCamera, cssHeight: number,
+    paused: boolean, covered?: (x: number, y: number) => boolean): boolean {
+    return this.activeTheatre === 'segunda' &&
+      !!this.segundaWorld?.cargoVisible(id, camera, this.playerRoot, cssHeight, paused, covered);
+  }
+
+  resetSegunda(): void {
+    this.segundaWorld?.reset();
+    this.combatVisuals.resetTransientVfx();
+  }
+
+  stepSegunda(session: SegundaSession, dt: number): void {
+    if (this.activeTheatre === 'segunda') this.segundaWorld?.step(session, dt);
+  }
+
+  syncSegunda(session: SegundaSession, combat: CombatState, simTimeSec: number, alpha: number): void {
+    if (this.activeTheatre !== 'segunda') return;
+    this.segundaWorld?.sync(session, alpha, this.skyDome.position);
+    if (session.fatalImpact) this.combatVisuals.syncFatalImpact(combat, simTimeSec, session.fatalImpact);
   }
 
   syncCombat(

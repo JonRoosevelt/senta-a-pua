@@ -1,5 +1,7 @@
 import {
+  addVec3,
   DEG_TO_RAD,
+  RAD_TO_DEG,
   dotVec3,
   normalizeVec3,
   quatFromEulerYXZDeg,
@@ -42,11 +44,15 @@ export interface BombPool {
 export interface AimCandidate {
   id: string;
   pos: Vec3;
+  positionAt?: (timeSec: number) => Vec3;
 }
 
-export interface AimLock {
+export interface GunAim {
   id: string;
   pos: Vec3;
+  timeSec: number;
+  errorDeg: number;
+  aligned: boolean;
 }
 
 export function createBulletPool(size: number): BulletPool {
@@ -133,6 +139,11 @@ export function playerForward(player: PlayerState): Vec3 {
   return quatRotateVec(q, { x: 0, y: 0, z: -1 });
 }
 
+export function playerGunMuzzles(player: PlayerState): Vec3[] {
+  const q = quatFromEulerYXZDeg(player.rotationDeg.x, player.rotationDeg.y, player.rotationDeg.z);
+  return WEAPONS_CONFIG.gunMounts.map(mount => addVec3(player.pos, quatRotateVec(q, mount)));
+}
+
 // Fires one 8-gun volley converged on aimPoint (target lock or default convergence point).
 export function spawnPlayerVolley(
   pool: BulletPool,
@@ -141,15 +152,8 @@ export function spawnPlayerVolley(
   rng: Rng,
 ): number {
   const cfg = WEAPONS_CONFIG;
-  const q = quatFromEulerYXZDeg(player.rotationDeg.x, player.rotationDeg.y, player.rotationDeg.z);
   let spawned = 0;
-  for (const mount of cfg.gunMounts) {
-    const offset = quatRotateVec(q, { x: mount.x, y: mount.y, z: mount.z });
-    const muzzle: Vec3 = {
-      x: player.pos.x + offset.x,
-      y: player.pos.y + offset.y,
-      z: player.pos.z + offset.z,
-    };
+  for (const muzzle of playerGunMuzzles(player)) {
     const dir = normalizeVec3(subVec3(aimPoint, muzzle));
     const sp = cfg.bulletSpreadRad;
     const jittered = normalizeVec3({
@@ -221,26 +225,43 @@ export function advanceBullets(
   }
 }
 
-// Smallest-angle target inside the aim-assist cone; null when nothing qualifies.
-export function findAimAssistTarget(
+export function predictGunIntercept(origin: Vec3, candidate: AimCandidate): { pos: Vec3; timeSec: number } {
+  let pos = candidate.pos;
+  let timeSec = lenVec3(subVec3(pos, origin)) / WEAPONS_CONFIG.bulletSpeed;
+  if (candidate.positionAt) {
+    // ponytail: Fixed passes suffice at current target speeds. Solve to a tolerance if those speeds rise.
+    for (let pass = 0; pass < 3; pass += 1) {
+      pos = candidate.positionAt(timeSec);
+      timeSec = lenVec3(subVec3(pos, origin)) / WEAPONS_CONFIG.bulletSpeed;
+    }
+  }
+  return { pos, timeSec };
+}
+
+export function selectGunAim(
   player: PlayerState,
   candidates: readonly AimCandidate[],
-  maxDist: number = WEAPONS_CONFIG.aimAssistMaxDist,
-  maxAngleDeg: number = WEAPONS_CONFIG.aimAssistDeg,
-): AimLock | null {
+  previousLockId?: string,
+  hasClearShot?: (id: string, aim: Vec3) => boolean,
+): GunAim | null {
   const forward = playerForward(player);
-  const cosLimit = Math.cos(maxAngleDeg * DEG_TO_RAD);
-  let bestCos = cosLimit;
-  let best: AimLock | null = null;
+  const cosLimit = Math.cos(WEAPONS_CONFIG.aimAssistDeg * DEG_TO_RAD);
+  let bestCos = 0;
+  let best: GunAim | null = null;
 
   for (const c of candidates) {
-    const to = subVec3(c.pos, player.pos);
+    const prediction = predictGunIntercept(player.pos, c);
+    if (prediction.timeSec > WEAPONS_CONFIG.bulletTtlSec) continue;
+    const to = subVec3(prediction.pos, player.pos);
     const dist = lenVec3(to);
-    if (dist < 1e-3 || dist > maxDist) continue;
+    if (dist < 1e-3) continue;
     const cosAngle = dotVec3(forward, to) / dist;
-    if (cosAngle >= bestCos) {
+    const aligned = cosAngle >= cosLimit;
+    if (aligned && hasClearShot && !hasClearShot(c.id, prediction.pos)) continue;
+    if (cosAngle > bestCos || (aligned && c.id === previousLockId)) {
+      best = { id: c.id, ...prediction, errorDeg: Math.acos(Math.min(1, cosAngle)) * RAD_TO_DEG, aligned };
+      if (aligned && c.id === previousLockId) return best;
       bestCos = cosAngle;
-      best = { id: c.id, pos: { x: c.pos.x, y: c.pos.y, z: c.pos.z } };
     }
   }
   return best;

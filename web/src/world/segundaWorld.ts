@@ -1,0 +1,477 @@
+import * as THREE from 'three';
+import { WEAPONS_CONFIG } from '../combat/config.ts';
+import { SEGUNDA_TRAIN, SEGUNDA_WEST_TRAIN, segundaCarPoseAt, type SegundaTrainId } from '../combat/segundaTrain.ts';
+import type { BulletPool } from '../combat/weapons.ts';
+import type { Vec3 } from '../core/state.ts';
+import type { SegundaSession } from '../mission/segundaSession.ts';
+import type { AssetLoader } from '../render/assetLoader.ts';
+import { createBoxcarGeometry, createLocoGeometry } from './combatVisuals.ts';
+import { quatFromEulerYXZDeg, quatSlerp } from '../core/math.ts';
+import { computePropSpinRate } from '../flight/flightModel.ts';
+import { createP47Proxy } from './p47Proxy.ts';
+import { createPisa } from './segundaPisa.ts';
+import { createSegundaLandscape } from './segundaLandscape.ts';
+import { createEmberSparkGeometry, createSmokeBillboardGeometry, createSmokePlumeMaterial, getSoftCloudTexture } from './vfxLook.ts';
+
+const puffs = 28;
+const steam = new THREE.Color(0xf4f2e9);
+const hearth = new THREE.Color(0x62584f);
+const smoke = new THREE.Color(0x5c5b5c);
+const forward = new THREE.Vector3(0, 0, 1);
+
+function createContact(engine: boolean) {
+  const group = new THREE.Group();
+  group.visible = false;
+  if (engine) {
+    const flash = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: getSoftCloudTexture(), color: 0xffb339, blending: THREE.AdditiveBlending,
+      depthWrite: false, toneMapped: false,
+    }));
+    flash.scale.setScalar(4);
+    group.add(flash);
+  } else {
+    const geometry = createEmberSparkGeometry();
+    const material = new THREE.MeshBasicMaterial({ color: 0xffbf4b, toneMapped: false });
+    const sparks = new THREE.InstancedMesh(geometry, material, 7);
+    const spark = new THREE.Object3D();
+    for (let i = 0; i < sparks.count; i++) {
+      const a = i * 2.4;
+      spark.position.set(Math.cos(a) * 2, 1 + (i % 3), Math.sin(a) * 2);
+      spark.quaternion.setFromUnitVectors(forward, spark.position.clone().normalize());
+      spark.updateMatrix();
+      sparks.setMatrixAt(i, spark.matrix);
+    }
+    group.add(sparks);
+  }
+  return group;
+}
+
+interface GunPose {
+  yaw: number;
+  elevation: number;
+  disabled: boolean;
+  shotAge: number;
+}
+
+export interface SegundaDefenses {
+  wagon: GunPose;
+  crossing: GunPose & { base: Vec3 };
+  bullets: BulletPool;
+}
+
+function bindGun(root: THREE.Object3D) {
+  const yaw = root.getObjectByName('GunYaw');
+  const elevation = yaw?.getObjectByName('GunElevation');
+  const rest = yaw?.getObjectByName('GunDisabledPose');
+  const muzzle = elevation?.getObjectByName('GunMuzzle');
+  if (!yaw || !elevation || !rest || !muzzle || rest.parent !== yaw || elevation.parent !== yaw) return;
+  if (!elevation.getObjectByName('GunCradleAndBarrel')?.getObjectByProperty('isMesh', true)) return;
+  const flash = createContact(true);
+  muzzle.add(flash);
+  return (pose: GunPose) => {
+    yaw.rotation.y = pose.yaw;
+    if (pose.disabled) elevation.quaternion.copy(rest.quaternion);
+    else elevation.rotation.x = -pose.elevation;
+    flash.visible = !pose.disabled && pose.shotAge >= 0 && pose.shotAge < 0.14;
+    if (flash.visible) flash.scale.setScalar(1 + 3 * (1 - pose.shotAge / 0.14));
+  };
+}
+
+type DefenseStatus = 'unconfigured' | 'loading' | 'ready' | 'failed';
+
+export class SegundaWorld {
+  readonly group = new THREE.Group();
+  private readonly landscape = createSegundaLandscape();
+  private readonly railway = new THREE.Group();
+  private observingRail = false;
+  private readonly pisa: THREE.Group;
+  private readonly trains = {
+    opening: this.createCars('opening'),
+    west: this.createCars('west'),
+  };
+
+  private createCars(trainId: SegundaTrainId) {
+    return SEGUNDA_TRAIN.cars.map(car => {
+      const node = new THREE.Group();
+      node.name = (trainId === 'west' ? 'segunda_west_' : 'segunda_') + car.id;
+      const contact = createContact(car.kind === 'engine');
+      node.add(contact);
+      this.railway.add(node);
+      const body = new THREE.Group();
+      node.add(body);
+      return { trainId, car, node, body, contact, age: Infinity };
+    });
+  }
+
+  private readonly tracers = new THREE.InstancedMesh(
+    new THREE.OctahedronGeometry(1),
+    new THREE.MeshBasicMaterial({ color: 0xffdf96, toneMapped: false }),
+    WEAPONS_CONFIG.bulletPoolSize,
+  );
+  private readonly incoming = new THREE.InstancedMesh(
+    this.tracers.geometry,
+    new THREE.MeshBasicMaterial({ color: 0xff5a2a, toneMapped: false }),
+    WEAPONS_CONFIG.enemyBulletPoolSize,
+  );
+  private showDefenses?: (state?: SegundaDefenses) => void;
+
+  private readonly loads: Record<SegundaTrainId, THREE.Object3D[]> = { opening: [], west: [] };
+  private readonly obstacles: THREE.Box3[] = [];
+
+  private indexProps(): void {
+    const props = this.landscape.getObjectByName('winter_props') as THREE.InstancedMesh;
+    const matrix = new THREE.Matrix4();
+    props.geometry.computeBoundingBox();
+    for (let i = 0; i < props.count; i++) {
+      props.getMatrixAt(i, matrix);
+      const box = props.geometry.boundingBox!.clone().applyMatrix4(matrix);
+      // The fixed railway uses world coordinates. Sleepers and terrain stay below both endpoints.
+      if (box.max.y > 1.5) this.obstacles.push(box);
+    }
+  }
+
+  cargoVisible(id: SegundaTrainId, camera: THREE.PerspectiveCamera, player: THREE.Object3D,
+    cssHeight: number, paused: boolean, covered?: (x: number, y: number) => boolean): boolean {
+    if (paused || this.status !== 'ready' || !this.observingRail || !this.railway.visible ||
+        !this.group.visible || !(cssHeight > 0) || (typeof document !== 'undefined' && document.hidden)) return false;
+    for (let parent = this.group.parent; parent; parent = parent.parent) {
+      if (!parent.visible) return false;
+    }
+    const eye = new THREE.Vector3().setFromMatrixPosition(camera.matrixWorld);
+    if (eye.y <= 1.5) return false;
+    const guns = this.loads[id];
+    const socket = guns[0]?.parent;
+    if (!socket) return false;
+    const project = (node: THREE.Object3D, x: number, y: number, z: number) =>
+      new THREE.Vector3(x, y, z).applyMatrix4(node.matrixWorld).project(camera);
+    const pixels = (a: THREE.Vector3, b: THREE.Vector3) =>
+      Math.hypot((a.x - b.x) * camera.aspect, a.y - b.y) * cssHeight / 2;
+    const center = project(socket, 0, 0, 0);
+    if (Math.abs(center.z) > 1 || Math.abs(center.x) > 1 || Math.abs(center.y) > 1) return false;
+    const span = Math.max(...[-2.1, 2.1].map(x =>
+      pixels(project(socket, x, 0, -7), project(socket, -x, 0, 7))));
+    if (span < 8) return false;
+
+    const ray = new THREE.Raycaster();
+    ray.layers.mask = camera.layers.mask;
+    const meshes: THREE.Mesh[] = [];
+    const collect = (node: THREE.Object3D) => {
+      if (node instanceof THREE.Mesh && !(node instanceof THREE.InstancedMesh) &&
+          node.layers.test(camera.layers) && node.name !== 'winter_fields' && node.name !== 'segunda_banks_and_rail') {
+        meshes.push(node);
+      }
+    };
+    this.group.traverseVisible(collect);
+    player.traverseVisible(collect);
+    const point = new THREE.Vector3();
+    const puff = new THREE.Matrix4();
+    const clear = (pivot: THREE.Object3D, x: number, z: number) => {
+      const target = new THREE.Vector3(x, 0, z).applyMatrix4(pivot.matrixWorld);
+      const screen = target.clone().project(camera);
+      if (Math.abs(screen.x) > 0.64 || Math.abs(screen.y) > 0.72 || Math.abs(screen.z) > 1 ||
+          covered?.((1 + screen.x) / 2, (1 - screen.y) / 2)) return false;
+      const distance = target.distanceTo(eye);
+      ray.set(eye, target.sub(eye).normalize());
+      ray.far = distance + 2;
+      for (const box of this.obstacles) {
+        if (ray.ray.intersectBox(box, point) && point.distanceTo(eye) < distance) return false;
+      }
+      if (this.plume.visible) {
+        for (let i = 0; i < this.plume.count; i++) {
+          this.plume.getMatrixAt(i, puff);
+          if (puff.elements[10]! < 0.35) continue;
+          point.setFromMatrixPosition(puff);
+          const radius = 0.6 * Math.hypot(puff.elements[0]!, puff.elements[1]!);
+          if (point.distanceTo(eye) < distance && ray.ray.distanceToPoint(point) < radius) return false;
+        }
+      }
+      const hit = ray.intersectObjects(meshes, false).find(({ object, face }) => {
+        const mat = (object as THREE.Mesh).material;
+        const surface = Array.isArray(mat) ? mat[face?.materialIndex ?? 0] : mat;
+        return surface?.visible && (!surface.transparent || surface.opacity >= 0.85);
+      });
+      const cradle = pivot.getObjectByName('GunCradleAndBarrel');
+      return !!hit && !!cradle?.getObjectById(hit.object.id);
+    };
+
+    let seen = 0;
+    for (const gun of guns) {
+      const pivot = gun.getObjectByName('GunElevation');
+      if (!pivot) continue;
+      const height = pixels(project(gun, 0, 0, 0), project(gun, 0, 1.97, 0));
+      const length = pixels(project(pivot, 0, 0, -0.47), project(pivot, 0, 0, 1.62));
+      if (Math.max(height, length) < 2.8) continue;
+      if (id === 'west') return clear(pivot, 0, 0) && clear(pivot, 0.375, 0.29);
+      if (clear(pivot, 0, 0) && ++seen === 2) return true;
+    }
+    return false;
+  }
+
+  private status: DefenseStatus = 'loading';
+
+  get defenseStatus(): DefenseStatus {
+    return this.status;
+  }
+
+  private async loadDefenses(loader: AssetLoader): Promise<DefenseStatus> {
+    const manifest = await loader.loadManifest();
+    if (!manifest) return 'failed';
+    const { open_wagon, light_gun } = manifest.assets;
+    if (open_wagon === undefined && light_gun === undefined) return 'unconfigured';
+    if (!open_wagon?.url || !light_gun?.url) return 'failed';
+    const required = async (id: string) => {
+      const asset = await loader.loadAssetOrProxy(id, () => new THREE.Group());
+      if (asset.source !== 'glb') throw new Error(id);
+      return asset.object;
+    };
+    const [deck, mount] = await Promise.all([required('open_wagon'), required('light_gun')]);
+    const socket = deck.getObjectByName('GunSocket');
+    const rear = this.trains.west.find(entry => entry.car.id === 'wagon_3');
+    if (!socket || !rear || !deck.getObjectByName('WagonDeckAndRunningGear')?.getObjectByProperty('isMesh', true)) return 'failed';
+    const freight = this.trains.opening.find(entry => entry.car.id === 'wagon_3')!;
+    const cargo = deck.clone();
+    const rack = cargo.getObjectByName('GunSocket')!;
+    for (const z of [-4, 0, 4]) {
+      const gun = mount.clone();
+      gun.name = 'segunda_cargo_' + z;
+      gun.position.z = z;
+      gun.scale.setScalar(1.5);
+      rack.add(gun);
+      this.loads.opening.push(gun);
+    }
+    const fixed = mount.clone();
+    const wagon = bindGun(mount);
+    const crossing = bindGun(fixed);
+    if (!wagon || !crossing) return 'failed';
+    freight.node.add(cargo);
+    socket.add(mount);
+    this.loads.west.push(mount);
+    rear.node.add(deck);
+    this.railway.add(fixed);
+    this.showDefenses = state => {
+      freight.body.visible = rear.body.visible = !state;
+      cargo.visible = deck.visible = fixed.visible = !!state;
+      if (!state) return;
+      fixed.position.copy(state.crossing.base);
+      wagon(state.wagon);
+      crossing(state.crossing);
+    };
+    this.showDefenses();
+    return 'ready';
+  }
+
+  private readonly plume: THREE.InstancedMesh;
+  private readonly transform = new THREE.Object3D();
+  private readonly tint = new THREE.Color();
+  private readonly direction = new THREE.Vector3();
+  private readonly chimney = new THREE.Vector3(0, 5.95, 5.4);
+  private time = 0;
+  private readonly escorts: { node: THREE.Group; prop?: THREE.Object3D }[] = [];
+
+  constructor(loader: AssetLoader, sunDir: THREE.Vector3) {
+    this.group.name = 'segunda_world_root';
+    this.railway.name = 'segunda_railway';
+    this.indexProps();
+    this.pisa = createPisa(loader);
+    this.group.add(this.landscape, this.railway, this.pisa);
+    void loader.loadAssetOrProxy('p47', createP47Proxy).then(({ object }) => {
+      for (let i = 0; i < 3; i++) {
+        const node = new THREE.Group();
+        node.visible = false;
+        const model = i === 0 ? object : object.clone(true);
+        node.add(model);
+        this.group.add(node);
+        this.escorts.push({ node, prop: model.getObjectByName('propeller') });
+      }
+    });
+    const material = createSmokePlumeMaterial(sunDir);
+    material.uniforms.uSunDir!.value = sunDir;
+    this.plume = new THREE.InstancedMesh(createSmokeBillboardGeometry(), material, 3 * puffs);
+    this.plume.name = 'segunda_plume';
+    this.tracers.name = 'segunda_tracers';
+    this.plume.frustumCulled = this.tracers.frustumCulled = false;
+    this.incoming.name = 'segunda_incoming';
+    this.incoming.frustumCulled = false;
+    this.railway.add(this.plume, this.tracers, this.incoming);
+    void this.loadDefenses(loader).then(
+      status => { this.status = status; },
+      () => { this.status = 'failed'; },
+    );
+    this.reset();
+
+    const allCars = [...this.trains.opening, ...this.trains.west];
+    for (const kind of ['engine', 'wagon'] as const) {
+      const engine = kind === 'engine';
+      const cars = allCars.filter(entry => entry.car.kind === kind);
+      const geometry = engine ? createLocoGeometry() : createBoxcarGeometry();
+      const paint = new THREE.MeshStandardMaterial({ vertexColors: true });
+      const proxies = cars.map(({ body }) => {
+        const proxy = new THREE.Mesh(geometry, paint);
+        proxy.rotation.y = Math.PI;
+        proxy.position.y = engine ? 2.5 : 2.22;
+        body.add(proxy);
+        return proxy;
+      });
+      void loader.loadAssetOrProxy(engine ? 'steam_train' : 'boxcar', () => new THREE.Group()).then(loaded => {
+        if (loaded.source !== 'glb') return;
+        const model = loaded.object;
+        model.position.set(0, 0, 0);
+        model.rotation.set(0, engine ? Math.PI / 2 : -Math.PI / 2, 0);
+        model.scale.set(engine ? 0.92 : 1.32, engine ? 1.05 : 1.02, 1.15);
+        if (engine) {
+          this.chimney.set(0, 5.12, 6);
+          model.traverse(mesh => {
+            if (!(mesh instanceof THREE.Mesh && mesh.material instanceof THREE.MeshStandardMaterial)) return;
+            const paint = mesh.material.clone();
+            paint.emissive.setHex(0x2e2b28);
+            paint.emissiveIntensity = 0.48;
+            mesh.material = paint;
+          });
+        }
+        cars.forEach(({ body }, i) => {
+          body.remove(proxies[i]!);
+          body.add(i === 0 ? model : model.clone());
+        });
+        geometry.dispose();
+        paint.dispose();
+      });
+    }
+  }
+
+  reset(): void {
+    this.landscape.visible = this.pisa.visible = this.railway.visible = false;
+    this.time = 0;
+    for (const { node } of this.escorts) node.visible = false;
+    this.tracers.count = this.incoming.count = 0;
+    this.showDefenses?.();
+    for (const cars of Object.values(this.trains)) {
+      for (const entry of cars) entry.age = Infinity;
+    }
+    this.placeTrain('opening', SEGUNDA_TRAIN.startS, SEGUNDA_TRAIN.cruiseSpeed, 0, false);
+    this.placeTrain('west', SEGUNDA_WEST_TRAIN.startS, 0, 0, false);
+  }
+
+  step(session: SegundaSession, dt: number): void {
+    if (session.fatalImpact) return;
+    this.time += dt;
+    for (const [i, { prop }] of this.escorts.entries()) {
+      if (prop) prop.rotation.z += computePropSpinRate(0.86, session.formation.wingmen[i]!.speed) * dt;
+    }
+    for (const train of [session.train, session.westTrain]) {
+      for (const entry of this.trains[train.id]) entry.age += dt;
+    }
+    for (const event of session.events) {
+      if (event.type !== 'engine_strike' && event.type !== 'wagon_spark') continue;
+      const entry = this.trains[event.trainId].find(({ car }) => car.id === event.carId)!;
+      const { headS, compression } = session.getTrainRenderSample(1, event.trainId);
+      const pose = segundaCarPoseAt(entry.car, headS, compression, event.trainId);
+      const { x, y, z } = event.pos;
+      entry.contact.position.set(x - pose.x, y - pose.y, z - pose.z)
+        .applyAxisAngle(THREE.Object3D.DEFAULT_UP, -pose.headingRad);
+      entry.age = 0;
+    }
+  }
+
+  sync(session: SegundaSession & { defenses?: SegundaDefenses }, alpha: number, eye: THREE.Vector3): void {
+    this.landscape.visible = this.pisa.visible = true;
+    this.observingRail = !session.atPisa;
+    this.railway.visible = this.observingRail || session.requiredStops === 2;
+    if (session.fatalImpact) alpha = 1;
+    for (const [i, { node }] of this.escorts.entries()) {
+      const w = session.formation.wingmen[i]!;
+      node.visible = w.active;
+      node.position.lerpVectors(w.prevPos, w.pos, alpha);
+      const a = w.prevRotationDeg;
+      const b = w.rotationDeg;
+      const q = quatSlerp(quatFromEulerYXZDeg(a.x, a.y, a.z), quatFromEulerYXZDeg(b.x, b.y, b.z), alpha);
+      node.quaternion.set(q.x, q.y, q.z, q.w);
+    }
+    if (!this.railway.visible) return;
+    for (const train of [session.train, session.westTrain]) {
+      const { headS, speed, compression } = session.getTrainRenderSample(alpha, train.id);
+      this.placeTrain(train.id, headS, speed, compression, train.engineHealth === 0, train.departed && !train.identified);
+    }
+    this.showDefenses?.(session.defenses);
+    this.writeTracers(this.tracers, session.bullets, alpha, eye);
+    this.writeTracers(this.incoming, session.defenses?.bullets, alpha, eye);
+  }
+
+  private writeTracers(mesh: THREE.InstancedMesh, pool: BulletPool | undefined, alpha: number, eye: THREE.Vector3) {
+    mesh.count = 0;
+    if (!pool) return;
+    const incoming = mesh === this.incoming;
+    const tmp = this.transform;
+    for (const { active, prevPos, pos, vel, ttl } of pool.items) {
+      if (!active) continue;
+      tmp.position.lerpVectors(prevPos, pos, alpha);
+      this.direction.copy(vel);
+      let half = 5;
+      let radius = 0.13;
+      if (incoming) {
+        const travel = (WEAPONS_CONFIG.enemyBulletTtlSec - ttl) * this.direction.length();
+        half = Math.min(9, (travel - tmp.position.distanceTo(pos)) / 2);
+        if (half <= 0) continue;
+        radius = THREE.MathUtils.clamp(tmp.position.distanceTo(eye) * 0.0035, 0.15, 2.7);
+      }
+      this.direction.normalize();
+      tmp.position.addScaledVector(this.direction, -half);
+      tmp.quaternion.setFromUnitVectors(forward, this.direction);
+      tmp.scale.set(radius, radius, half);
+      tmp.updateMatrix();
+      mesh.setMatrixAt(mesh.count++, tmp.matrix);
+    }
+    if (mesh.count) mesh.instanceMatrix.needsUpdate = true;
+  }
+
+  private placeTrain(id: SegundaTrainId, headS: number, speed: number, compression: number, disabled: boolean,
+    searching = false): void {
+    const cars = this.trains[id];
+    for (const { car, node, contact, age } of cars) {
+      const pose = segundaCarPoseAt(car, headS, compression, id);
+      node.position.set(pose.x, pose.y, pose.z);
+      node.rotation.y = pose.headingRad;
+      const engine = car.kind === 'engine';
+      const t = age / (engine ? 0.19 : 0.32);
+      contact.visible = t < 1;
+      if (contact.visible) contact.scale.setScalar(engine ? 1 - t * t : 0.6 + t);
+    }
+    const loco = cars[0]!.node;
+    const tmp = this.transform;
+    const offset = id === 'west' ? puffs : 0;
+    const motion = speed / SEGUNDA_TRAIN.cruiseSpeed;
+    const stopped = disabled ? 1 - motion : 0;
+    const idleSteam = searching ? 1 - motion : 0;
+    const strength = disabled ? 1 : 0.38 + 0.62 * (motion + idleSteam);
+    const trail = id === 'west' ? Math.min(speed * 4.8, headS - SEGUNDA_WEST_TRAIN.startS) : speed * 4.8;
+    this.tint.copy(steam).lerp(smoke, stopped);
+    for (let i = 0; i < puffs; i++) {
+      const age = i === 0 ? 0 : (this.time / 4.8 + i / (puffs - 1)) % 1;
+      const t = age * (0.32 + 0.68 * age);
+      const size = strength * (0.78 + (disabled ? 10 : 15) * Math.sqrt(t));
+      const opacity = strength * (0.68 + 0.16 * stopped) * (1 - THREE.MathUtils.smoothstep(t, 0.32, 1));
+      tmp.position.set(Math.sin(11 * t + i) * t, 0.65 + 6 * Math.sqrt(t) + t * (17 + 21 * stopped + 14 * idleSteam), -trail * t)
+        .add(this.chimney)
+        .applyQuaternion(loco.quaternion).add(loco.position);
+      tmp.rotation.set(0, 0, i * 1.3 + t);
+      tmp.scale.set(size, size, opacity);
+      tmp.updateMatrix();
+      this.plume.setMatrixAt(offset + i, tmp.matrix);
+      this.plume.setColorAt(offset + i, this.tint);
+    }
+    if (id === 'opening') {
+      // Court at (-470, 380), house at (-478, 370), stack 30% of its width left of center.
+      for (let i = 0; i < puffs; i++) {
+        const t = i === 0 ? 0 : (this.time / 7 + i / (puffs - 1)) % 1;
+        const size = 1.2 + 9 * Math.sqrt(t);
+        tmp.position.set(-484.3 + 12 * t * t, 10 + 39 * t, 370);
+        tmp.rotation.set(0, 0, i * 1.3 + t);
+        tmp.scale.set(size, size, 0.48 * (1 - THREE.MathUtils.smoothstep(t, 0.36, 1)));
+        tmp.updateMatrix();
+        this.plume.setMatrixAt(2 * puffs + i, tmp.matrix);
+        this.plume.setColorAt(2 * puffs + i, hearth);
+      }
+    }
+    this.plume.instanceMatrix.needsUpdate = true;
+    this.plume.instanceColor!.needsUpdate = true;
+  }
+}

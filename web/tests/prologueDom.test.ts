@@ -58,6 +58,35 @@ function flashbackState(): GameState {
 }
 
 describe('Sprint 2 UI: chapter briefings (briefingScript -> AppScreens DOM)', () => {
+  it.each([false, true])('holds pending speech and retries the current plate (flashback %s)', flashback => {
+    const root = makeRoot();
+    const { callbacks, played } = makeCallbacks();
+    let time: number | null | 'pending' = 'pending';
+    callbacks.onGetBriefingAudioTime = () => time;
+    callbacks.onRetryBriefingAudio = vi.fn(playing => { time = 0; playing(); });
+    const screens = new AppScreens(root, callbacks);
+    screens.sync(flashback ? flashbackState() : briefingState('prologue'), null, false, null, null,
+      { flashbackActive: flashback });
+    const prefix = flashback ? 'fb' : 'cutscene';
+    const prompt = root.querySelector<HTMLButtonElement>(`[data-role="${prefix}-audio-prompt"]`)!;
+    const caption = root.querySelector(`[data-role="${prefix}-caption"]`)!;
+    const first = caption.textContent;
+    screens.tickBriefing(12);
+    expect(played).toHaveLength(1);
+    expect(caption.textContent).toBe('');
+    time = null;
+    vi.mocked(callbacks.onPlayBriefingAudio!).mock.calls[0]![2]();
+    expect(prompt.hidden).toBe(false);
+    screens.tickBriefing(1.2);
+    prompt.click();
+    screens.tickBriefing(0);
+    expect(callbacks.onRetryBriefingAudio).toHaveBeenCalledOnce();
+    expect(prompt.hidden).toBe(true);
+    expect(caption.textContent).toBe(first);
+    expect(callbacks.onLaunch).not.toHaveBeenCalled();
+    root.remove();
+  });
+
   it('renders the Prologue 3-slide briefing with emblems, advances, and launches from the card', () => {
     const root = makeRoot();
     const { callbacks, played } = makeCallbacks();
@@ -224,7 +253,7 @@ describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', ()
     expect(fb.querySelector('[data-role="fb-titlecard"]')!.textContent).toBe(
       'SUFFOLK COUNTY ARMY AIR FIELD · 1944',
     );
-    expect(fb.querySelector('[data-role="fb-stamp"]')!.hidden).toBe(true);
+    expect(fb.querySelector<HTMLElement>('[data-role="fb-stamp"]')!.hidden).toBe(true);
     expect(nextBtn.textContent).toBe('CONTINUAR');
     expect(callbacks.onFlashbackComplete).not.toHaveBeenCalled();
 
@@ -233,6 +262,65 @@ describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', ()
     // Destination is owned by the session callback; the UI must not fire it twice.
     nextBtn.click();
     expect(callbacks.onFlashbackComplete).toHaveBeenCalledTimes(1);
+    root.remove();
+  });
+
+  it('keeps muted blast captions through the moving plate and waits for the source tail', () => {
+    const root = makeRoot();
+    const { callbacks, played } = makeCallbacks();
+    const stop = vi.fn();
+    let playing = true;
+    const screens = new AppScreens(root, { ...callbacks, onEndBlastRadio: stop, isBlastRadioPlaying: () => playing });
+    const state = flashbackState();
+    state.mission.state = 'PROLOGUE_BLAST';
+    const sync = () => screens.sync(state, null, true, null, null, { blastRemainingSec: 7 });
+    sync();
+    const overlay = root.querySelector<HTMLElement>('.blast-caption')!;
+    expect(overlay.hidden).toBe(false);
+    expect(overlay.textContent).toContain('Líder: Impacto direto!');
+    state.mission.paused = true;
+    sync();
+    expect(overlay.hidden).toBe(true);
+    state.mission.paused = false;
+    sync();
+    expect(overlay.hidden).toBe(false);
+    state.mission.state = 'FLASHBACK_LIFE';
+    const cut = () => screens.sync(state, null, true, null, null, { flashbackActive: true, blastRemainingSec: 5.295 });
+    cut();
+    expect(overlay.hidden).toBe(true);
+    const caption = root.querySelector('[data-role="fb-caption"]')!;
+    expect(caption.textContent).toContain('canopy!');
+    const plate = root.querySelector<HTMLElement>('[data-screen="flashback"] .cutscene-plate.is-active')!;
+    expect(plate.style.getPropertyValue('--kb-dur')).toBe(`${(FLASHBACK_SLIDES[0]!.durationSec + 5.295).toFixed(2)}s`);
+    screens.tickBriefing(2.6);
+    cut();
+    expect(caption.textContent).toContain('Perdi a visão');
+    screens.tickBriefing(2.7);
+    expect(played).toHaveLength(0);
+    expect(callbacks.onBriefingSlideChime).not.toHaveBeenCalled();
+    playing = false;
+    screens.tickBriefing(0.1);
+    expect(stop).toHaveBeenCalledOnce();
+    expect(played).toHaveLength(1);
+    expect(played[0]).toContain('flashback_01.mp3');
+    expect(caption.textContent).toBe(FLASHBACK_SLIDES[0]!.captions[0]!.text);
+    root.remove();
+  });
+
+  it.each(['next', 'skip'])('releases the blast before %s and leaves replay clean', action => {
+    const root = makeRoot();
+    const { callbacks, played } = makeCallbacks();
+    const stop = vi.fn();
+    const screens = new AppScreens(root, { ...callbacks, onEndBlastRadio: stop });
+    const state = flashbackState();
+    screens.sync(state, null, false, null, null, { flashbackActive: true, blastRemainingSec: 5.295 });
+    root.querySelector<HTMLButtonElement>(`[data-role="fb-${action}"]`)!.click();
+    expect(stop).toHaveBeenCalledOnce();
+    if (action === 'next') expect(played[0]).toContain('flashback_02.mp3');
+    else expect(callbacks.onFlashbackComplete).toHaveBeenCalledOnce();
+    screens.sync(state, null, false, null, null);
+    screens.sync(state, null, false, null, null, { flashbackActive: true, replay: true });
+    expect(played.at(-1)).toContain('flashback_01.mp3');
     root.remove();
   });
 

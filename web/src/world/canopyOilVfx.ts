@@ -107,7 +107,8 @@ export class CanopyOilVfx {
       g.fillRect(0, 0, 1280, 720);
     }
     if (this.memory?.naturalWidth) {
-      g.globalAlpha = this.reduced ? clamp01(t / 0.18) : clamp01((t - 1.84) / 0.28);
+      const mix = this.reduced ? clamp01(t / 0.18) : clamp01((t - CANOPY_OIL_DURATION_SEC + 0.6) / 0.5);
+      g.globalAlpha = mix * mix * (3 - 2 * mix);
       g.drawImage(this.memory, 0, 0);
     }
     g.globalAlpha = 1;

@@ -33,7 +33,9 @@ import { DEBRIEF_RESULT_TEXT } from '../src/mission/catalog.ts';
 import {
   BANNER_FORM_UP,
   BANNER_MISSION_START,
+  MISSION_FLOW_CONFIG,
   RADIO_LINES,
+  advancePiaveRadio,
   clearRadio,
   createMissionFlowState,
   playRadio,
@@ -43,6 +45,7 @@ import {
 import { createMissionSession, type MissionSession } from '../src/mission/session.ts';
 import { SaveManager } from '../src/save/saveManager.ts';
 import { MemoryStorage } from '../src/save/storage.ts';
+import { landAtPiave } from './piaveLandingFixture.ts';
 
 const GROUND_Y = 0.1;
 const FIXED_NOW = 1_700_000_000;
@@ -239,17 +242,15 @@ describe('Mission 1 flow state machine (full arc)', () => {
     expect(transition()).toBe('RETURN_TO_BASE');
     expect(state.mission.stateLabel).toBe('Retorno à Base');
     expect(flow.radio?.text).toBe(RADIO_LINES.returnToBase.text);
-    expect(flow.banner).toMatchObject({ title: 'MISSÃO CUMPRIDA', text: 'RETORNO À BASE CONFIRMADO' });
+    expect(flow.banner).toBeNull();
     clearRadio(flow);
 
-    // RETURN_TO_BASE: short celebration beat (2 s), no 2 km flight back to the runway.
-    stepForFlow(flow, state, combat, 1.9);
+    stepForFlow(flow, state, combat, 5);
     expect(flow.state).toBe('RETURN_TO_BASE');
-    let sawDebrief = false;
-    for (let i = 0; i < 12 && flow.state === 'RETURN_TO_BASE'; i += 1) {
-      if (stepMissionFlow(flow, state, combat, FIXED_DT).transition === 'DEBRIEFING') sawDebrief = true;
-    }
-    expect(sawDebrief).toBe(true);
+    expect(stepMissionFlow(flow, state, combat, FIXED_DT, true).transition).toBeNull();
+    player.isOnGround = true;
+    player.speed = 0;
+    expect(stepMissionFlow(flow, state, combat, FIXED_DT, true).transition).toBe('DEBRIEFING');
     expect(flow.state).toBe('DEBRIEFING');
     expect(state.mission.stateLabel).toBe('Debriefing');
 
@@ -438,6 +439,33 @@ describe('Wave 12 Piave approach geometry (south-to-north IP)', () => {
     expect(player.pos.z).toBeLessThan(maxZ);
   });
 
+  it.each(['idle', 'busy', 'declined'] as const)('reports the selected suppression call when recon is %s', scenario => {
+    const { state, session } = makeSession();
+    session.newGame();
+    session.launchMission();
+    state.mission.invincible = true;
+    expect(session.jumpToCheckpoint('target_run')).toBe(true);
+    session.flow.discovered.train = true;
+    clearRadio(session.flow);
+    session.takeEvents();
+
+    if (scenario === 'busy') playRadio(session.flow, RADIO_LINES.targetRun);
+    const { bridgeMarkerPos, suppressGateRadius } = MISSION_FLOW_CONFIG;
+    teleportAir(session, bridgeMarkerPos.x, 100, bridgeMarkerPos.z - suppressGateRadius + 25);
+    session.step(FIXED_DT, makeInput(), () => scenario !== 'declined');
+    expect(session.flow.state).toBe('SUPPRESS_DEFENSES');
+    const selected = scenario === 'declined' ? RADIO_LINES.suppress : RADIO_LINES.spotterRecon;
+    const radioEvents = () => session.takeEvents().filter(event => event.type === 'radio');
+    if (scenario === 'busy') {
+      expect(radioEvents().map(event => event.id)).toEqual([RADIO_LINES.targetRun.id]);
+      expect(session.flow.queuedRadio).toEqual([selected]);
+      advancePiaveRadio(session.flow, RADIO_LINES.targetRun.durationSec);
+      session.step(FIXED_DT, makeInput());
+    }
+    expect(session.flow.radio?.id).toBe(selected.id);
+    expect(radioEvents()).toEqual([{ type: 'radio', id: selected.id, serial: session.flow.radioSerial }]);
+  });
+
   it('keeps a restored target_run checkpoint in TARGET_RUN facing the bridge from 850 m south', () => {
     const { state, session } = makeSession();
     session.newGame();
@@ -534,7 +562,7 @@ describe('MissionSession full-loop playthrough with timed train & truck events',
     expect(sawTargetRunCue).toBe(true);
     // Autosaves happened for each natural transition.
     expect(mgr.getLastCheckpoint()).toBe('target_run');
-    expect(storage.keys()).toEqual(['senta_a_pua_save.v1']);
+    expect(storage.getItem(mgr.tmpKey)).toBeNull();
     expect(state.save.writeCount).toBe(4);
     const savedAtTargetRun = mgr.loadSave()!;
     expect(savedAtTargetRun.checkpoint_id).toBe('target_run');
@@ -672,15 +700,11 @@ describe('MissionSession full-loop playthrough with timed train & truck events',
     expect(toReturn).toBeGreaterThanOrEqual(0);
     recordState();
     expect([session.flow.radio, ...session.flow.queuedRadio].map((line) => line?.id)).toContain(RADIO_LINES.returnToBase.id);
-    expect(session.flow.banner).toMatchObject({
-      title: 'MISSÃO CUMPRIDA',
-      text: 'RETORNO À BASE CONFIRMADO',
-    });
-    // Phase advance EGRESS -> RETURN_TO_BASE autosaves progress on the current checkpoint.
+    expect(session.flow.banner).toBeNull();
     expect(state.save.writeCount).toBe(writesAtEgress + 1);
+    expect(mgr.loadSave()!.progress?.phase).toBe('RETURN_TO_BASE');
 
-    const toDebrief = runUntil(() => session.flow.state === 'DEBRIEFING', 5, levelFlight);
-    expect(toDebrief).toBeGreaterThanOrEqual(0);
+    landAtPiave(session);
     recordState();
     expect(seenStates).toEqual([
       'TAKEOFF',
@@ -735,27 +759,17 @@ describe('MissionSession full-loop playthrough with timed train & truck events',
     expect(debrief.telemetry.bombsHit).toBeGreaterThanOrEqual(1);
     expect(debrief.missionTimeText).toMatch(/^\d{2}:\d{2}$/);
 
-    // Victory closes the campaign on disk: valid completed save, Continue hidden, no invalid notice.
     expect(mgr.saveFileExists()).toBe(true);
     expect(mgr.hasSave()).toBe(false);
     expect(mgr.loadSave()?.campaign.completed).toBe(true);
     expect(state.save.fileExists).toBe(true);
     expect(state.save.status).toBe('valid');
-    expect(state.save.continueVisible).toBe(false);
+    expect(state.save.continueVisible).toBe(true);
     expect(state.save.invalidSaveNotice).toBe(false);
-    expect(state.save.completedNotice).toBe(true);
+    expect(state.save.completedNotice).toBe(false);
     expect(state.mission.checkpointId).toBe('target_run');
 
-    // Back at the menu: CONTINUAR stays hidden and a clean completion note replaces any error.
-    session.returnToMenu();
-    expect(state.mission.screen).toBe('menu');
-    expect(state.save.continueVisible).toBe(false);
-    expect(state.save.invalidSaveNotice).toBe(false);
-    expect(state.save.completedNotice).toBe(true);
-    expect(session.continueFromMenu()).toBe(false);
-    expect(storage.getItem(mgr.key)).not.toBeNull();
-
-    // VOAR NOVAMENTE resets the campaign in memory and keeps the file until the next autosave.
+    // VOAR NOVAMENTE starts a separate sortie and preserves the completed campaign.
     const bytes = storage.dump();
     session.retryMissionFromDebrief();
     expect(state.mission.screen).toBe('briefing');
@@ -765,8 +779,8 @@ describe('MissionSession full-loop playthrough with timed train & truck events',
     expect(state.mission.screen).toBe('mission');
     expect(state.mission.state).toBe('TAKEOFF');
     expect(session.flow.banner).toMatchObject({ title: 'MISSÃO', text: 'Decole da pista' });
-    expect(mgr.hasSave()).toBe(true);
-    expect(mgr.getLastCheckpoint()).toBe('takeoff');
+    expect(mgr.hasSave()).toBe(false);
+    expect(storage.dump()).toEqual(bytes);
     expect(state.save.continueVisible).toBe(true);
     expect(state.save.invalidSaveNotice).toBe(false);
     expect(session.combat.train.started).toBe(true);
@@ -797,7 +811,7 @@ describe('MissionSession full-loop playthrough with timed train & truck events',
     expect(passedDeck).toBe(true);
     expect(train.escaped).toBe(true);
     const candidates: AimCandidate[] = [];
-    getAimCandidates(combat, { x: 0, y: 100, z: 2000 }, candidates);
+    getAimCandidates(combat, candidates);
     expect(candidates.some((c) => c.id.startsWith('train:'))).toBe(false);
 
     const combat2 = createCombatState();
@@ -898,7 +912,7 @@ describe('Combat timed events: train, boxcars, trucks and hidden Flak hit rules'
     expect(combat.flaks[2]!.hidden).toBe(true);
     expect(combat.flaks[2]!.revealed).toBe(false);
     const candidates: AimCandidate[] = [];
-    getAimCandidates(combat, { x: 0, y: 100, z: 2400 }, candidates);
+    getAimCandidates(combat, candidates);
     expect(candidates.some((c) => c.id === 'flak:flak_east')).toBe(false);
 
     const state = createInitialGameState();
@@ -1162,16 +1176,17 @@ describe('MissionSession save, restore, death, continue and menu semantics', () 
     expect(state.mission.deathsAtCheckpoint).toBe(0);
   });
 
-  it('New Game clears the save; beginDirectMission never writes, restores or counts against disk', () => {
+  it('clears the save on New Game and restores the saved checkpoint on direct-run death without writing', () => {
     const { state, session, storage, mgr } = makeSession();
     launchNewGame(session);
     flyToFormUp(session);
     expect(mgr.getLastCheckpoint()).toBe('form_up');
     const saved = storage.dump();
 
-    // New Game clears the key.
+    // New Game clears the campaign save and retains chapter unlocks.
     session.newGame();
-    expect(storage.dump()).toEqual({});
+    expect(mgr.saveFileExists()).toBe(false);
+    expect(mgr.getUnlockedChapters()).toEqual(['prologue', 'suffolk', 'piave']);
     expect(state.save.continueVisible).toBe(false);
     expect(state.mission.campaignStarted).toBe(true);
 

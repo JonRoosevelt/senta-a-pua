@@ -18,6 +18,7 @@ export interface BriefingCaption {
 export interface BriefingSlide {
   id: string;
   image: string;
+  imageAlt?: string;
   audio: string;
   durationSec: number;
   kenBurns: BriefingKenBurns;
@@ -50,7 +51,7 @@ export const BRIEFING_SLIDES: ReadonlyArray<BriefingSlide> = [
       {
         startSec: 3.0,
         endSec: 8.38,
-        text: 'Os alemães movem homens e suprimentos pela ferrovia do Rio Piave.',
+        text: 'A inteligência confirmou: os alemães movem homens e suprimentos pela ferrovia do Rio Piave.',
       },
       { startSec: 8.64, endSec: 11.11, text: 'Uma única ponte. E ela vai cair.' },
     ],
@@ -165,7 +166,7 @@ export function getCaptionAtTime(slide: BriefingSlide, timeSec: number): string 
 
 // ---------- Sprint 2: chapter-keyed briefings and the "A Vida Num Instante" flashback ----------
 
-export type BriefingChapter = 'prologue' | 'suffolk' | 'piave';
+export type BriefingChapter = 'prologue' | 'suffolk' | 'piave' | 'segunda';
 
 export interface CutsceneEmblemBadge {
   emblem: '/emblems/emblem_senta_a_pua.png' | '/emblems/emblem_fab_roundel.png' | '/emblems/emblem_exercito_brasileiro.png';
@@ -360,10 +361,49 @@ export const SUFFOLK_BRIEFING_SLIDES: ReadonlyArray<BriefingSlide> = [
   },
 ];
 
+export const SEGUNDA_MAP = {
+  image: '/briefing/segunda/map.svg',
+  imageAlt: 'Setor entre Ostiglia e Verona. Há trilhos dos dois lados do canal.',
+};
+
+const stillPose = { scale: 1, translateXPct: 0, translateYPct: 0 };
+
+export const SEGUNDA_BRIEFING_SLIDES: ReadonlyArray<BriefingSlide> = [
+  {
+    id: 'segunda-pisa',
+    image: '/briefing/segunda/pisa.webp',
+    imageAlt: 'Porta do quarto no Albergo Nettuno, com a bandeira do Brasil e a flâmula da Esquadrilha Amarela.',
+    audio: '/audio/briefing/segunda/02-pisa-memory-dry.mp3',
+    durationSec: 9.745,
+    kenBurns: { from: stillPose, to: stillPose },
+    captions: [
+      { startSec: 0, endSec: 1.8, text: 'Éramos cinco no mesmo quarto.' },
+      { startSec: 1.8, endSec: 5.24, text: 'Não havia aquecimento,\ne a luz mal parava acesa.' },
+      { startSec: 5.24, endSec: 9.745, text: 'Na porta, pendurei a bandeira do Brasil\ne a flâmula da Esquadrilha Amarela.' },
+    ],
+    ttsText: 'Éramos cinco no mesmo quarto. Não havia aquecimento, e a luz mal parava acesa. Na porta, pendurei a bandeira do Brasil e a flâmula da Esquadrilha Amarela.',
+    stamp: 'PISA · 3 DE DEZEMBRO DE 1944 · PESSOA RAMOS',
+  },
+  {
+    id: 'segunda-map',
+    ...SEGUNDA_MAP,
+    audio: '/audio/briefing/segunda/03-rail-briefing-recon-dry.mp3',
+    durationSec: 12.5,
+    kenBurns: { from: stillPose, to: stillPose },
+    captions: [
+      { startSec: 0, endSec: 6, text: 'Faça o reconhecimento entre Ostiglia e Verona.\nHá trilhos dos dois lados do canal.' },
+      { startSec: 6, endSec: 12.5, text: 'Interrompa o transporte militar inimigo e volte a Pisa.' },
+    ],
+    ttsText: 'Faça o reconhecimento entre Ostiglia e Verona. Há trilhos dos dois lados do canal. Interrompa o transporte militar inimigo e volte a Pisa.',
+    stamp: '10 DE DEZEMBRO DE 1944 · COMANDANTE',
+  },
+];
+
 export const BRIEFING_SLIDES_BY_CHAPTER: Readonly<Record<BriefingChapter, ReadonlyArray<BriefingSlide>>> = {
   prologue: PROLOGUE_BRIEFING_SLIDES,
   suffolk: SUFFOLK_BRIEFING_SLIDES,
   piave: BRIEFING_SLIDES,
+  segunda: SEGUNDA_BRIEFING_SLIDES,
 };
 
 export function getBriefingSlides(chapter: BriefingChapter): ReadonlyArray<BriefingSlide> {

@@ -17,10 +17,9 @@ import {
 } from './targets.ts';
 import {
   defaultConvergencePoint,
-  findAimAssistTarget,
+  selectGunAim,
   spawnBomb,
   spawnPlayerVolley,
-  type AimCandidate,
 } from './weapons.ts';
 
 export interface CombatCallbacks {
@@ -64,15 +63,14 @@ export function stepCombat(
 
   const canFire = !player.isDead && !player.isOnGround;
   if (canFire) {
-    const candidates: AimCandidate[] = getAimCandidates(combat, player.pos, []);
-    const lock = touchAssist
-      ? findAimAssistTarget(player, candidates, wcfg.touchAimAssistMaxDist, wcfg.touchAimAssistDeg)
-      : findAimAssistTarget(player, candidates);
-    combat.lockedTargetId = lock ? lock.id : '';
-    combat.lockedTargetPos = lock ? lock.pos : null;
+    const candidates = getAimCandidates(combat, []);
+    const aim = selectGunAim(player, candidates, combat.lockedTargetId);
+    combat.gunAim = aim;
+    combat.lockedTargetId = aim?.aligned ? aim.id : '';
+    combat.lockedTargetPos = aim?.aligned ? aim.pos : null;
 
     if (input.fire && combat.fireCooldownSec <= 0 && player.ammo >= wcfg.roundsPerVolley) {
-      const aimPoint = lock ? lock.pos : defaultConvergencePoint(player);
+      const aimPoint = aim?.aligned ? aim.pos : defaultConvergencePoint(player);
       const spawned = spawnPlayerVolley(combat.playerBullets, player, aimPoint, rng);
       player.ammo = Math.max(0, player.ammo - wcfg.roundsPerVolley);
       combat.fireCooldownSec = wcfg.volleyIntervalSec;
@@ -82,6 +80,7 @@ export function stepCombat(
   } else {
     combat.lockedTargetId = '';
     combat.lockedTargetPos = null;
+    combat.gunAim = null;
   }
   combat.prevFire = input.fire;
 

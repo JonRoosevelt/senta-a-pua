@@ -3,6 +3,7 @@ export const RADIO_AUDIO_MANIFEST: Readonly<Record<string, string>> = {
   form_up: '/audio/radio/form_up.mp3',
   navigate: '/audio/radio/navigate.mp3',
   target_run: '/audio/radio/target_run.mp3',
+  piave_spotter_recon: '/audio/radio/piave_spotter_recon.mp3',
   suppress: '/audio/radio/suppress.mp3',
   attack: '/audio/radio/attack.mp3',
   first_hit: '/audio/radio/first_hit.mp3',

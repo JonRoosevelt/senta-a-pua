@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { applyRunwayPaint, type MarkingRect } from './runwayPaint.ts';
 import { WORLD_CONFIG } from '../core/config.ts';
 import { PALETTE } from '../render/palette.ts';
 
@@ -156,13 +157,6 @@ diffuseColor.rgb = max(uWearTarmac * 0.92, rwCol * (1.0 + rwPatch + rwStreak + r
   apronMesh.receiveShadow = true;
   group.add(apronMesh);
 
-  interface MarkingRect {
-    x: number;
-    z: number;
-    w: number;
-    l: number;
-  }
-
   const markings: MarkingRect[] = [];
 
   // Solid outer muted off-white edge lines
@@ -187,30 +181,7 @@ diffuseColor.rgb = max(uWearTarmac * 0.92, rwCol * (1.0 + rwPatch + rwStreak + r
     markings.push({ x: 0, z: dz, w: 0.7, l: 10.0 });
   }
 
-  const unitQuad = new THREE.PlaneGeometry(1, 1);
-  unitQuad.rotateX(-Math.PI / 2);
-  const markingMat = new THREE.MeshStandardMaterial({
-    color: RUNWAY_MARKING_HEX,
-    roughness: 0.9,
-    metalness: 0.0,
-    polygonOffset: true,
-    polygonOffsetFactor: -1,
-    polygonOffsetUnits: -1,
-  });
-
-  const markingsInstanced = new THREE.InstancedMesh(unitQuad, markingMat, markings.length);
-  markingsInstanced.receiveShadow = true;
-
-  const dummy = new THREE.Object3D();
-  for (let i = 0; i < markings.length; i += 1) {
-    const m = markings[i]!;
-    dummy.position.set(m.x, y + 0.03, m.z);
-    dummy.scale.set(m.w, 1, m.l);
-    dummy.updateMatrix();
-    markingsInstanced.setMatrixAt(i, dummy.matrix);
-  }
-  markingsInstanced.instanceMatrix.needsUpdate = true;
-  group.add(markingsInstanced);
+  applyRunwayPaint(asphaltMat, RUNWAY_MARKING_HEX, width, startZ, endZ, markings);
 
   return group;
 }

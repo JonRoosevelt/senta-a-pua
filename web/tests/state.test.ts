@@ -33,9 +33,7 @@ describe('GameState & WorldRenderState contracts', () => {
 
   it('translates all MissionState keys to pt-BR and falls back for unknown', () => {
     const keys = Object.keys(STATE_LABELS) as MissionState[];
-    // 12 legacy Piave states (0..11) + 14 Sprint 2 states appended at indices 12..25.
-    expect(keys).toHaveLength(26);
-    expect(keys).toHaveLength(MISSION_STATE_ORDER.length);
+    expect(keys).toEqual([...MISSION_STATE_ORDER]);
     for (const k of keys) {
       expect(getStateLabel(k)).toBe(STATE_LABELS[k]);
       expect(getStateLabel(k)).not.toBe(k);
@@ -56,6 +54,8 @@ describe('GameState & WorldRenderState contracts', () => {
     expect(stateIndex('DEBRIEFING')).toBe(9);
     expect(stateIndex('SUPPRESS_DEFENSES')).toBe(10);
     expect(stateIndex('GERMAN_RESPONSE')).toBe(11);
+    expect(stateIndex('SEGUNDA_APPROACH')).toBe(26);
+    expect(stateIndex('SEGUNDA_RETRY')).toBe(27);
     for (const key of MISSION_STATE_ORDER) {
       expect(stateFromIndex(stateIndex(key))).toBe(key);
     }

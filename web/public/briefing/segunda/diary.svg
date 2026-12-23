@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="594" height="594" viewBox="0 0 594 594" lang="pt-BR" role="img" aria-labelledby="title desc">
+<title id="title">Diário de Roberto Pessoa Ramos, 12ª missão</title>
+<desc id="desc">Na segunda passagem, Ramos continuou atirando. Só olhou para a asa direita atingida quando puxou o avião para cima.</desc>
+<defs>
+<linearGradient id="paper" x2=".6" y2="1"><stop stop-color="#fff3cd"/><stop offset="1" stop-color="#d4bb87"/></linearGradient>
+<pattern id="grain" width="53" height="47" patternUnits="userSpaceOnUse"><path d="M1 6h12m14 7h3M10 30h5m5 7h25M38 2h10M6 22h2" stroke="#674622" opacity=".09"/></pattern>
+<clipPath id="sheet"><rect width="594" height="594"/></clipPath>
+<style>text{font-family:Arial,sans-serif;font-size:34px}</style>
+</defs>
+<g clip-path="url(#sheet)" fill="#253436">
+<rect width="594" height="594" fill="url(#paper)"/>
+<text style="font:bold 28px monospace" x="35" y="52" fill="#84432d">DIÁRIO DE VOO · 12ª MISSÃO</text>
+<text x="34" y="99" style="font:bold 40px Georgia,serif">Roberto Pessoa Ramos</text>
+<path d="M35 119H558" stroke="#80552e" stroke-width="2"/>
+<g transform="translate(0 128)">
+<path d="M-5 247L476 165Q550 148 561 93L545 75 0 56Z" fill="#7a633e" opacity=".23"/>
+<path d="M53 62L483 42Q548 43 555 67Q566 125 481 145L54 229Z" fill="#74794c" stroke="#333c31" stroke-width="3"/>
+<path d="M77 62L486 43Q540 45 550 61L72 92Z" fill="#a2a16b"/>
+<path d="M78 187L488 116 477 145 68 225Z" fill="#515d42"/>
+<g stroke="#313f36" fill="none" stroke-width="2">
+<path d="M68 183L509 112 503 137M316 52l7 122M190 57l6 143M461 45l12 101M350 86h34v30h-34z"/>
+<path d="M95 100L540 67M116 162L526 102M204 61l7 136M302 56l7 120" stroke-dasharray="2 6"/>
+<path d="M113 61v-27m16 26V32m16 28V30m16 29V28" stroke-width="8"/>
+</g>
+<path d="M396 47l8 89 17-3-7-87" fill="#e1ae32"/>
+<path d="M-10 4L43 5Q83 7 92 64L108 155 79 207 49 266H-10Z" fill="#596346" stroke="#2c3b34" stroke-width="3"/>
+<path d="M0 5H43Q82 7 91 61H0Z" fill="#9c9b60"/>
+<path d="M0 65H91L94 78H0Z" fill="#e6af31"/>
+<path d="M0 93Q54 95 51 149T0 242Z" fill="#253b41" stroke="#adb297" stroke-width="5"/>
+<path d="M0 105Q41 110 40 148L0 143Z" fill="#86a4a8"/>
+<path d="M0 164L39 169 0 224Z" fill="#516b75"/>
+<path d="M0 134L29 111 18 110 0 120Z" fill="#d0ded3"/>
+<path d="M235 119l11-6 2-12 9 7 10-3 3 8 11 2-8 9 3 7-14-1-8 9-4-10-12-1Z" fill="#252922" stroke="#c7b285" stroke-width="3"/>
+<g stroke="#a73b25" stroke-width="4" fill="none"><ellipse cx="258" cy="120" rx="46" ry="40" transform="rotate(-24 258 120)"/><path d="M285 151l48 61h26"/></g>
+<text x="367" y="222" style="font:bold 31px Arial,sans-serif" fill="#873223">Asa direita</text>
+</g>
+<path d="M35 407H559" stroke="#80552e" stroke-width="2"/>
+<text x="34" y="445" style="font:32px Georgia,serif">Na segunda passagem, Ramos<tspan x="34" dy="39">continuou atirando. Só olhou</tspan><tspan x="34" dy="39">para a asa atingida quando</tspan><tspan x="34" dy="39">puxou o avião para cima.</tspan></text>
+<rect width="594" height="594" fill="url(#grain)"/>
+<rect x="11" y="11" width="572" height="572" fill="none" stroke="#50391e" opacity=".6"/>
+</g></svg>

@@ -1,3 +1,4 @@
+import { getTimedCaption, SEGUNDA_DIARY } from '../audio/segundaAudio.ts';
 import type { OrdnanceStatus } from '../combat/ordnance.ts';
 import {
   getControlHints,
@@ -7,17 +8,20 @@ import {
 } from '../core/input.ts';
 import type { GameState } from '../core/state.ts';
 import { DEBUG_GATE } from '../debug/gate.ts';
-import { PILOTS, getMissionDefById, type ChapterId } from '../mission/catalog.ts';
+import { CAMPAIGN_ORDER, PILOTS, getMissionDefById, isChapterId, type ChapterId } from '../mission/catalog.ts';
 import { getChapter } from '../mission/chapter.ts';
+import { PROLOGUE_RADIO_LINES } from '../mission/prologueConfig.ts';
 import { MISSION_RULES } from '../mission/rules.ts';
 import { SUFFOLK_CONFIG } from '../mission/suffolkConfig.ts';
-import type { DebriefSummary } from '../mission/session.ts';
+import type { DebriefSummary, SegundaDebriefView, SegundaLaunchStatus } from '../mission/session.ts';
+import { SEGUNDA_COPY, type SegundaLossCause } from '../mission/segundaSession.ts';
 import type { SuffolkDebriefView } from '../mission/suffolkSession.ts';
 import {
   BRIEFING_SLIDES,
   CUTSCENE_TAIL_SEC,
   EMBLEM_ASSETS,
   FLASHBACK_SLIDES,
+  SEGUNDA_MAP,
   getBriefingSlides,
   getCaptionAtTime,
   type BriefingSlide,
@@ -26,9 +30,21 @@ import {
 import type { HudOverlayData } from './hudData.ts';
 import './screens.css';
 
+const blast = PROLOGUE_RADIO_LINES.pro_hit_blind;
+const blastSplit = blast.text.lastIndexOf('! ') + 1;
+
+function blastCaption(remainingSec: number): string {
+  const elapsed = blast.durationSec - remainingSec;
+  if (elapsed < 0.22) return '';
+  const text = elapsed < 4.72 ? blast.text.slice(0, blastSplit) : blast.text.slice(blastSplit + 1);
+  return `${blast.speaker}: ${text}`;
+}
+
 export interface ScreenCallbacks {
   onContinue: () => void;
   onNewGame: () => void;
+  getSelectableChapters?: () => readonly ChapterId[];
+  onSelectChapter?: (chapter: ChapterId) => void;
   onQuit: () => void;
   onLaunch: () => void;
   onBackToMenu: () => void;
@@ -36,6 +52,7 @@ export interface ScreenCallbacks {
   onReorganize: () => void;
   onFarewellBack: () => void;
   onResume: () => void;
+  onReviewSegundaMemory?: () => void;
   onRestartCheckpoint: () => void;
   onToggleSound: () => void;
   onToggleInvertPitch: () => void;
@@ -43,6 +60,7 @@ export interface ScreenCallbacks {
   onRewindCheckpoint: () => void;
   onRestartMission: () => void;
   onToggleInputMode: () => void;
+  onPreloadBriefingAudio?: (url: string) => void;
   onPlayBriefingAudio?: (
     url: string,
     onEnded: () => void,
@@ -51,10 +69,14 @@ export interface ScreenCallbacks {
   ) => void;
   onStopBriefingAudio?: () => void;
   onRetryBriefingAudio?: (onPlaying: () => void) => void;
-  onGetBriefingAudioTime?: () => number | null;
+  onGetBriefingAudioTime?: () => number | null | 'pending';
   onBriefingSlideChime?: () => void;
+  waitForBlastAudio?: (dt: number) => boolean;
+  isBlastRadioPlaying?: () => boolean;
+  onEndBlastRadio?: () => void;
   onFlashbackComplete?: () => void;
   onSuffolkContinue?: () => void;
+  onPiaveContinue?: () => void;
 }
 
 type PauseDetails = Pick<HudOverlayData, 'task' | 'primaryObjectives' | 'secondaryReveals' | 'pauseInstruction'> & {
@@ -64,8 +86,19 @@ type PauseDetails = Pick<HudOverlayData, 'task' | 'primaryObjectives' | 'seconda
 export interface ScreenSyncExtras {
   pauseDetails?: PauseDetails;
   flashbackActive?: boolean;
+  blastRemainingSec?: number;
   suffolkDebrief?: SuffolkDebriefView | null;
+  segundaDebrief?: SegundaDebriefView | null;
+  segundaLaunchStatus?: SegundaLaunchStatus;
+  segundaMemoryReplay?: boolean;
+  replay?: boolean;
 }
+
+const SEGUNDA_LOSS_TEXT: Record<SegundaLossCause, string> = {
+  ground: 'Colisão com o solo.',
+  flak: 'Fogo antiaéreo.',
+  other: 'O P-47 caiu.',
+};
 
 export interface InputModeUi {
   mode: InputMode;
@@ -84,6 +117,7 @@ const DEFAULT_INPUT_MODE_UI: InputModeUi = {
 
 type ScreenName =
   | 'menu'
+  | 'missions'
   | 'briefing'
   | 'flashback'
   | 'debrief'
@@ -99,6 +133,7 @@ const CHAPTER_EYEBROW: Record<ChapterId, string> = {
   prologue: 'PRÓLOGO · O DEPÓSITO DE SUZZARA',
   suffolk: 'TREINAMENTO · SUFFOLK FIELD',
   piave: 'MISSÃO 01 · PONTE DO PIAVE',
+  segunda: 'MISSÃO 02 · A SEGUNDA PASSAGEM',
 };
 
 const CHAPTER_CARD: Record<
@@ -110,6 +145,16 @@ const CHAPTER_CARD: Record<
     lead: 'Decole, atravesse o Vale do Pó em reconhecimento armado, destrua a ponte ferroviária do Rio Piave, rompa contato e volte à base.',
     chips: [],
     rules: [],
+  },
+  segunda: {
+    eyebrow: 'ORDEM DE OPERAÇÃO · MISSÃO 02',
+    lead: getMissionDefById('segunda')!.briefing,
+    chips: [],
+    rules: [
+      'Reconheça o setor ferroviário entre Ostiglia e Verona.',
+      'Confirme o transporte militar antes de abrir fogo.',
+      'Volte a Pisa e pare na pista.',
+    ],
   },
   prologue: {
     eyebrow: 'ORDEM DE OPERAÇÃO · PRÓLOGO',
@@ -131,7 +176,6 @@ const CHAPTER_CARD: Record<
     chips: [
       { label: 'OBJETIVOS', value: 'Decolar · 4 portões · 3 alvos · 1 bomba · portão final' },
       { label: 'AERONAVE', value: 'Republic P-47 Thunderbolt · 1 hora de voo', tone: 'gold' },
-      { label: 'PRÓXIMA ETAPA', value: 'Embarque para a Itália — vale do Piave', tone: 'warn' },
     ],
     rules: [
       'Instrutor e torre Suffolk no rádio: rajadas curtas, curvas suaves, recuperação limpa.',
@@ -152,7 +196,7 @@ function starSvg(filled: boolean): string {
   );
 }
 
-function resolvePublicUrl(path: string): string {
+export function resolvePublicUrl(path: string): string {
   const base = import.meta.env.BASE_URL ?? '/';
   const normalizedBase = base.endsWith('/') ? base : `${base}/`;
   return `${normalizedBase}${path.replace(/^\/+/, '')}`;
@@ -185,6 +229,7 @@ const TACTICAL_KEYS: Partial<Record<string, readonly [string, ...string[]]>> = {
     'Alvos da faixa de tiro: rajadas curtas de calibre .50.',
     'Mergulho de 35° até o alvo quadriculado.',
     SUFFOLK_RECOVERY_INSTRUCTION,
+    'Ao passar pelo portão de liberação, volte para pousar e pare na pista.',
   ],
   flashback_05_northbound: [
     'Rumo ao norte',
@@ -221,6 +266,8 @@ function modeKey(ui: InputModeUi): string {
   return `${ui.mode}|${ui.preferredMode}|${ui.brand}|${ui.connected ? 'on' : 'off'}|${ui.available.join(',')}`;
 }
 
+const SEGUNDA_CHECKPOINT_WRITE_WARNING = 'Não foi possível salvar o checkpoint atual. Continuar usa o último checkpoint salvo.';
+
 export class AppScreens {
   private readonly callbacks: ScreenCallbacks;
   private readonly screens: Record<ScreenName, HTMLDivElement>;
@@ -229,6 +276,11 @@ export class AppScreens {
   private readonly completeNoticeEl: HTMLDivElement;
   private readonly briefingCutsceneEl: HTMLDivElement;
   private readonly briefingCardEl: HTMLDivElement;
+  private readonly briefingCardLaunchBtn: HTMLButtonElement;
+  private readonly segundaMapEl: HTMLImageElement;
+  private readonly segundaDiaryEl: HTMLImageElement;
+  private readonly diaryRetry: HTMLButtonElement;
+  private readonly segundaDiaryCaptionEl: HTMLDivElement;
   private readonly cutsceneEyebrowEl: HTMLSpanElement;
   private readonly cardEyebrowEl: HTMLDivElement;
   private readonly cardTitleEl: HTMLHeadingElement;
@@ -313,6 +365,8 @@ export class AppScreens {
   private cutsceneSlides: ReadonlyArray<BriefingSlide> = BRIEFING_SLIDES;
   private piaveChipsHtml = '';
   private piaveRulesHtml = '';
+  private readonly blastCaptionEl = document.createElement('div');
+  private fbLeadSec: number | null = null;
   private fbSlideIndex = 0;
   private fbElapsedSec = 0;
   private fbEndTailSec: number | null = null;
@@ -321,11 +375,17 @@ export class AppScreens {
   private fbActivePlateSlot: 0 | 1 = 0;
   private fbCompleted = false;
   private fbDots: HTMLSpanElement[] = [];
+  private flashbackSlides = FLASHBACK_SLIDES;
+  private replay = false;
+  private diaryElapsedSec: number | null = null;
 
   constructor(root: HTMLElement, callbacks: ScreenCallbacks) {
     this.callbacks = callbacks;
     root.classList.add('screens-root');
     root.innerHTML = '';
+    this.blastCaptionEl.className = 'blast-caption';
+    this.blastCaptionEl.hidden = true;
+    root.append(this.blastCaptionEl);
     root.addEventListener('focusin', (event) => {
       if (event.target !== this.focusList[this.focusIndex]) this.clearGamepadFocus();
     });
@@ -341,7 +401,7 @@ export class AppScreens {
 
     // Menu
     const menu = document.createElement('div');
-    menu.className = 'screen';
+    menu.className = 'screen screen--main-menu';
     menu.dataset.screen = 'menu';
     menu.innerHTML = `
       <div class="screen-card menu-card">
@@ -355,19 +415,33 @@ export class AppScreens {
         <div class="menu-tagline-row">
           <img class="menu-flag" data-role="menu-flag" src="${EMBLEM_ASSETS.flagBrazil}" alt="" aria-hidden="true" />
           <img class="menu-fab" data-role="menu-fab" src="${EMBLEM_ASSETS.fabRoundel}" alt="" aria-hidden="true" />
-          <span class="menu-tagline">PRÓLOGO · TREINAMENTO · PONTE DO PIAVE</span>
+          <span class="menu-tagline">FORÇA AÉREA BRASILEIRA</span>
         </div>
         <div class="screen-rule"></div>
         <div class="menu-actions">
           <button type="button" class="screen-btn screen-btn--primary" data-action="continue">CONTINUAR</button>
           <button type="button" class="screen-btn" data-action="new-game">NOVO JOGO</button>
+          <button type="button" class="screen-btn" data-action="open-missions">MISSÕES</button>
           <button type="button" class="screen-btn screen-btn--mode" data-action="toggle-input-mode" data-role="menu-input-mode">CONTROLES: TECLADO</button>
           <button type="button" class="screen-btn" data-action="quit">SAIR DO JOGO</button>
         </div>
         <div class="menu-notice" data-role="notice" hidden>Save inválido — use Novo Jogo.</div>
-        <div class="menu-notice menu-notice--complete" data-role="complete-notice" hidden>Missão 1 concluída — use Novo Jogo para jogar novamente.</div>
+        <div class="menu-notice menu-notice--complete" data-role="complete-notice" hidden>Campanha concluída.</div>
         <div class="menu-footer" data-role="menu-footer"></div>
       </div>`;
+
+    const missions = document.createElement('div');
+    missions.className = 'screen screen--missions';
+    missions.dataset.screen = 'missions';
+    missions.innerHTML = `
+      <section class="screen-card missions-card" aria-labelledby="missions-title">
+        <header class="missions-header">
+          <h1 class="screen-title" id="missions-title" tabindex="-1">Missões</h1>
+          <button type="button" class="screen-btn" data-action="close-missions" aria-label="Voltar ao menu principal">VOLTAR</button>
+        </header>
+        <p>Voe missões avulsas. <span data-role="mission-unlock-hint">Conclua a última missão liberada para abrir a próxima. </span>Para jogar a campanha, use Novo Jogo ou Continuar.</p>
+        <ul class="missions-list" data-role="missions-list"></ul>
+      </section>`;
 
     // Briefing (4-slide illustrated cutscene + compact ORDEM DE OPERAÇÃO card)
     const briefing = document.createElement('div');
@@ -377,8 +451,8 @@ export class AppScreens {
       <div class="briefing-cutscene" data-role="briefing-cutscene">
         <div class="cutscene-stage">
           <div class="cutscene-art">
-            <img class="cutscene-plate cutscene-plate--a" data-role="plate-a" alt="" decoding="async" />
-            <img class="cutscene-plate cutscene-plate--b" data-role="plate-b" alt="" decoding="async" />
+            <img class="cutscene-plate cutscene-plate--a" data-role="plate-a" alt="" decoding="async" aria-hidden="true" />
+            <img class="cutscene-plate cutscene-plate--b" data-role="plate-b" alt="" decoding="async" aria-hidden="true" />
             <div class="cutscene-vignette"></div>
           </div>
           <aside class="cutscene-tactical-key" aria-label="Legenda do diagrama" tabindex="0" hidden></aside>
@@ -395,6 +469,7 @@ export class AppScreens {
             <button type="button" class="cutscene-ctrl-btn cutscene-ctrl-btn--audio" data-action="cutscene-retry-audio" data-role="cutscene-audio-prompt" hidden>TOQUE PARA OUVIR</button>
             <button type="button" class="cutscene-ctrl-btn" data-action="toggle-sound" data-role="cutscene-sound">SOM: LIGADO</button>
             <button type="button" class="cutscene-ctrl-btn cutscene-ctrl-btn--skip" data-action="cutscene-skip">PULAR</button>
+            <button type="button" class="cutscene-ctrl-btn mission-replay-back" data-action="back" data-role="mission-replay-back" hidden>MENU</button>
           </div>
         </div>
         <div class="cutscene-stamp" data-role="cutscene-stamp" hidden></div>
@@ -408,47 +483,51 @@ export class AppScreens {
         </div>
       </div>
       <div class="screen-card briefing-card briefing-card--compact" data-role="briefing-card" hidden>
-        <img class="briefing-card-emblem" src="${EMBLEM_ASSETS.sentaAPua}" alt="" aria-hidden="true" />
-        <div class="screen-eyebrow" data-role="card-eyebrow">ORDEM DE OPERAÇÃO · MISSÃO 01</div>
-        <div class="briefing-header-row">
-          <h1 class="screen-title" data-role="card-title">${mission.title}</h1>
-          <div class="screen-subtitle" data-role="card-subtitle">${mission.subtitle}</div>
+        <div class="illustrated-card-copy">
+          <img class="briefing-card-emblem" src="${EMBLEM_ASSETS.sentaAPua}" alt="" aria-hidden="true" />
+          <div class="screen-eyebrow" data-role="card-eyebrow">ORDEM DE OPERAÇÃO · MISSÃO 01</div>
+          <div class="briefing-header-row">
+            <h1 class="screen-title" data-role="card-title">${mission.title}</h1>
+            <div class="screen-subtitle" data-role="card-subtitle">${mission.subtitle}</div>
+          </div>
+          <div class="briefing-lead" data-role="card-lead">Decole, atravesse o Vale do Pó em reconhecimento armado, destrua a ponte ferroviária do Rio Piave, rompa contato e volte à base.</div>
+          <div class="briefing-chips" data-role="card-chips">
+            <div class="briefing-chip">
+              <span class="briefing-chip-label">VITÓRIA</span>
+              <span class="briefing-chip-value">${v.pillarsToDestroy} de ${v.pillarsTotal} pilares da ponte + volta à base</span>
+            </div>
+            <div class="briefing-chip briefing-chip--warn">
+              <span class="briefing-chip-label">FALHA</span>
+              <span class="briefing-chip-value">${f.pilotsTotal} pilotos perdidos ou sem munição para a ponte</span>
+            </div>
+            <div class="briefing-chip">
+              <span class="briefing-chip-label">PILOTOS</span>
+              <span class="briefing-chip-value">${f.pilotsTotal} · ${f.deathsPerPilot} quedas no mesmo checkpoint = 1 piloto</span>
+            </div>
+            <div class="briefing-chip briefing-chip--gold">
+              <span class="briefing-chip-label">NOTA</span>
+              <span class="briefing-chip-value">1★ a 5★ · desempenho no debrief</span>
+            </div>
+          </div>
+          <details class="briefing-rules-details">
+            <summary class="briefing-rules-summary">REGRAS</summary>
+            <div class="briefing-rules-body" data-role="card-rules-body">
+              <div><strong>Prioridade:</strong> A ponte ferroviária é o objetivo principal. Bombas nos pilares; economize munição para o retorno.</div>
+              <div><strong>Alvos de oportunidade:</strong> Defesas e alvos no vale só são confirmados no reconhecimento e no sobrevoo — são secundários e opcionais conforme a munição (nunca causam falha).</div>
+              <div><strong>Recursos:</strong> Casco ${r.hullPct}% · ${r.ammo} cartuchos .50 cal · ${r.bombs} bombas de 500 lb (recarregam no checkpoint; alvos destruídos permanecem).</div>
+              <div><strong>Avaliação (1★ a 5★):</strong> Pesa objetivos cumpridos, integridade do casco, baixas de pilotos e eficiência de munição.</div>
+            </div>
+          </details>
+          <div class="briefing-pilot-line" data-role="pilot-line"></div>
+          <p class="briefing-pilot-line" data-role="briefing-pause-hint"></p>
+          <p class="briefing-pilot-line" data-role="segunda-launch-status" role="status" hidden></p>
+          <div class="screen-btn-row briefing-btn-row">
+            <button type="button" class="screen-btn screen-btn--primary" data-action="launch">DECOLAR</button>
+            <button type="button" class="screen-btn" data-action="replay-briefing">REVER BRIEFING</button>
+            <button type="button" class="screen-btn" data-action="back">MENU PRINCIPAL</button>
+          </div>
         </div>
-        <div class="briefing-lead" data-role="card-lead">Decole, atravesse o Vale do Pó em reconhecimento armado, destrua a ponte ferroviária do Rio Piave, rompa contato e volte à base.</div>
-        <div class="briefing-chips" data-role="card-chips">
-          <div class="briefing-chip">
-            <span class="briefing-chip-label">VITÓRIA</span>
-            <span class="briefing-chip-value">${v.pillarsToDestroy} de ${v.pillarsTotal} pilares da ponte + volta à base</span>
-          </div>
-          <div class="briefing-chip briefing-chip--warn">
-            <span class="briefing-chip-label">FALHA</span>
-            <span class="briefing-chip-value">${f.pilotsTotal} pilotos perdidos ou sem munição para a ponte</span>
-          </div>
-          <div class="briefing-chip">
-            <span class="briefing-chip-label">PILOTOS</span>
-            <span class="briefing-chip-value">${f.pilotsTotal} · ${f.deathsPerPilot} quedas no mesmo checkpoint = 1 piloto</span>
-          </div>
-          <div class="briefing-chip briefing-chip--gold">
-            <span class="briefing-chip-label">NOTA</span>
-            <span class="briefing-chip-value">1★ a 5★ · desempenho no debrief</span>
-          </div>
-        </div>
-        <details class="briefing-rules-details">
-          <summary class="briefing-rules-summary">REGRAS</summary>
-          <div class="briefing-rules-body" data-role="card-rules-body">
-            <div><strong>Prioridade:</strong> A ponte ferroviária é o objetivo principal. Bombas nos pilares; economize munição para o retorno.</div>
-            <div><strong>Alvos de oportunidade:</strong> Defesas e alvos no vale só são confirmados no reconhecimento e no sobrevoo — são secundários e opcionais conforme a munição (nunca causam falha).</div>
-            <div><strong>Recursos:</strong> Casco ${r.hullPct}% · ${r.ammo} cartuchos .50 cal · ${r.bombs} bombas de 500 lb (recarregam no checkpoint; alvos destruídos permanecem).</div>
-            <div><strong>Avaliação (1★ a 5★):</strong> Pesa objetivos cumpridos, integridade do casco, baixas de pilotos e eficiência de munição.</div>
-          </div>
-        </details>
-        <div class="briefing-pilot-line" data-role="pilot-line"></div>
-        <p class="briefing-pilot-line" data-role="briefing-pause-hint"></p>
-        <div class="screen-btn-row briefing-btn-row">
-          <button type="button" class="screen-btn screen-btn--primary" data-action="launch">DECOLAR</button>
-          <button type="button" class="screen-btn" data-action="replay-briefing">REVER BRIEFING</button>
-          <button type="button" class="screen-btn" data-action="back">MENU PRINCIPAL</button>
-        </div>
+        <img class="illustrated-card-art" data-role="segunda-map" alt="${SEGUNDA_MAP.imageAlt}" decoding="async" hidden />
       </div>`;
 
     // Debrief
@@ -457,28 +536,36 @@ export class AppScreens {
     debrief.dataset.screen = 'debrief';
     debrief.innerHTML = `
       <div class="screen-card debrief-card">
-        <div class="debrief-header">
-          <div class="debrief-heading-block">
-            <div class="debrief-heading-row">
-              <img class="debrief-emblem" data-role="debrief-emblem" src="${EMBLEM_ASSETS.sentaAPua}" alt="" aria-hidden="true" />
-              <div>
-                <div class="screen-eyebrow">DEBRIEFING OPERACIONAL · MISSÃO 01</div>
-                <h1 class="screen-title debrief-heading" data-role="debrief-title">MISSÃO CUMPRIDA!</h1>
+        <div class="illustrated-card-copy">
+          <div class="debrief-header">
+            <div class="debrief-heading-block">
+              <div class="debrief-heading-row">
+                <img class="debrief-emblem" data-role="debrief-emblem" src="${EMBLEM_ASSETS.sentaAPua}" alt="" aria-hidden="true" />
+                <div>
+                  <div class="screen-eyebrow" data-role="debrief-eyebrow">DEBRIEFING OPERACIONAL · MISSÃO 01</div>
+                  <h1 class="screen-title debrief-heading" data-role="debrief-title">MISSÃO CUMPRIDA!</h1>
+                </div>
+              </div>
+              <div class="screen-subtitle" data-role="debrief-subtitle">${mission.title} · ${mission.subtitle}</div>
+              <div class="debrief-pilot-badge">
+                <img class="debrief-flag" data-role="debrief-flag" src="${EMBLEM_ASSETS.flagBrazil}" alt="" aria-hidden="true" />
+                <span data-role="debrief-pilot">PILOTO: —</span>
               </div>
             </div>
-            <div class="screen-subtitle" data-role="debrief-subtitle">${mission.title} · ${mission.subtitle}</div>
-            <div class="debrief-pilot-badge">
-              <img class="debrief-flag" data-role="debrief-flag" src="${EMBLEM_ASSETS.flagBrazil}" alt="" aria-hidden="true" />
-              <span data-role="debrief-pilot">PILOTO: —</span>
-            </div>
+            <div class="debrief-rating" data-role="debrief-grade" hidden></div>
           </div>
-          <div class="debrief-rating" data-role="debrief-grade" hidden></div>
+          <div class="screen-rule"></div>
+          <div class="debrief-factors" data-role="debrief-factors" hidden></div>
+          <div class="debrief-table" data-role="debrief-table"></div>
+          <div class="debrief-result" data-role="debrief-result"></div>
+          <p class="debrief-result" data-role="segunda-launch-status" role="status" hidden></p>
+          <div class="screen-btn-row" data-role="debrief-actions"></div>
         </div>
-        <div class="screen-rule"></div>
-        <div class="debrief-factors" data-role="debrief-factors" hidden></div>
-        <div class="debrief-table" data-role="debrief-table"></div>
-        <div class="debrief-result" data-role="debrief-result"></div>
-        <div class="screen-btn-row" data-role="debrief-actions"></div>
+        <div class="segunda-diary-panel" hidden>
+          <img class="illustrated-card-art" data-role="segunda-diary" alt="Diário de voo de Roberto Pessoa Ramos. Na segunda passagem, Ramos continuou atirando. Só olhou para a asa atingida quando puxou o avião para cima." decoding="async" hidden />
+          <button type="button" class="cutscene-ctrl-btn cutscene-ctrl-btn--audio" data-action="diary-retry-audio" hidden>OUVIR DIÁRIO</button>
+          <div class="segunda-diary-caption" data-role="segunda-diary-caption" aria-live="polite"></div>
+        </div>
       </div>`;
 
     // Suffolk tutorial debrief (learned controls + safe score -> Piave briefing)
@@ -534,7 +621,7 @@ export class AppScreens {
     ordnance.innerHTML = `
       <div class="screen-card ordnance-card">
         <div class="screen-eyebrow">1º GAvCa · MISSÃO COMPROMETIDA</div>
-        <h1 class="screen-title ordnance-title">MUNIÇÃO ESGOTADA — MISSÃO COMPROMETIDA</h1>
+        <h1 class="screen-title ordnance-title">MUNIÇÃO INSUFICIENTE</h1>
         <div class="screen-rule"></div>
         <div class="ordnance-stats">
           <div class="ordnance-stat">
@@ -582,6 +669,7 @@ export class AppScreens {
         <div class="screen-subtitle" data-role="pause-subtitle">${mission.title} · ${mission.subtitle}</div>
         <div class="screen-rule"></div>
         <button type="button" class="screen-btn screen-btn--primary pause-resume" data-action="resume">CONTINUAR VOO</button>
+        <button type="button" class="screen-btn" data-action="review-segunda-memory" hidden>REVER LEMBRANÇA</button>
         <div class="pause-details">
           <button type="button" class="screen-btn" data-action="pause-details" aria-controls="pause-mission" aria-expanded="true">Missão</button>
           <div class="pause-panel" id="pause-mission">
@@ -654,9 +742,10 @@ export class AppScreens {
         </div>
       </div>`;
 
-    root.append(menu, briefing, flashback, debrief, suffolkDebrief, gameover, ordnance, farewell, pause);
+    root.append(menu, missions, briefing, flashback, debrief, suffolkDebrief, gameover, ordnance, farewell, pause);
     this.screens = {
       menu,
+      missions,
       briefing,
       flashback,
       debrief,
@@ -672,6 +761,11 @@ export class AppScreens {
     this.completeNoticeEl = q<HTMLDivElement>(menu, '[data-role="complete-notice"]');
     this.briefingCutsceneEl = q<HTMLDivElement>(briefing, '[data-role="briefing-cutscene"]');
     this.briefingCardEl = q<HTMLDivElement>(briefing, '[data-role="briefing-card"]');
+    this.briefingCardLaunchBtn = q<HTMLButtonElement>(this.briefingCardEl, '[data-action="launch"]');
+    this.segundaMapEl = q<HTMLImageElement>(briefing, '[data-role="segunda-map"]');
+    this.segundaDiaryEl = q<HTMLImageElement>(debrief, '[data-role="segunda-diary"]');
+    this.diaryRetry = q<HTMLButtonElement>(debrief, '[data-action="diary-retry-audio"]');
+    this.segundaDiaryCaptionEl = q<HTMLDivElement>(debrief, '[data-role="segunda-diary-caption"]');
     this.cutscenePlates = [
       q<HTMLImageElement>(briefing, '[data-role="plate-a"]'),
       q<HTMLImageElement>(briefing, '[data-role="plate-b"]'),
@@ -748,6 +842,19 @@ export class AppScreens {
     this.soundToggleEl = q<HTMLButtonElement>(pause, '[data-role="sound-toggle"]');
     this.invertToggleEl = q<HTMLButtonElement>(pause, '[data-role="invert-toggle"]');
 
+    this.briefingCardLaunchBtn.addEventListener('keydown', (event) => {
+      if (this.chapter === 'segunda' && event.repeat && (event.code === 'Enter' || event.code === 'Space')) {
+        event.preventDefault();
+      }
+    });
+
+    root.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && this.active === 'missions') {
+        event.preventDefault();
+        event.stopPropagation();
+        this.closeMissions();
+      }
+    });
     root.addEventListener('click', (event) => {
       const target = event.target as HTMLElement | null;
       if (target?.closest('.cutscene-tactical-key')) return;
@@ -781,6 +888,20 @@ export class AppScreens {
       case 'new-game':
         this.callbacks.onNewGame();
         break;
+      case 'open-missions':
+        if (this.active === 'menu') this.openMissions();
+        break;
+      case 'close-missions':
+        if (this.active === 'missions') this.closeMissions();
+        break;
+      case 'select-chapter': {
+        const chapter = button.dataset.chapter;
+        if (this.active === 'missions' && isChapterId(chapter) &&
+            this.callbacks.getSelectableChapters?.().includes(chapter)) {
+          this.callbacks.onSelectChapter?.(chapter);
+        }
+        break;
+      }
       case 'quit':
         this.callbacks.onQuit();
         this.farewellActive = true;
@@ -806,6 +927,12 @@ export class AppScreens {
       case 'flashback-next':
         this.advanceCutscene(true);
         break;
+      case 'diary-retry-audio':
+        if (this.active === 'debrief' && !this.diaryRetry.hidden) {
+          this.diaryElapsedSec = null;
+          this.playSegundaDiary();
+        }
+        break;
       case 'cutscene-retry-audio':
         this.callbacks.onRetryBriefingAudio?.(() => {
           this.cutsceneAudioPromptBtn.hidden = true;
@@ -814,6 +941,9 @@ export class AppScreens {
         break;
       case 'replay-briefing':
         this.showBriefingSlide(0);
+        break;
+      case 'piave-continue':
+        this.callbacks.onPiaveContinue?.();
         break;
       case 'retry':
         this.callbacks.onRetry();
@@ -831,6 +961,9 @@ export class AppScreens {
         break;
       case 'resume':
         this.callbacks.onResume();
+        break;
+      case 'review-segunda-memory':
+        this.callbacks.onReviewSegundaMemory?.();
         break;
       case 'pause-details': {
         const panel = this.screens.pause.querySelector<HTMLElement>(`#${button.getAttribute('aria-controls')}`)!;
@@ -867,18 +1000,61 @@ export class AppScreens {
     }
   }
 
+  private openMissions(): void {
+    const available = this.callbacks.getSelectableChapters?.() ?? [CAMPAIGN_ORDER[0]];
+    q<HTMLElement>(this.screens.missions, '[data-role="mission-unlock-hint"]').hidden =
+      available.length === CAMPAIGN_ORDER.length;
+    const list = q(this.screens.missions, '[data-role="missions-list"]');
+    list.replaceChildren(...CAMPAIGN_ORDER.map((chapter) => {
+      const item = document.createElement('li');
+      if (!available.includes(chapter)) {
+        item.className = 'mission-entry-locked';
+        item.textContent = 'Capítulo bloqueado';
+        return item;
+      }
+      const mission = getMissionDefById(chapter)!;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'mission-entry';
+      button.dataset.action = 'select-chapter';
+      button.dataset.chapter = chapter;
+      const title = document.createElement('strong');
+      title.textContent = mission.title;
+      const subtitle = document.createElement('span');
+      subtitle.textContent = mission.subtitle;
+      button.append(title, subtitle);
+      item.append(button);
+      return item;
+    }));
+    this.show('missions');
+    this.screens.missions.scrollTop = 0;
+    q(this.screens.missions, '#missions-title').focus({ preventScroll: true });
+  }
+
+  private closeMissions(): void {
+    this.show('menu');
+    q(this.screens.menu, '[data-action="open-missions"]').focus();
+  }
+
   isCutsceneActive(): boolean {
     if (this.active === 'flashback') return true;
     return this.active === 'briefing' && this.briefingMode === 'cutscene';
   }
 
-  /** Skip: Piave briefing falls back to the ORDEM DE OPERAÇÃO card; flashback always lands on Suffolk. */
   skipCutscene(): boolean {
     if (this.active === 'flashback') {
       this.finishFlashback();
       return true;
     }
     if (this.active !== 'briefing') return false;
+    if (this.chapter === 'segunda' && this.isCutsceneActive() && this.slideIndex === 0) {
+      return this.advanceCutscene();
+    }
+    this.showBriefingCard();
+    return true;
+  }
+
+  private showBriefingCard(): void {
     this.callbacks.onStopBriefingAudio?.();
     this.briefingMode = 'card';
     this.slideEndTailSec = null;
@@ -886,11 +1062,13 @@ export class AppScreens {
     this.briefingCardEl.hidden = false;
     this.screens.briefing.classList.remove('is-cutscene');
     this.clearGamepadFocus();
-    return true;
+    if (this.chapter === 'segunda' || this.replay) {
+      this.briefingCardLaunchBtn.focus({ preventScroll: true });
+    }
   }
 
   showBriefingSlide(index: number): boolean {
-    if (this.active !== 'briefing') return false;
+    if (this.active !== 'briefing' || this.cutsceneSlides.length === 0) return false;
     const clamped = Math.max(0, Math.min(this.cutsceneSlides.length - 1, Math.floor(index)));
     this.enterCutsceneSlide(clamped);
     return true;
@@ -905,6 +1083,10 @@ export class AppScreens {
     const lastIdx = this.cutsceneSlides.length - 1;
     if (this.slideIndex < lastIdx) {
       this.enterCutsceneSlide(this.slideIndex + 1);
+      return true;
+    }
+    if (this.chapter === 'segunda') {
+      this.showBriefingCard();
       return true;
     }
     if (!this.slideRevealShown) {
@@ -922,7 +1104,8 @@ export class AppScreens {
   /** Flashback navigation: manual next or auto-advance; last slide exits to Suffolk briefing. */
   advanceFlashback(): void {
     if (this.active !== 'flashback' || this.fbCompleted) return;
-    const lastIdx = FLASHBACK_SLIDES.length - 1;
+    this.endBlastRadio();
+    const lastIdx = this.flashbackSlides.length - 1;
     if (this.fbSlideIndex < lastIdx) {
       this.enterFlashbackSlide(this.fbSlideIndex + 1);
       return;
@@ -932,6 +1115,7 @@ export class AppScreens {
 
   private finishFlashback(): void {
     if (this.fbCompleted) return;
+    this.endBlastRadio();
     this.fbCompleted = true;
     this.fbEndTailSec = null;
     this.callbacks.onStopBriefingAudio?.();
@@ -940,6 +1124,18 @@ export class AppScreens {
   }
 
   tickBriefing(dtSec: number): void {
+    if (this.diaryElapsedSec !== null) {
+      const audioTime = this.callbacks.onGetBriefingAudioTime?.();
+      if (audioTime === 'pending') {
+        this.segundaDiaryCaptionEl.textContent = '';
+        return;
+      }
+      this.diaryElapsedSec = audioTime ?? (this.diaryElapsedSec + Math.max(0, dtSec));
+      if (audioTime == null && this.diaryElapsedSec >= SEGUNDA_DIARY.durationSec && this.diaryRetry.hidden) {
+        this.stopSegundaDiary();
+      } else this.updateSegundaDiaryCaption();
+      return;
+    }
     if (this.active === 'flashback') {
       this.tickFlashback(dtSec);
       return;
@@ -948,9 +1144,13 @@ export class AppScreens {
     const slide = this.cutsceneSlides[this.slideIndex];
     if (!slide) return;
 
-    const audioTime = this.callbacks.onGetBriefingAudioTime?.() ?? null;
+    const audioTime = slide.audio ? this.callbacks.onGetBriefingAudioTime?.() ?? null : null;
+    if (audioTime === 'pending') {
+      this.lastCaptionText = this.cutsceneCaptionEl.textContent = '';
+      return;
+    }
     if (audioTime !== null) {
-      this.slideElapsedSec = Math.max(this.slideElapsedSec, audioTime);
+      this.slideElapsedSec = audioTime;
     } else {
       this.slideElapsedSec += Math.max(0, dtSec);
     }
@@ -961,8 +1161,8 @@ export class AppScreens {
       this.cutsceneCaptionEl.textContent = caption;
     }
 
-    const isLast = this.slideIndex === this.cutsceneSlides.length - 1;
-    if (isLast && !this.slideRevealShown) {
+    const lastLaunchSlide = this.chapter !== 'segunda' && this.slideIndex === this.cutsceneSlides.length - 1;
+    if (lastLaunchSlide && !this.slideRevealShown) {
       const lastCapStart = slide.captions[slide.captions.length - 1]?.startSec ?? slide.durationSec;
       if (this.slideElapsedSec >= lastCapStart || this.slideAudioFinished) {
         this.revealFinalSlideCallout();
@@ -973,16 +1173,16 @@ export class AppScreens {
       this.slideEndTailSec -= Math.max(0, dtSec);
       if (this.slideEndTailSec <= 0) {
         this.slideEndTailSec = null;
-        if (!isLast) {
-          this.enterCutsceneSlide(this.slideIndex + 1);
+        if (!lastLaunchSlide) {
+          this.advanceCutscene(false);
         }
       }
       return;
     }
 
     if (!this.slideAudioFinished && this.slideElapsedSec >= slide.durationSec + CUTSCENE_TAIL_SEC) {
-      if (!isLast) {
-        this.enterCutsceneSlide(this.slideIndex + 1);
+      if (!lastLaunchSlide) {
+        this.advanceCutscene(false);
       } else if (!this.slideRevealShown) {
         this.revealFinalSlideCallout();
       }
@@ -998,13 +1198,36 @@ export class AppScreens {
     }
   }
 
+  private endBlastRadio(): void {
+    if (this.fbLeadSec === null) return;
+    this.fbLeadSec = null;
+    this.callbacks.onEndBlastRadio?.();
+  }
+
   private tickFlashback(dtSec: number): void {
     if (this.fbCompleted) return;
-    const slide = FLASHBACK_SLIDES[this.fbSlideIndex];
+    const slide = this.flashbackSlides[this.fbSlideIndex];
     if (!slide) return;
+    if (this.fbLeadSec !== null) {
+      if (this.callbacks.waitForBlastAudio?.(dtSec)) return;
+      this.fbLeadSec = Math.max(0, this.fbLeadSec - Math.max(0, dtSec));
+      if (this.fbLeadSec === 0) {
+        if (this.callbacks.isBlastRadioPlaying?.()) return;
+        this.endBlastRadio();
+        this.startFlashbackVoice(slide, this.fbSlideIndex);
+      } else {
+        const caption = blastCaption(this.fbLeadSec);
+        if (caption !== this.flashbackCaptionEl.textContent) this.flashbackCaptionEl.textContent = caption;
+      }
+      return;
+    }
     const audioTime = this.callbacks.onGetBriefingAudioTime?.() ?? null;
+    if (audioTime === 'pending') {
+      this.fbLastCaption = this.flashbackCaptionEl.textContent = '';
+      return;
+    }
     if (audioTime !== null) {
-      this.fbElapsedSec = Math.max(this.fbElapsedSec, audioTime);
+      this.fbElapsedSec = audioTime;
     } else {
       this.fbElapsedSec += Math.max(0, dtSec);
     }
@@ -1013,7 +1236,7 @@ export class AppScreens {
       this.fbLastCaption = caption;
       this.flashbackCaptionEl.textContent = caption;
     }
-    const isLast = this.fbSlideIndex === FLASHBACK_SLIDES.length - 1;
+    const isLast = this.fbSlideIndex === this.flashbackSlides.length - 1;
     if (this.fbEndTailSec !== null) {
       this.fbEndTailSec -= Math.max(0, dtSec);
       if (this.fbEndTailSec <= 0) {
@@ -1031,14 +1254,14 @@ export class AppScreens {
 
   private preloadFlashbackImages(): void {
     if (typeof Image === 'undefined') return;
-    for (const slide of FLASHBACK_SLIDES) {
+    for (const slide of this.flashbackSlides) {
       const img = new Image();
       img.src = resolvePublicUrl(slide.image);
     }
   }
 
   private enterFlashbackSlide(index: number): void {
-    const slide: FlashbackSlide | undefined = FLASHBACK_SLIDES[index];
+    const slide: FlashbackSlide | undefined = this.flashbackSlides[index];
     if (!slide) return;
     this.preloadFlashbackImages();
     this.fbSlideIndex = index;
@@ -1064,7 +1287,7 @@ export class AppScreens {
     nextImg.style.setProperty('--kb-to-scale', String(kb.to.scale));
     nextImg.style.setProperty('--kb-to-x', `${kb.to.translateXPct}%`);
     nextImg.style.setProperty('--kb-to-y', `${kb.to.translateYPct}%`);
-    nextImg.style.setProperty('--kb-dur', `${slide.durationSec.toFixed(2)}s`);
+    nextImg.style.setProperty('--kb-dur', `${(slide.durationSec + (this.fbLeadSec ?? 0)).toFixed(2)}s`);
     nextImg.src = resolvePublicUrl(slide.image);
     nextImg.alt = slide.captions[0]?.text ?? '';
     nextImg.classList.remove('is-animating');
@@ -1107,10 +1330,18 @@ export class AppScreens {
       this.flashbackTitleCardEl.hidden = true;
     }
 
-    const isLast = index === FLASHBACK_SLIDES.length - 1;
+    const isLast = index === this.flashbackSlides.length - 1;
     this.flashbackNextBtn.hidden = false;
     this.flashbackNextBtn.textContent = isLast ? 'CONTINUAR' : 'PRÓXIMO';
 
+    if (this.fbLeadSec !== null) {
+      this.flashbackCaptionEl.textContent = blastCaption(this.fbLeadSec);
+      return;
+    }
+    this.startFlashbackVoice(slide, index);
+  }
+
+  private startFlashbackVoice(slide: FlashbackSlide, index: number): void {
     const initialCaption = getCaptionAtTime(slide, 0);
     this.fbLastCaption = initialCaption;
     this.flashbackCaptionEl.textContent = initialCaption;
@@ -1132,6 +1363,8 @@ export class AppScreens {
         this.flashbackAudioPromptBtn.hidden = true;
       },
     );
+    const nextAudio = this.flashbackSlides[index + 1]?.audio;
+    if (nextAudio) this.callbacks.onPreloadBriefingAudio?.(resolvePublicUrl(nextAudio));
   }
 
   private enterCutsceneSlide(index: number): void {
@@ -1152,6 +1385,7 @@ export class AppScreens {
     this.screens.briefing.classList.add('is-cutscene');
     this.briefingCutsceneEl.classList.remove('is-final-reveal');
     this.briefingCutsceneEl.dataset.slide = String(index);
+    this.briefingCutsceneEl.dataset.slideId = slide.id;
     updateTacticalKey(this.briefingCutsceneEl, slide.id);
     this.cutsceneAudioPromptBtn.hidden = true;
     this.clearGamepadFocus();
@@ -1171,7 +1405,9 @@ export class AppScreens {
     nextImg.style.setProperty('--kb-to-y', `${kb.to.translateYPct}%`);
     nextImg.style.setProperty('--kb-dur', `${slide.durationSec.toFixed(2)}s`);
     nextImg.src = resolvePublicUrl(slide.image);
-    nextImg.alt = slide.captions[0]?.text ?? '';
+    nextImg.alt = slide.imageAlt ?? slide.captions[0]?.text ?? '';
+    nextImg.removeAttribute('aria-hidden');
+    prevImg.setAttribute('aria-hidden', 'true');
     nextImg.classList.remove('is-animating');
     void nextImg.offsetWidth;
     nextImg.classList.add('is-active', 'is-animating');
@@ -1184,7 +1420,9 @@ export class AppScreens {
     }
 
     const isLast = index === this.cutsceneSlides.length - 1;
-    if (slide.stamp && !isLast) {
+    const segunda = this.chapter === 'segunda';
+    const lastLaunchSlide = isLast && !segunda;
+    if (slide.stamp && !lastLaunchSlide) {
       this.cutsceneStampEl.textContent = slide.stamp;
       this.cutsceneStampEl.classList.remove('cutscene-stamp--hero');
       this.cutsceneStampEl.hidden = false;
@@ -1193,23 +1431,28 @@ export class AppScreens {
       this.cutsceneStampEl.classList.remove('cutscene-stamp--hero');
     }
 
-    this.cutsceneNextBtn.hidden = isLast;
-    this.cutsceneLaunchBtn.hidden = !isLast;
-    this.cutscenePauseHintEl.hidden = !isLast;
+    this.cutsceneNextBtn.hidden = lastLaunchSlide;
+    this.cutsceneNextBtn.textContent = segunda && isLast ? 'CONTINUAR' : 'PRÓXIMO';
+    this.cutsceneLaunchBtn.hidden = !lastLaunchSlide;
+    this.cutscenePauseHintEl.hidden = !lastLaunchSlide;
 
     const initialCaption = getCaptionAtTime(slide, 0);
     this.lastCaptionText = initialCaption;
     this.cutsceneCaptionEl.textContent = initialCaption;
 
-    if (index === 0) {
+    if (index === 0 && !segunda) {
       this.callbacks.onBriefingSlideChime?.();
+    }
+    if (!slide.audio) {
+      this.callbacks.onStopBriefingAudio?.();
+      return;
     }
     this.callbacks.onPlayBriefingAudio?.(
       resolvePublicUrl(slide.audio),
       () => {
         if (!this.isCutsceneActive() || this.slideIndex !== index) return;
         this.slideAudioFinished = true;
-        if (isLast) {
+        if (lastLaunchSlide) {
           this.revealFinalSlideCallout();
         } else {
           this.slideEndTailSec = CUTSCENE_TAIL_SEC;
@@ -1224,6 +1467,8 @@ export class AppScreens {
         this.cutsceneAudioPromptBtn.hidden = true;
       },
     );
+    const nextAudio = this.cutsceneSlides[index + 1]?.audio;
+    if (nextAudio) this.callbacks.onPreloadBriefingAudio?.(resolvePublicUrl(nextAudio));
   }
 
   private revealFinalSlideCallout(): void {
@@ -1243,7 +1488,18 @@ export class AppScreens {
   private applyChapterView(chapter: ChapterId): void {
     this.chapter = chapter;
     this.cutsceneSlides = getBriefingSlides(chapter);
+    this.preloadedSlides = false;
+    const segunda = chapter === 'segunda';
+    this.screens.briefing.classList.toggle('screen--segunda', segunda);
+    this.screens.debrief.classList.toggle('screen--segunda', segunda);
+    this.briefingCardEl.classList.toggle('illustrated-card', segunda);
+    this.segundaMapEl.hidden = !segunda;
+    if (segunda) this.segundaMapEl.src = resolvePublicUrl(SEGUNDA_MAP.image);
     this.cutsceneEyebrowEl.textContent = CHAPTER_EYEBROW[chapter];
+    q<HTMLElement>(this.screens.debrief, '[data-role="debrief-eyebrow"]').textContent =
+      chapter === 'segunda' ? CHAPTER_EYEBROW.segunda : 'DEBRIEFING OPERACIONAL · MISSÃO 01';
+    this.briefingCardLaunchBtn.textContent = segunda ? 'INICIAR VOO' : 'DECOLAR';
+    q<HTMLButtonElement>(this.briefingCardEl, '[data-action="replay-briefing"]').hidden = this.cutsceneSlides.length === 0;
     // Rebuild dots to match chapter slide count.
     const dotsWrap = this.cutsceneDots[0]?.parentElement ?? null;
     if (dotsWrap) {
@@ -1260,7 +1516,7 @@ export class AppScreens {
     const def = getMissionDefById(chapter);
     const card = CHAPTER_CARD[chapter];
     if (def) {
-      this.cardTitleEl.textContent = def.title;
+      this.cardTitleEl.textContent = segunda ? 'A Segunda Passagem' : def.title;
       this.cardSubtitleEl.textContent = def.subtitle;
     }
     this.cardEyebrowEl.textContent = card.eyebrow;
@@ -1297,6 +1553,7 @@ export class AppScreens {
       this.callbacks.onStopBriefingAudio?.();
       this.fbEndTailSec = null;
     }
+    if (prev === 'debrief') this.stopSegundaDiary();
     for (const name of Object.keys(this.screens) as ScreenName[]) {
       const node = this.screens[name];
       const on = name === screen;
@@ -1313,14 +1570,23 @@ export class AppScreens {
       q<HTMLElement>(pause, '.pause-card').scrollTop = 0;
       q<HTMLButtonElement>(pause, '[data-action="resume"]').focus({ preventScroll: true });
     } else if (screen === 'briefing') {
-      this.enterCutsceneSlide(0);
+      const back = q<HTMLButtonElement>(this.screens.briefing, '[data-role="mission-replay-back"]');
+      back.hidden = !this.replay;
+      if (this.cutsceneSlides.length) {
+        this.enterCutsceneSlide(0);
+        if (prev === 'missions') this.cutsceneNextBtn.focus({ preventScroll: true });
+      } else {
+        this.skipCutscene();
+      }
     } else if (screen === 'flashback') {
+      this.flashbackSlides = this.replay && !this.callbacks.getSelectableChapters?.().includes('suffolk')
+        ? FLASHBACK_SLIDES.slice(0, -1) : FLASHBACK_SLIDES;
       this.fbCompleted = false;
       this.fbSlideIndex = 0;
       const dotsWrap = this.flashbackDotsWrap;
       dotsWrap.innerHTML = '';
       const dots: HTMLSpanElement[] = [];
-      for (let i = 0; i < FLASHBACK_SLIDES.length; i += 1) {
+      for (let i = 0; i < this.flashbackSlides.length; i += 1) {
         const dot = document.createElement('span');
         dot.className = 'cutscene-dot';
         dotsWrap.appendChild(dot);
@@ -1386,6 +1652,10 @@ export class AppScreens {
   }
 
   handleGamepadCancel(): boolean {
+    if (this.active === 'missions') {
+      this.closeMissions();
+      return true;
+    }
     if (this.isCutsceneActive()) {
       return this.skipCutscene();
     }
@@ -1410,6 +1680,7 @@ export class AppScreens {
     inputModeUi: InputModeUi | null = null,
     extras: ScreenSyncExtras = {},
   ): void {
+    this.replay = extras.replay === true;
     const modeUi = inputModeUi ?? DEFAULT_INPUT_MODE_UI;
     const screen = state.mission.screen;
     const chapter = getChapter(state);
@@ -1423,12 +1694,20 @@ export class AppScreens {
       this.chapterViewApplied = true;
     }
     const flashback = extras.flashbackActive === true;
+    const remaining = extras.blastRemainingSec ?? 0;
+    const caption = !flashback && screen === 'mission' && !state.mission.paused && remaining > 0
+      ? blastCaption(remaining) : '';
+    if (this.blastCaptionEl.textContent !== caption) {
+      this.blastCaptionEl.textContent = caption;
+      this.blastCaptionEl.hidden = !caption;
+    }
+    if (this.active !== 'flashback') this.fbLeadSec = flashback && remaining > 0 ? remaining : null;
     const name: ScreenName | null = flashback
       ? 'flashback'
       : screen === 'mission' && state.mission.paused
         ? 'pause'
         : screen === 'menu'
-          ? 'menu'
+          ? (this.active === 'missions' ? 'missions' : 'menu')
           : screen === 'briefing'
             ? 'briefing'
             : screen === 'debrief' || screen === 'victory'
@@ -1449,7 +1728,13 @@ export class AppScreens {
     const openingPause = name === 'pause' && this.active !== 'pause';
     this.show(name);
     if (name === 'pause') {
-      if (openingPause || chapterChanged) this.updatePauseDetails(extras.pauseDetails);
+      q<HTMLButtonElement>(this.screens.pause, '[data-action="review-segunda-memory"]').hidden =
+        !extras.segundaMemoryReplay;
+      if (openingPause || chapterChanged) {
+        const saveWarning = chapter === 'segunda' && state.mission.campaignStarted && state.save.lastWriteOk === false
+          ? SEGUNDA_CHECKPOINT_WRITE_WARNING : '';
+        this.updatePauseDetails(extras.pauseDetails, saveWarning);
+      }
       const instruction = extras.pauseDetails?.pauseInstruction ?? '';
       if (this.pauseInstructionEl.textContent !== instruction) {
         this.pauseInstructionEl.textContent = instruction;
@@ -1457,14 +1742,18 @@ export class AppScreens {
       }
     }
     if (restartBriefing) {
-      this.enterCutsceneSlide(0);
+      if (this.cutsceneSlides.length) this.enterCutsceneSlide(0);
+      else this.skipCutscene();
       this.lastKey = '';
     }
-    const baseKey = this.buildKey(name, state, summary, muted, ordnance, modeUi);
+    const launchStatus = chapter === 'segunda' ? extras.segundaLaunchStatus : undefined;
+    const baseKey = `${this.buildKey(name, state, summary, muted, ordnance, modeUi)}|${this.replay}|${launchStatus ?? ''}`;
     const key =
       name === 'suffolk_debrief' && extras.suffolkDebrief
         ? `${baseKey}|${JSON.stringify(extras.suffolkDebrief)}`
-        : baseKey;
+        : (name === 'debrief' || name === 'game_over') && extras.segundaDebrief
+          ? `${baseKey}|${JSON.stringify(extras.segundaDebrief)}|${state.mission.score}|${state.mission.pilotIndex}`
+          : baseKey;
     if (key === this.lastKey && this.active === name) return;
     this.lastKey = key;
     if (name === 'menu') this.updateMenu(state, modeUi);
@@ -1475,11 +1764,26 @@ export class AppScreens {
       this.briefingPauseHintEl.textContent = pauseHint;
       this.cutscenePauseHintEl.textContent = pauseHint;
     } else if (name === 'flashback') this.updateFlashback(muted);
-    else if (name === 'debrief') this.updateDebrief(state, summary);
-    else if (name === 'suffolk_debrief') this.updateSuffolkDebrief(state, extras.suffolkDebrief ?? null);
-    else if (name === 'game_over') this.updateGameOver(state, summary);
+    else if (name === 'debrief') {
+      if (chapter === 'segunda') this.updateSegundaDebrief(state, extras.segundaDebrief ?? null);
+      else this.updateDebrief(state, summary);
+    } else if (name === 'suffolk_debrief') this.updateSuffolkDebrief(state, extras.suffolkDebrief ?? null);
+    else if (name === 'game_over') this.updateGameOver(state, summary, extras.segundaDebrief?.lossCause);
     else if (name === 'pause') this.updatePause(muted, state.mission.invertPitch, modeUi, chapter);
     else if (name === 'out_of_ordnance') this.updateOrdnance(ordnance);
+    if (name === 'briefing' || name === 'debrief') {
+      const message = launchStatus === 'failed'
+        ? 'Não foi possível carregar os recursos da missão. Verifique a conexão e recarregue a página para tentar voar.'
+        : launchStatus === 'idle' || launchStatus === 'loading' ? 'Carregando os recursos da missão…' : '';
+      const notice = q<HTMLElement>(this.screens[name], '[data-role="segunda-launch-status"]');
+      notice.hidden = !message;
+      notice.textContent = message;
+      for (const button of this.screens[name].querySelectorAll<HTMLButtonElement>(
+        'button[data-action="launch"], button[data-action="retry"], button[data-action="restart-mission"]',
+      )) {
+        button.disabled = Boolean(message);
+      }
+    }
   }
 
   private buildKey(
@@ -1493,17 +1797,17 @@ export class AppScreens {
     const m = state.mission;
     switch (name) {
       case 'menu':
-        return `menu|${m.screen}|${state.save.continueVisible}|${state.save.invalidSaveNotice}|${state.save.completedNotice}|${modeKey(modeUi)}`;
+        return `menu|${m.screen}|${state.save.continueVisible}|${state.save.invalidSaveNotice}|${state.save.completedNotice}|${state.save.lastWriteOk}|${modeKey(modeUi)}`;
       case 'briefing':
         return `briefing|${this.chapter}|${m.pilotIndex}|${m.pilotsRemaining}|${m.missionIndex}|${muted ? 'mudo' : 'ligado'}|${modeKey(modeUi)}`;
       case 'flashback':
         return `flashback|${muted ? 'mudo' : 'ligado'}`;
       case 'debrief':
-        return `debrief|${this.chapter}|${m.screen}|${summary ? JSON.stringify(summary) : ''}`;
+        return `debrief|${this.chapter}|${m.screen}|${state.save.lastWriteOk}|${summary ? JSON.stringify(summary) : ''}`;
       case 'suffolk_debrief':
         return `suffolk_debrief|${this.chapter}|${m.screen}|${m.score}|${m.pilotIndex}`;
       case 'game_over':
-        return `gameover|${m.pilotIndex}|${m.deadPilots.length}|${m.pilotsLostThisMission}`;
+        return `gameover|${this.chapter}|${m.pilotIndex}|${m.deadPilots.length}|${m.pilotsLostThisMission}`;
       case 'pause':
         return `pause|${this.chapter}|${muted ? 'mudo' : 'ligado'}|${m.invertPitch ? 'inv' : 'norm'}|${modeKey(modeUi)}`;
       case 'out_of_ordnance':
@@ -1522,9 +1826,24 @@ export class AppScreens {
         'Sem munição suficiente para destruir os pilares restantes da ponte.';
       return;
     }
-    this.ordnancePillarsEl.textContent = `${ordnance.intactPillars} de ${ordnance.totalPillars} (${ordnance.pillarsDestroyed}/${ordnance.totalPillars} destruídos)`;
     this.ordnanceAmmoEl.textContent = `${ordnance.ammoRemaining} cartuchos`;
     this.ordnanceBombsEl.textContent = `${ordnance.bombsRemaining}`;
+    const label = this.ordnancePillarsEl.previousElementSibling!;
+    const shortage = ordnance.shortage;
+    if (shortage) {
+      const [target, reason] = {
+        guns: ['Defesas e caminhões', 'Faltam cartuchos para destruir os alvos de Suzzara.'],
+        hangar: ['Hangar', 'Só uma bomba pode destruir o hangar.'],
+        panels: ['Painéis', 'A munição restante não basta para concluir o treino de tiro.'],
+        bullseye: ['Alvo circular', 'As bombas acabaram antes de acertar o alvo.'],
+      }[shortage] as [string, string];
+      label.textContent = 'OBJETIVO';
+      this.ordnancePillarsEl.textContent = target;
+      this.ordnanceTextEl.textContent = `${reason} Volte ao último checkpoint ou reinicie a missão.`;
+      return;
+    }
+    label.textContent = 'PILARES RESTANTES';
+    this.ordnancePillarsEl.textContent = `${ordnance.intactPillars} de ${ordnance.totalPillars} (${ordnance.pillarsDestroyed}/${ordnance.totalPillars} destruídos)`;
     const need = ordnance.pillarsNeeded;
     const text =
       `A ponte ainda precisa de ${need} ${need === 1 ? 'pilar destruído' : 'pilares destruídos'} ` +
@@ -1556,6 +1875,14 @@ export class AppScreens {
         ],
       };
     }
+    if (chapter === 'segunda') {
+      return {
+        eyebrow: 'VOO SUSPENSO · MISSÃO 02',
+        subtitle: def!.title,
+        rulesTitle: 'ORDEM DE OPERAÇÃO',
+        lines: CHAPTER_CARD.segunda.rules,
+      };
+    }
     if (chapter === 'prologue') {
       return {
         eyebrow: 'VOO SUSPENSO · PRÓLOGO',
@@ -1576,15 +1903,15 @@ export class AppScreens {
         '<strong>Portões:</strong> decole da pista e atravesse os 4 portões costeiros em ordem',
         '<strong>Faixa de tiro:</strong> rajadas curtas de .50 cal para destruir ao menos 3 dos 6 alvos de madeira',
         `<strong>Bombardeio:</strong> Solte a bomba de 500 lb no círculo quadriculado. ${SUFFOLK_RECOVERY_INSTRUCTION}`,
-        '<strong>Liberação:</strong> passe pelo portão final para concluir o treinamento e seguir ao briefing do Piave',
+        '<strong>Pouso:</strong> passe pelo portão de liberação, alinhe com a pista e pare. Se precisar, arremeta com potência máxima.',
       ],
     };
   }
 
-  private updatePauseDetails(details?: PauseDetails): void {
+  private updatePauseDetails(details?: PauseDetails, saveWarning = ''): void {
     const task = details?.task;
-    this.pauseTaskEl.textContent = task ? [task.label, task.detail].filter(Boolean).join(' · ') : '';
-    this.pauseTaskEl.hidden = !task;
+    this.pauseTaskEl.textContent = [task?.label, task?.detail, saveWarning].filter(Boolean).join(' · ');
+    this.pauseTaskEl.hidden = !this.pauseTaskEl.textContent;
     const item = (parts: string[]): HTMLLIElement => {
       const li = document.createElement('li');
       li.textContent = parts.filter(Boolean).join(' · ');
@@ -1638,18 +1965,24 @@ export class AppScreens {
     this.menuInputModeBtn.setAttribute('aria-label', `${buttonText} (alternar)`);
     this.pauseInputModeBtn.setAttribute('aria-label', `${buttonText} (alternar)`);
     const disconnected = preferredMode === 'gamepad' && !ui.connected ? 'Controle desconectado' : '';
-    const rows = hints.rows.map(({ action, keys }) => {
-      const line = document.createElement('p');
-      line.textContent = `${action} · ${keys}`;
-      return line;
-    });
+    const rows = hints.rows
+      .filter(({ action }) => this.chapter !== 'segunda' || action !== 'Bomba')
+      .map(({ action, keys }) => {
+        const line = document.createElement('p');
+        line.textContent = `${action} · ${keys}`;
+        return line;
+      });
     this.pauseLegendEl.replaceChildren(...(disconnected ? [disconnected, ...rows] : rows));
     this.menuFooterEl.textContent = `${hints.footer}${disconnected ? ` · ${disconnected}` : ''}${DEBUG_GATE ? ' · F9 CHECKPOINTS' : ''}`;
   }
 
   private updateMenu(state: GameState, modeUi: InputModeUi): void {
     this.continueBtn.hidden = !state.save.continueVisible;
-    this.noticeEl.hidden = !state.save.invalidSaveNotice;
+    const writeFailed = state.save.continueVisible && state.save.lastWriteOk === false;
+    this.noticeEl.hidden = !state.save.invalidSaveNotice && !writeFailed;
+    this.noticeEl.textContent = writeFailed
+      ? 'Não foi possível salvar. Tente continuar novamente.'
+      : 'Save inválido — use Novo Jogo.';
     this.completeNoticeEl.hidden = !state.save.completedNotice;
     this.applyInputModeUi(modeUi);
   }
@@ -1657,9 +1990,12 @@ export class AppScreens {
   private updateBriefing(state: GameState, muted: boolean): void {
     const m = state.mission;
     const pilot = PILOTS[m.pilotIndex] ?? 'Piloto Substituto';
-    this.pilotLineEl.textContent = `PILOTO: ${pilot.toUpperCase()} | PILOTOS RESTANTES: ${m.pilotsRemaining}`;
+    this.pilotLineEl.textContent = this.chapter === 'segunda'
+      ? `Tenente Ramos · Pilotos restantes na campanha: ${m.pilotsRemaining}`
+      : `PILOTO: ${pilot.toUpperCase()} | PILOTOS RESTANTES: ${m.pilotsRemaining}`;
     this.cutsceneSoundBtn.textContent = muted ? 'SOM: MUDO' : 'SOM: LIGADO';
     this.cutsceneSoundBtn.setAttribute('aria-pressed', String(muted));
+    this.briefingCutsceneEl.classList.toggle('is-muted', muted);
   }
 
   private updateFlashback(muted: boolean): void {
@@ -1668,14 +2004,16 @@ export class AppScreens {
   }
 
   private updateSuffolkDebrief(state: GameState, debrief: SuffolkDebriefView | null): void {
+    q(this.screens.suffolk_debrief, '[data-role="suffolk-debrief-next"]').hidden = this.replay;
+    q(this.screens.suffolk_debrief, '[data-role="suffolk-continue"]').textContent = this.replay
+      ? 'MENU PRINCIPAL' : 'CONTINUAR PARA O PIAVE';
+    this.suffolkDebriefSubtitleEl.textContent = 'Suffolk County Army Air Field · Long Island · 1944';
     if (!debrief) {
-      this.suffolkDebriefSubtitleEl.textContent = 'Suffolk County Army Air Field · Long Island · 1944';
       this.suffolkDebriefPilotEl.textContent = 'PILOTO: —';
       this.suffolkDebriefTableEl.innerHTML = '';
       this.suffolkDebriefLearnedEl.innerHTML = '';
       return;
     }
-    this.suffolkDebriefSubtitleEl.textContent = 'Suffolk County Army Air Field · Long Island · 1944';
     this.suffolkDebriefPilotEl.textContent =
       `PILOTO: ${debrief.pilotName.toUpperCase()} | PILOTOS RESTANTES: ${state.mission.pilotsRemaining} · ${debrief.pilotsLost} BAIXAS`;
     const rows: Array<{ label: string; value: string; tone: 'good' | 'bad' | 'neutral' }> = [
@@ -1693,9 +2031,10 @@ export class AppScreens {
         label: 'Bombardeio (500 lb)',
         value:
           debrief.bombDistanceM === null
-            ? 'Sem impacto'
+            ? debrief.bombQualified ? 'Concluído' : 'Sem impacto'
             : `${debrief.bombDistanceM} m do centro${debrief.bombDirect ? ' · NA MOSCA' : ''}`,
-        tone: debrief.bombDistanceM !== null && debrief.bombDistanceM <= 24 ? 'good' : 'bad',
+        tone: debrief.bombQualified || (debrief.bombDistanceM !== null && debrief.bombDistanceM <= 24)
+          ? 'good' : 'bad',
       },
       {
         label: 'Portão de liberação',
@@ -1726,7 +2065,88 @@ export class AppScreens {
     void state;
   }
 
+  private updateSegundaDebrief(state: GameState, debrief: SegundaDebriefView | null): void {
+    const def = getMissionDefById('segunda')!;
+    const m = state.mission;
+    const complete = debrief?.outcome === 'complete';
+    this.showSegundaDiary(complete);
+    this.debriefSubtitleEl.textContent = def.subtitle;
+    this.debriefTitleEl.textContent = complete ? 'MISSÃO CUMPRIDA!' : 'MISSÃO INTERROMPIDA';
+    this.debriefPilotEl.textContent = 'Seu voo';
+    this.debriefGradeEl.hidden = true;
+    this.debriefFactorsEl.hidden = true;
+    this.debriefTableEl.innerHTML = debrief ? [
+      ...(debrief.stops === null ? [] : [['Locomotivas paradas', `${debrief.stops}${complete || debrief.discoveredAll ? '/2' : ''}`]]),
+      [debrief.stops === null ? 'Saída' : 'Pouso em Pisa', complete ? 'Confirmado' : 'Incompleto'],
+      ['Integridade do P-47', `${debrief.integrityPct}%`],
+      ['Pontuação da campanha', String(m.score)],
+    ].map(([label, value]) =>
+      `<div class="debrief-row"><span class="debrief-label">${label}</span><span class="debrief-value">${value}</span></div>`
+    ).join('') : '';
+    this.debriefResultEl.textContent = complete
+      ? debrief.stops === null ? 'O retorno à base foi confirmado.' : 'As duas locomotivas pararam e o retorno à base foi confirmado.'
+      : debrief?.outcome === 'escaped' ? SEGUNDA_COPY.escaped
+      : debrief?.outcome === 'empty' ? SEGUNDA_COPY.empty : SEGUNDA_LOSS_TEXT[debrief?.lossCause ?? 'other'];
+    if (debrief?.pilotLost) {
+      this.debriefResultEl.textContent += m.pilotsRemaining === 1
+        ? ' A campanha perdeu um piloto. Resta um.'
+        : ` A campanha perdeu um piloto. Restam ${m.pilotsRemaining}.`;
+    }
+    if (m.campaignStarted && state.save.lastWriteOk === false) {
+      this.debriefResultEl.textContent += complete ? ' Não foi possível salvar o resultado.' : ` ${SEGUNDA_CHECKPOINT_WRITE_WARNING}`;
+    }
+    const canRewind = !complete && m.checkpointId === 'segunda_retry';
+    const retryLabel = complete ? 'VOAR NOVAMENTE'
+      : m.checkpointId === 'segunda_final' ? 'TENTAR O POUSO DE NOVO'
+      : m.checkpointId === 'segunda_takeoff' ? 'TENTAR A DECOLAGEM DE NOVO'
+      : debrief?.retrySearch ? 'RETOMAR A BUSCA' : 'TENTAR DE NOVO';
+    this.debriefActionsEl.innerHTML =
+      `<button type="button" class="screen-btn screen-btn--primary" data-action="retry">${retryLabel}</button>` +
+      (canRewind ? '<button type="button" class="screen-btn" data-action="restart-mission">REINICIAR MISSÃO</button>' : '') +
+      '<button type="button" class="screen-btn" data-action="menu">MENU PRINCIPAL</button>';
+  }
+
+  private showSegundaDiary(visible: boolean): void {
+    if (!visible) this.stopSegundaDiary();
+    this.segundaDiaryEl.hidden = !visible;
+    const panel = this.segundaDiaryEl.parentElement!;
+    panel.hidden = !visible;
+    panel.parentElement?.classList.toggle('illustrated-card', visible);
+    if (visible && !this.segundaDiaryEl.hasAttribute('src')) {
+      this.segundaDiaryEl.src = resolvePublicUrl('/briefing/segunda/diary.svg');
+    }
+  }
+
+  playSegundaDiary(): void {
+    if (this.active !== 'debrief' || this.segundaDiaryEl.hidden || this.diaryElapsedSec !== null) return;
+    this.diaryRetry.hidden = true;
+    this.diaryElapsedSec = 0;
+    this.updateSegundaDiaryCaption();
+    this.callbacks.onPlayBriefingAudio?.(
+      resolvePublicUrl(SEGUNDA_DIARY.url),
+      () => this.stopSegundaDiary(),
+      () => {
+        if (this.active === 'debrief' && this.diaryElapsedSec !== null) this.diaryRetry.hidden = false;
+      },
+      () => {},
+    );
+  }
+
+  private updateSegundaDiaryCaption(): void {
+    const caption = getTimedCaption(SEGUNDA_DIARY, this.diaryElapsedSec ?? SEGUNDA_DIARY.durationSec);
+    if (this.segundaDiaryCaptionEl.textContent !== caption) this.segundaDiaryCaptionEl.textContent = caption;
+  }
+
+  private stopSegundaDiary(): void {
+    if (this.diaryElapsedSec === null) return;
+    this.diaryElapsedSec = null;
+    this.diaryRetry.hidden = true;
+    this.updateSegundaDiaryCaption();
+    this.callbacks.onStopBriefingAudio?.();
+  }
+
   private updateDebrief(state: GameState, summary: DebriefSummary | null): void {
+    this.showSegundaDiary(false);
     const chapterDef = getMissionDefById(this.chapter);
     if (chapterDef) this.debriefSubtitleEl.textContent = `${chapterDef.title} · ${chapterDef.subtitle}`;
     if (!summary) {
@@ -1863,13 +2283,24 @@ export class AppScreens {
       )
       .join('');
     this.debriefResultEl.textContent = summary.resultText;
+    const showAdvance = this.chapter === 'piave' && !this.replay && Boolean(this.callbacks.onPiaveContinue);
+    if (showAdvance && state.save.lastWriteOk === false) {
+      this.debriefResultEl.textContent += ' Não foi possível salvar. Tente continuar novamente.';
+    }
     this.debriefActionsEl.innerHTML =
-      '<button type="button" class="screen-btn screen-btn--primary" data-action="retry">VOAR NOVAMENTE</button>' +
+      (showAdvance
+        ? '<button type="button" class="screen-btn screen-btn--primary" data-action="piave-continue">CONTINUAR PARA A MISSÃO 2</button>'
+        : '') +
+      `<button type="button" class="screen-btn${showAdvance ? '' : ' screen-btn--primary'}" data-action="retry">VOAR NOVAMENTE</button>` +
       '<button type="button" class="screen-btn" data-action="menu">MENU PRINCIPAL</button>';
-    void state;
   }
 
-  private updateGameOver(state: GameState, summary: DebriefSummary | null): void {
+  private updateGameOver(state: GameState, summary: DebriefSummary | null, lossCause?: SegundaLossCause): void {
+    if (this.chapter === 'segunda') {
+      const lastLoss = lossCause ? ` Última perda: ${SEGUNDA_LOSS_TEXT[lossCause]}` : '';
+      this.gameoverTextEl.textContent = `Não há mais pilotos disponíveis na campanha.${lastLoss} Reorganize o esquadrão para tentar a missão de dezembro de novo.`;
+      return;
+    }
     const m = state.mission;
     const lost = m.deadPilots.length > 0 ? m.deadPilots.join(', ') : `${m.pilotsLostThisMission} pilotos`;
     const integrity = summary ? ` Última integridade do P-47: ${summary.integrityPct}%.` : '';
@@ -1880,7 +2311,7 @@ export class AppScreens {
           ? 'ao treinamento em Suffolk'
           : 'ao Piave';
     this.gameoverTextEl.textContent =
-      `Todos os pilotos do 1º GAvCa foram perdidos em combate.${integrity} ` +
-      `Pilotos abatidos: ${lost}. O esquadrão precisa ser reorganizado antes de voltar ${destination}.`;
+      `Todos os pilotos do 1º GAvCa foram perdidos em combate.${integrity} Pilotos abatidos: ` +
+      `${lost}. O esquadrão precisa ser reorganizado antes de voltar ${destination}.`;
   }
 }

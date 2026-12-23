@@ -27,6 +27,19 @@
         0
       ]
     },
+    "cadet_trainer": {
+      "url": "./assets/cadet_trainer.glb",
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "rotationDeg": [
+        0,
+        0,
+        0
+      ]
+    },
     "railway_bridge": {
       "url": "./assets/railway_bridge.glb",
       "scale": [
@@ -55,6 +68,32 @@
     },
     "boxcar": {
       "url": "./assets/boxcar.glb",
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "rotationDeg": [
+        0,
+        0,
+        0
+      ]
+    },
+    "open_wagon": {
+      "url": "./assets/open_wagon.glb",
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "rotationDeg": [
+        0,
+        0,
+        0
+      ]
+    },
+    "light_gun": {
+      "url": "./assets/light_gun.glb",
       "scale": [
         1,
         1,

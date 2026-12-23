@@ -34,10 +34,7 @@ export const WEAPONS_CONFIG = {
   bulletRadius: 0.5,
   bulletSpreadRad: 0.0025,
   convergenceDistance: 260, // m when no aim-assist lock
-  aimAssistDeg: 5.5,
-  aimAssistMaxDist: 950,
-  touchAimAssistDeg: 14, // generous mobile cone
-  touchAimAssistMaxDist: 920, // within the 2.2 s bullet TTL flight range
+  aimAssistDeg: 1.2,
   enemyBulletSpeed: 330,
   enemyBulletTtlSec: 2.4,
   enemyBulletDamage: 6,
@@ -112,7 +109,6 @@ export const ENEMY_CONFIG = {
   spawnDelaySec: 1.2, // scramble reaction after GERMAN_RESPONSE begins
   spawnPos: { x: 620, y: 320, z: 2950 } as Vec3,
   groundCrashMargin: 6,
-  aimLeadFactor: 0.6,
 } as const;
 
 export interface FlakDef {
@@ -176,7 +172,7 @@ export const TRUCKS_CONFIG = {
 } as const;
 
 export interface WingmanDef {
-  id: 'wing2' | 'wing3';
+  id: 'wing2' | 'wing3' | 'wing4';
   callsign: string;
   slot: Vec3; // local offset from the player (+x right, +y up, +z behind)
   runwayX: number;
@@ -204,6 +200,7 @@ export const WINGMEN_CONFIG = {
   snapDistance: 650,
   snapDelayZ: 250, // on checkpoints past the airfield, wingmen start already joined
   groundClearance: 8,
+  departure: { headingDeg: -100, speed: 78, climbRate: 8, retireDistance: 12000 },
   combatStates: ['TARGET_RUN', 'SUPPRESS_DEFENSES', 'ATTACK_TARGET', 'GERMAN_RESPONSE'] as ReadonlyArray<string>,
 } as const;
 

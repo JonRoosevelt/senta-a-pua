@@ -9,6 +9,7 @@ import {
   createPrologueCombatState,
   damagePrologueFlak,
   damagePrologueTruck,
+  flakCenter,
   hangarCenter,
   stepPrologueCombat,
   type PrologueFlakNode,
@@ -49,10 +50,11 @@ describe('Prologue combat systems (guns, bombs, flak)', () => {
     const combat = createPrologueCombatState();
     const rng = createRng(7);
     const flak = combat.flaks[0]!;
-    placePlayer(state, flak.pos.x, 20, flak.pos.z - 250, 180);
+    const center = flakCenter(flak);
     let damaged = 0;
     for (let i = 0; i < 120 && !flak.destroyed; i += 1) {
-      placePlayer(state, flak.pos.x, 20, flak.pos.z - 250, 180);
+      placePlayer(state, center.x, 20, center.z - 250, 180);
+      state.player.rotationDeg.x = Math.atan2(center.y - state.player.pos.y, 250) * 180 / Math.PI;
       state.player.ammo = state.player.maxAmmo;
       stepPrologueCombat(
         state,

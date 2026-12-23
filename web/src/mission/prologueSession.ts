@@ -1,3 +1,4 @@
+import { requiredHits, usableRounds } from '../combat/ordnance.ts';
 import type { ExplosionKind } from '../combat/targets.ts';
 import { snapshotPlayerPrevious, type GameState, type PlayerState, type Vec3 } from '../core/state.ts';
 import type { FlightInput } from '../core/input.ts';
@@ -8,6 +9,7 @@ import type { SaveManager } from '../save/saveManager.ts';
 import type { SaveSnapshotV1 } from '../save/saveSchema.ts';
 import {
   checkpointDeath,
+  initObjectives,
   isCampaignOver,
   persistChapterBoundary,
   persistDeathState,
@@ -88,6 +90,7 @@ export class PrologueRuntime {
   private bombLatch = true;
   private prevReset = false;
   private events: PrologueSimEvent[] = [];
+  private approachScore = 0;
   private lastRadioSerial = 0;
   private lastFlakDestroyed = 0;
   private lastTrucksDestroyed = 0;
@@ -104,6 +107,15 @@ export class PrologueRuntime {
   suppressHeldInput(): void {
     this.fireLatch = false;
     this.bombLatch = false;
+  }
+
+  hasEnoughOrdnance(ammo: number): boolean {
+    const { flaks, trucks, hangar, bombsRemaining } = this.combat;
+    if (hangar.destroyed || this.phase === 'BLAST' || this.phase === 'FLASHBACK_LIFE' || this.phase === 'DONE') return true;
+    if (!bombsRemaining) return false;
+    if (this.phase === 'HANGAR_ATTACK') return true;
+    const flakHits = this.phase === 'DISABLE_SUPPORT' ? 0 : requiredHits(flaks, PROLOGUE_CONFIG.flakRequired);
+    return usableRounds(ammo) >= flakHits + requiredHits(trucks, PROLOGUE_CONFIG.trucksRequired);
   }
 
   get phase(): ProloguePhase {
@@ -211,6 +223,7 @@ export class PrologueRuntime {
     resetPrologueCombatState(this.combat);
     setChapter(state, MISSION_ID_PROLOGUE);
 
+    this.approachScore = state.mission.score;
     const snapshot = options.snapshot ?? null;
     if (snapshot) restoreObjectives(state, snapshot.objectives);
 
@@ -255,6 +268,7 @@ export class PrologueRuntime {
     if (player.isDead) return;
     player.health = 0;
     player.isDead = true;
+    m.paused = false;
     player.crashGraceTimer = 0;
     player.velocity.x = 0;
     player.velocity.y = 0;
@@ -280,12 +294,12 @@ export class PrologueRuntime {
     if (isCampaignOver(state)) {
       m.paused = false;
       m.screen = 'game_over';
-      refreshSaveRuntime(state, this.save!);
+      if (this.save) refreshSaveRuntime(state, this.save);
       this.emit({ type: 'game_over' });
       return;
     }
     // Death/retry in the prologue always returns to the prologue approach checkpoint.
-    const snapshot = this.save?.loadSave(true) ?? null;
+    const snapshot = m.campaignStarted ? this.save?.loadSave(true) ?? null : null;
     resetPrologueCombatState(this.combat);
     resetPrologueFlowState(this.flow);
     this.destroyedIds = new Set<string>();
@@ -308,6 +322,7 @@ export class PrologueRuntime {
 
   /** Pause-menu restart: back to approach with no death count and no save write. */
   restartApproach(state: GameState): void {
+    if (state.player.isDead) return;
     this.respawnTimerSec = 0;
     this.suppressHeldInput();
     resetPrologueCombatState(this.combat);
@@ -325,7 +340,8 @@ export class PrologueRuntime {
     this.applyState(state, 'APPROACH');
     const banner = PROLOGUE_BANNERS.APPROACH;
     showPrologueBanner(this.flow, 'CHECKPOINT', banner.text);
-    syncPrologueObjectives(state, this);
+    initObjectives(state);
+    state.mission.score = this.approachScore;
     this.flushRadioEvent();
   }
 
@@ -382,6 +398,7 @@ export class PrologueRuntime {
     snapshotPlayerPrevious(player);
 
     if (player.isDead) {
+      this.prevReset = input.reset;
       if (this.respawnTimerSec > 0) {
         this.respawnTimerSec = Math.max(0, this.respawnTimerSec - dt);
         if (this.respawnTimerSec <= 0) this.finishDeathRespawn(state);
@@ -541,24 +558,4 @@ export class PrologueRuntime {
     m.screen = 'briefing';
     return true;
   }
-}
-
-/** Re-derives objectives progress from combat state (used for restart/respawn display). */
-export function syncPrologueObjectives(state: GameState, runtime: PrologueRuntime): void {
-  const objectives = state.mission.objectives;
-  const progress = objectives.progress;
-  const flaks = countPrologueFlaksDestroyed(runtime.combat);
-  const trucks = countPrologueTrucksDestroyed(runtime.combat);
-  const hangar = runtime.combat.hangar.destroyed ? 1 : 0;
-  const approachDone = runtime.phase !== 'APPROACH' ? 1 : 0;
-  progress.prologue_approach = Math.max(progress.prologue_approach ?? 0, approachDone);
-  progress.prologue_flak = Math.min(2, flaks);
-  progress.prologue_trucks = Math.min(2, trucks);
-  progress.prologue_hangar = hangar;
-  const completed = new Set(objectives.completed);
-  if ((progress.prologue_approach ?? 0) >= 1) completed.add('prologue_approach');
-  if (flaks >= 2) completed.add('prologue_flak');
-  if (trucks >= 2) completed.add('prologue_trucks');
-  if (hangar >= 1) completed.add('prologue_hangar');
-  state.mission.objectives.completed = Array.from(completed);
 }

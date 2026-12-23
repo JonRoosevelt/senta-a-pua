@@ -6,13 +6,14 @@ import {
   createBombPool,
   createBulletPool,
   defaultConvergencePoint,
-  findAimAssistTarget,
+  selectGunAim,
   resetBombPool,
   resetBulletPool,
   spawnBomb,
   spawnPlayerVolley,
   stepBombs,
   type AimCandidate,
+  type GunAim,
   type BombPool,
   type BulletPool,
 } from '../combat/weapons.ts';
@@ -65,6 +66,7 @@ export interface SuffolkCombatState {
   prevBomb: boolean;
   lockedTargetId: string;
   lockedTargetPos: Vec3 | null;
+  gunAim: GunAim | null;
   hitMarkerSec: number;
   lastBullseyeImpact: SuffolkBullseyeImpact | null;
   events: SuffolkCombatEvent[];
@@ -94,6 +96,7 @@ export function createSuffolkCombatState(): SuffolkCombatState {
     prevBomb: false,
     lockedTargetId: '',
     lockedTargetPos: null,
+    gunAim: null,
     hitMarkerSec: 0,
     lastBullseyeImpact: null,
     events: [],
@@ -110,6 +113,7 @@ export function clearSuffolkProjectiles(combat: SuffolkCombatState): void {
   combat.prevBomb = false;
   combat.lockedTargetId = '';
   combat.lockedTargetPos = null;
+  combat.gunAim = null;
 }
 
 export function resetSuffolkCombatState(combat: SuffolkCombatState): void {
@@ -199,7 +203,6 @@ export function stepSuffolkCombat(
   input: { fire: boolean; bomb: boolean },
   dt: number,
   rng: Rng,
-  touchAssist = false,
   allowOrdnance = true,
 ): void {
   const player = state.player;
@@ -211,14 +214,13 @@ export function stepSuffolkCombat(
   const canFire = allowOrdnance && !player.isDead && !player.isOnGround;
   if (canFire) {
     const candidates = getSuffolkAimCandidates(combat);
-    const lock = touchAssist
-      ? findAimAssistTarget(player, candidates, wcfg.touchAimAssistMaxDist, wcfg.touchAimAssistDeg)
-      : findAimAssistTarget(player, candidates);
-    combat.lockedTargetId = lock ? lock.id : '';
-    combat.lockedTargetPos = lock ? lock.pos : null;
+    const aim = selectGunAim(player, candidates, combat.lockedTargetId);
+    combat.gunAim = aim;
+    combat.lockedTargetId = aim?.aligned ? aim.id : '';
+    combat.lockedTargetPos = aim?.aligned ? aim.pos : null;
 
     if (input.fire && combat.fireCooldownSec <= 0 && player.ammo >= wcfg.roundsPerVolley) {
-      const aimPoint = lock ? lock.pos : defaultConvergencePoint(player);
+      const aimPoint = aim?.aligned ? aim.pos : defaultConvergencePoint(player);
       const spawned = spawnPlayerVolley(combat.playerBullets, player, aimPoint, rng);
       player.ammo = Math.max(0, player.ammo - wcfg.roundsPerVolley);
       combat.fireCooldownSec = wcfg.volleyIntervalSec;
@@ -229,6 +231,7 @@ export function stepSuffolkCombat(
   } else {
     combat.lockedTargetId = '';
     combat.lockedTargetPos = null;
+    combat.gunAim = null;
   }
 
   if (input.bomb && !combat.prevBomb && canFire && combat.bombsRemaining > 0) {

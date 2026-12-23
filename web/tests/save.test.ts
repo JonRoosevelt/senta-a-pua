@@ -247,7 +247,8 @@ describe('SaveManager v1 atomic write & load', () => {
     expect(mgr.saveSnapshot(makeSnapshot())).toBe(true);
     expect(storage.keys().length).toBe(1);
     mgr.deleteSave();
-    expect(storage.keys()).toEqual([]);
+    expect(storage.getItem(mgr.key)).toBeNull();
+    expect(storage.getItem(mgr.tmpKey)).toBeNull();
     mgr.deleteSave();
     expect(mgr.loadSave()).toBeNull();
   });
@@ -619,7 +620,7 @@ describe('Campaign, 3-death pilot loss & save semantics', () => {
     checkpointDeath(state);
     persistDeathState(state, mgr);
     const bytes = storage.dump();
-    expect(Object.keys(bytes)).toEqual(['senta_a_pua_save.v1']);
+    expect(bytes[mgr.key]).toBeDefined();
 
     // Reorganize: campaign reset in memory, disk untouched.
     startCampaign(state);
@@ -637,8 +638,8 @@ describe('Campaign, 3-death pilot loss & save semantics', () => {
 
     // New Game is the only place that deletes.
     startNewGame(state, mgr);
-    expect(storage.dump()).toEqual({});
     expect(mgr.saveFileExists()).toBe(false);
+    expect(mgr.getUnlockedChapters()).toEqual(['prologue', 'suffolk', 'piave']);
     expect(state.save.status).toBe('none');
     expect(state.save.continueVisible).toBe(false);
     expect(state.save.invalidSaveNotice).toBe(false);
@@ -750,7 +751,7 @@ describe('Campaign, 3-death pilot loss & save semantics', () => {
     expect(state.mission.objectives).toEqual({ progress: { pillar_1: 1 }, completed: ['pillar_1'] });
   });
 
-  it('mission completion increments missionIndex and writes a valid, non-resumable completed save', () => {
+  it('mission completion increments missionIndex and writes a valid completed Piave save eligible for the December briefing', () => {
     const { state, mgr, storage } = stateWithManager();
     startCampaign(state);
     state.mission.state = 'NAVIGATE';
@@ -768,13 +769,13 @@ describe('Campaign, 3-death pilot loss & save semantics', () => {
     const status = mgr.readStatus();
     expect(status.status).toBe('valid');
     expect(status.completed).toBe(true);
-    expect(status.canContinue).toBe(false);
+    expect(status.canContinue).toBe(true);
     expect(status.isInvalid).toBe(false);
     refreshSaveRuntime(state, mgr);
     expect(state.save.status).toBe('valid');
-    expect(state.save.continueVisible).toBe(false);
+    expect(state.save.continueVisible).toBe(true);
     expect(state.save.invalidSaveNotice).toBe(false);
-    expect(state.save.completedNotice).toBe(true);
+    expect(state.save.completedNotice).toBe(false);
     expect(state.save.fileExists).toBe(true);
     // Direct run never writes terminal save.
     const direct = stateWithManager();

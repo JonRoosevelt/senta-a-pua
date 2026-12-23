@@ -1,5 +1,6 @@
 import { WORLD_CONFIG } from '../core/config.ts';
 import {
+  DEG_TO_RAD,
   RAD_TO_DEG,
   clamp,
   damp,
@@ -20,8 +21,8 @@ function isCombatState(missionState: MissionState): boolean {
   return WINGMEN_CONFIG.combatStates.includes(missionState as string);
 }
 
-export function createWingmen(): WingmanState[] {
-  return WINGMEN_CONFIG.defs.map((def, index) => ({
+export function createWingmen(defs = WINGMEN_CONFIG.defs): WingmanState[] {
+  return defs.map((def, index) => ({
     id: def.id,
     callsign: def.callsign,
     index,
@@ -51,9 +52,6 @@ export function wingmanSlotTarget(
 }
 
 function snapToSlot(w: WingmanState, player: PlayerState, missionState: MissionState): void {
-  const cfg = WINGMEN_CONFIG;
-  const def = cfg.defs[w.index];
-  if (!def) return;
   const target = wingmanSlotTarget(player, w.slot);
   w.pos.x = target.x;
   w.pos.y = target.y;
@@ -132,8 +130,6 @@ function stepAirborne(
   groundHeightAt?: (x: number, z: number) => number,
 ): void {
   const cfg = WINGMEN_CONFIG;
-  const def = cfg.defs[w.index];
-  if (!def) return;
 
   if (w.phase === 'COMBAT' && !isCombatState(missionState)) {
     w.phase = 'FORMATION';
@@ -145,7 +141,8 @@ function stepAirborne(
   let weaveX = 0;
   let weaveY = 0;
   let weaveBankDeg = 0;
-  if (w.phase === 'COMBAT') {
+  const def = cfg.defs[w.index];
+  if (w.phase === 'COMBAT' && def) {
     w.weavePhase += def.weaveFreq * dt;
     weaveX = Math.sin(w.weavePhase) * def.weaveAmp;
     weaveY = Math.cos(w.weavePhase * 0.8) * def.weaveAmp * 0.35;
@@ -193,7 +190,7 @@ function stepAirborne(
   const targetYaw = hSpeed > 2 ? Math.atan2(-vx, -vz) * RAD_TO_DEG : player.rotationDeg.y;
   const targetPitch =
     player.rotationDeg.x * 0.8 + (Math.abs(vy) > 0.5 ? Math.atan2(vy, Math.max(hSpeed, 1)) * RAD_TO_DEG * 0.6 : 0);
-  const targetRoll = clamp(player.rotationDeg.z * 0.75 + weaveBankDeg, -45, 45);
+  const targetRoll = clamp(player.rotationDeg.z * 0.75 + weaveBankDeg + (w.bankOffsetDeg ?? 0), -45, 45);
   w.rotationDeg.x = dampAngleDeg(w.rotationDeg.x, clamp(targetPitch, -40, 40), 0.22, dt);
   w.rotationDeg.y = dampAngleDeg(w.rotationDeg.y, targetYaw, 0.18, dt);
   w.rotationDeg.z = dampAngleDeg(w.rotationDeg.z, targetRoll, 0.2, dt);
@@ -203,6 +200,27 @@ function stepAirborne(
     w.joined = true;
     w.phase = isCombatState(missionState) ? 'COMBAT' : 'FORMATION';
   }
+}
+
+function stepDeparture(
+  w: WingmanState,
+  player: PlayerState,
+  dt: number,
+  groundHeightAt?: (x: number, z: number) => number,
+): void {
+  if (!w.active) return;
+  const cfg = WINGMEN_CONFIG.departure;
+  const turn = wrapDegrees(cfg.headingDeg - w.rotationDeg.y);
+  w.rotationDeg.y = dampAngleDeg(w.rotationDeg.y, cfg.headingDeg, 2, dt);
+  w.rotationDeg.z = damp(w.rotationDeg.z, clamp(turn * 0.4, -35, 35), 0.5, dt);
+  w.speed = damp(w.speed, cfg.speed, 1, dt);
+  w.rotationDeg.x = damp(w.rotationDeg.x, Math.atan2(cfg.climbRate, w.speed) * RAD_TO_DEG, 0.5, dt);
+  const heading = w.rotationDeg.y * DEG_TO_RAD;
+  w.pos.x -= Math.sin(heading) * w.speed * dt;
+  w.pos.z -= Math.cos(heading) * w.speed * dt;
+  const surfaceY = Math.max(GROUND_Y, groundHeightAt?.(w.pos.x, w.pos.z) ?? GROUND_Y);
+  w.pos.y = Math.max(w.pos.y + cfg.climbRate * dt, surfaceY + WINGMEN_CONFIG.groundClearance);
+  if (Math.hypot(w.pos.x - player.pos.x, w.pos.z - player.pos.z) >= cfg.retireDistance) w.active = false;
 }
 
 export function stepWingmen(
@@ -221,6 +239,11 @@ export function stepWingmen(
     w.prevRotationDeg.x = w.rotationDeg.x;
     w.prevRotationDeg.y = w.rotationDeg.y;
     w.prevRotationDeg.z = w.rotationDeg.z;
+
+    if (missionState === 'RETURN_TO_BASE') {
+      stepDeparture(w, player, dt, groundHeightAt);
+      continue;
+    }
 
     switch (w.phase) {
       case 'GROUND': {

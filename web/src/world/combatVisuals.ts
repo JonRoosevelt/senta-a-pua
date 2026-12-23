@@ -14,6 +14,7 @@ import { clamp, lerp, quatFromEulerYXZDeg, quatSlerp, smoothstep } from '../core
 import { createRng, randomInSphere } from '../core/rng.ts';
 import type { WorldRenderState } from '../core/state.ts';
 import { computePropSpinRate } from '../flight/flightModel.ts';
+import type { SegundaSession } from '../mission/segundaSession.ts';
 import type { AssetLoader } from '../render/assetLoader.ts';
 import { PALETTE } from '../render/palette.ts';
 import { createP47Proxy } from './p47Proxy.ts';
@@ -48,6 +49,8 @@ import {
   type BallisticEmber,
   type ExplosionPlumeResidue,
 } from './vfxLook.ts';
+
+type FatalImpact = NonNullable<SegundaSession['fatalImpact']>;
 
 interface PuffDesc {
   dx: number;
@@ -278,7 +281,7 @@ function createBombGeometry(): THREE.BufferGeometry {
   return mergeColored(parts);
 }
 
-function createLocoGeometry(): THREE.BufferGeometry {
+export function createLocoGeometry(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
   const black = 0x1e2022;
   const steel = 0x3a3f44;
@@ -330,7 +333,7 @@ function createLocoGeometry(): THREE.BufferGeometry {
   return mergeColored(parts);
 }
 
-function createBoxcarGeometry(): THREE.BufferGeometry {
+export function createBoxcarGeometry(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
   const body = 0x5b4a3a;
   const roof = 0x3d3329;
@@ -659,7 +662,7 @@ export class CombatVisuals {
     this.addPool('ember_sparks', this.emberSparks);
 
     this.piaveEntitiesGroup.name = 'piave_combat_entities';
-    scene.add(this.piaveEntitiesGroup);
+    scene.add(this.piaveEntitiesGroup, this.explosionPuffs, this.smokePuffs, this.emberSparks);
 
     const gunMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
@@ -734,7 +737,7 @@ export class CombatVisuals {
       group.visible = false;
       const proxy = createP47Proxy();
       group.add(proxy);
-      scene.add(group);
+      this.piaveEntitiesGroup.add(group);
       this.wingmenGroups.push(group);
       this.wingmenProxies.push(proxy);
       this.wingmenPropNodes.push(proxy.getObjectByName('propeller') ?? null);
@@ -898,6 +901,7 @@ export class CombatVisuals {
   }
 
   setPiaveEntitiesVisible(visible: boolean): void {
+    if (this.piaveEntitiesGroup.visible !== visible) this.resetTransientVfx();
     this.piaveEntitiesGroup.visible = visible;
   }
 
@@ -1067,7 +1071,15 @@ export class CombatVisuals {
     this.submitPool(this.bombs, cursor);
   }
 
-  private resetTransientVfx(): void {
+  syncFatalImpact(combat: CombatState, simTimeSec: number, impact: FatalImpact): void {
+    this.syncExplosions(combat, simTimeSec, impact);
+    this.syncResidues(simTimeSec, 0, 0, impact);
+  }
+
+  resetTransientVfx(): void {
+    this.submitPool(this.explosionPuffs, 0);
+    this.submitPool(this.smokePuffs, 0);
+    this.submitPool(this.emberSparks, 0);
     this.seenExplosionIds.clear();
     this.seenFlakIds.clear();
     this.burstPuffs.clear();
@@ -1088,6 +1100,7 @@ export class CombatVisuals {
     bornSec: number,
     seed: number,
     upBias: number,
+    impact?: FatalImpact,
   ): void {
     const rng = createRng(seed);
     for (let i = 0; i < count; i += 1) {
@@ -1104,6 +1117,11 @@ export class CombatVisuals {
       slot.vx = d.x * speed;
       slot.vy = (Math.abs(d.y) * 0.7 + upBias) * speed;
       slot.vz = d.z * speed;
+      if (impact) {
+        slot.vx += impact.velocity.x * 0.4;
+        slot.vz += impact.velocity.z * 0.4;
+        if (impact.cause === 'flak') slot.vy = d.y * speed + impact.velocity.y * 0.4;
+      }
       slot.size = rng.range(0.85, 1.85);
       slot.gravity = rng.range(16, 24);
     }
@@ -1143,12 +1161,13 @@ export class CombatVisuals {
     slot.maxLifeSec = maxLife;
   }
 
-  private syncExplosions(combat: CombatState, simTimeSec: number): void {
+  private syncExplosions(combat: CombatState, simTimeSec: number, impact?: FatalImpact): void {
     this.liveExplosionIds.clear();
     let cursor = 0;
     const capacity = this.explosionPuffs.instanceMatrix.count;
 
     for (const event of combat.explosions) {
+      if (impact && event.kind !== 'player') continue;
       this.liveExplosionIds.add(event.id);
       if (event.kind === 'flak') continue;
       if (!this.seenExplosionIds.has(event.id)) {
@@ -1164,16 +1183,17 @@ export class CombatVisuals {
           simTimeSec - event.ageSec,
           event.seed ^ 0x9b31,
           0.55,
+          impact,
         );
       }
 
       // Phase 1 hot flash core (0.00 - 0.35 s).
       if (event.ageSec < 0.35 && cursor < capacity) {
-        const ft = event.ageSec / 0.35;
+        const ft = Math.max(impact ? 0.16 : 0, event.ageSec / 0.35);
         const flashScale =
           event.radius * 0.26 * (ft < 0.16 ? ft / 0.16 : 1 - (ft - 0.16) / 0.84);
         if (flashScale > 0.2) {
-          tmpObj.position.set(event.pos.x, event.pos.y + 1.5, event.pos.z);
+          tmpObj.position.set(event.pos.x, event.pos.y + (impact ? 0 : 1.5), event.pos.z);
           tmpObj.rotation.set(0, 0, event.seed * 0.7 + ft * 2.5);
           tmpObj.scale.set(flashScale, flashScale, clamp(1 - ft * 0.65, 0.15, 0.96));
           tmpObj.updateMatrix();
@@ -1200,7 +1220,7 @@ export class CombatVisuals {
         const x = event.pos.x + puff.dx * (puff.scatter + 0.62 * easeOut);
         const y = event.pos.y + puff.dy * (puff.scatter + 0.62 * easeOut) + puff.rise * t;
         const z = event.pos.z + puff.dz * (puff.scatter + 0.62 * easeOut);
-        tmpObj.position.set(x, y, z);
+        tmpObj.position.set(x, impact?.cause === 'ground' ? event.pos.y + Math.max(0, y - event.pos.y) * 0.55 : y, z);
         tmpObj.rotation.set(0, 0, t * 1.4 + event.seed + puff.dx * 0.1);
         tmpObj.scale.set(Math.max(0.01, size), Math.max(0.01, size), clamp(envelope * 0.92, 0.02, 0.94));
         tmpObj.updateMatrix();
@@ -1678,6 +1698,13 @@ export class CombatVisuals {
       }
     }
 
+    this.submitPool(this.fireCores, fireCursor);
+    this.syncResidues(simTimeSec, cursor, emberCursor);
+  }
+
+  private syncResidues(simTimeSec: number, cursor: number, emberCursor: number, impact?: FatalImpact): void {
+    const capacity = this.smokePuffs.instanceMatrix.count;
+    const emberCap = this.emberSparks.instanceMatrix.count;
     // Phase 2-3 lingering buoyant dark oil plumes from recent explosions (6-9 s).
     for (let r = 0; r < this.explosionResidues.length; r += 1) {
       const res = this.explosionResidues[r]!;
@@ -1702,6 +1729,10 @@ export class CombatVisuals {
           res.y + p.oy + p.riseSpeed * pAge * (1 - 0.25 * t),
           res.z + p.oz + WIND_Z * pAge * 0.42 + Math.cos(curlAngle) * p.curlAmp * t,
         );
+        if (impact?.cause === 'flak') {
+          tmpObj.position.addScaledVector(tmpVecA.copy(impact.velocity), Math.min(pAge, 0.6) * 0.5);
+          tmpObj.position.y -= p.riseSpeed * pAge * 0.8;
+        }
         tmpObj.rotation.set(0, 0, t * 1.5 + p.phase);
         tmpObj.scale.set(size, size, alphaVal);
         tmpObj.updateMatrix();
@@ -1746,7 +1777,6 @@ export class CombatVisuals {
     }
 
     this.submitPool(this.smokePuffs, cursor);
-    this.submitPool(this.fireCores, fireCursor);
     this.submitPool(this.emberSparks, emberCursor);
   }
 

@@ -36,7 +36,7 @@ import {
 import { getAimCandidates } from '../src/combat/targets.ts';
 import {
   defaultConvergencePoint,
-  findAimAssistTarget,
+  selectGunAim,
   predictBallisticImpact,
 } from '../src/combat/weapons.ts';
 
@@ -224,10 +224,9 @@ describe('8x .50 cal wing machine guns', () => {
     const pillar = h.combat.pillars[1]!;
     placePlayer(h.state, { x: 80, y: 150, z: 2450 }, { x: -90, y: 180, z: 0 });
 
-    const candidates = getAimCandidates(h.combat, h.state.player.pos, []);
-    const lock = findAimAssistTarget(h.state.player, candidates);
-    expect(lock).not.toBeNull();
-    expect(lock!.id).toBe('pillar:pillar_center');
+    const candidates = getAimCandidates(h.combat, []);
+    const lock = selectGunAim(h.state.player, candidates);
+    expect(lock).toMatchObject({ id: 'pillar:pillar_center', aligned: true });
 
     // 0.2 s trigger pull -> 3 salvos = 24 rounds.
     h.step({ fire: true }, 12);
@@ -267,18 +266,49 @@ describe('8x .50 cal wing machine guns', () => {
     expect(h.combat.stats.volleysFired).toBe(1);
   });
 
-  it('aim assist ignores targets outside the 5.5 deg cone and beyond 950 m', () => {
+  it('does not select targets behind the nose or beyond bullet travel', () => {
     const h = makeHarness();
     placePlayer(h.state, { x: 80, y: 150, z: 2450 }, { x: 90, y: 180, z: 0 });
-    let candidates = getAimCandidates(h.combat, h.state.player.pos, []);
-    expect(findAimAssistTarget(h.state.player, candidates)).toBeNull();
+    let candidates = getAimCandidates(h.combat, []);
+    expect(selectGunAim(h.state.player, candidates)).toBeNull();
 
     placePlayer(h.state, { x: 80, y: 1500, z: 2450 }, { x: -90, y: 180, z: 0 });
-    candidates = getAimCandidates(h.combat, h.state.player.pos, []);
-    expect(findAimAssistTarget(h.state.player, candidates)).toBeNull();
+    candidates = getAimCandidates(h.combat, []);
+    expect(selectGunAim(h.state.player, candidates)).toBeNull();
 
     const conv = defaultConvergencePoint(h.state.player);
     expect(conv.y).toBeCloseTo(1500 - WEAPONS_CONFIG.convergenceDistance, 3);
+  });
+
+  it('assists a narrow band of crossing shots and leaves wider misses manual', () => {
+    const { state } = makeHarness();
+    placePlayer(state, { x: 0, y: 100, z: 0 }, { x: 0, y: 0, z: 0 });
+    const range = WEAPONS_CONFIG.convergenceDistance;
+    const crossing = (deg: number) => {
+      const x = range * Math.tan(deg * Math.PI / 180);
+      const time = Math.hypot(x, range) / WEAPONS_CONFIG.bulletSpeed;
+      const positionAt = (t: number) => ({ x: x + 14 * (t - time), y: 100, z: -range });
+      return selectGunAim(state.player, [{ id: 'moving', pos: positionAt(0), positionAt }])!;
+    };
+    const shots = Array.from({ length: 20 }, (_, i) => crossing((i + 0.5) / 10));
+    expect(shots.filter(shot => shot.aligned)).toHaveLength(12);
+    expect(shots.at(-1)?.aligned).toBe(false);
+    expect(defaultConvergencePoint(state.player).x).toBe(0);
+  });
+
+  it('keeps the previous aligned part until it leaves the correction allowance', () => {
+    const { state } = makeHarness();
+    placePlayer(state, { x: 0, y: 100, z: 0 }, { x: 0, y: 0, z: 0 });
+    const { player } = state;
+    const range = WEAPONS_CONFIG.convergenceDistance;
+    const edge = Math.tan(WEAPONS_CONFIG.aimAssistDeg * Math.PI / 180) * range;
+    const engine = { id: 'engine', pos: { x: 0, y: 100, z: -range } };
+    const wagon = { id: 'wagon', pos: { x: edge * 0.9, y: 100, z: -range } };
+
+    expect(selectGunAim(player, [engine, wagon])?.id).toBe(engine.id);
+    expect(selectGunAim(player, [engine, wagon], wagon.id)?.id).toBe(wagon.id);
+    wagon.pos.x = edge * 1.1;
+    expect(selectGunAim(player, [engine, wagon], wagon.id)?.id).toBe(engine.id);
   });
 
   it('destroys the Bf-109 with a sustained burst when converged on it', () => {

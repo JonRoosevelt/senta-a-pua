@@ -341,7 +341,13 @@ Documentação: [`docs/PLANO_CHECKPOINTS.md`](./docs/PLANO_CHECKPOINTS.md) (arqu
 - [x] Refinar as mecânicas compartilhadas entre Suzzara, Suffolk e Piave. Os três capítulos agora mostram uma tarefa por vez no HUD, exibem o progresso na pausa e ajustam as indicações ao controle em uso. O rádio preserva a fala em curso, e o aviso de som mudo fica oculto durante o voo por toque.
 - [x] Polir a Ponte do Piave na versão para navegador. A prévia privada aprovada em 21/12/2026 inclui ajustes nas margens e na vegetação, no desenho do cenário e na orientação de bombardeio. O marcador da ponte permanece visível na aproximação.
 - [x] Verificar a versão candidata do Piave (`de8f30b71b8bc25c7cb590f6e7e6a2b4cd846c03`). A rodada de QA passou 439 testes em 50 arquivos e gerou os builds de produção e QA. No Chromium, os testes por toque em 640 × 320 e 844 × 390 confirmaram a pausa, as legendas e a volta da tarefa após a fala. A campanha por toque chegou ao debriefing com impactos nos dois pilares. O commit corresponde aos 278 arquivos do manifesto congelado.
-- [ ] Publicar o polimento do Piave em produção e verificar a versão publicada. A verificação em celular físico, a escuta do áudio e a checagem isolada de tipos seguem pendentes.
+- [x] Publicar o polimento do Piave. A PR #2 foi integrada em `02bc4c6`. Os 15 arquivos verificados em produção coincidiram com a versão aprovada.
+- [x] Adicionar A Segunda Passagem à campanha (`4f56e63`). A prévia protegida libera as quatro missões. Em produção, o jogador começa em Suzzara e desbloqueia as demais conforme avança.
+- [x] Retomar o último checkpoint viável com a munição e as bombas daquele momento quando já não for possível cumprir os objetivos. A equipe verificou 20 cenários, incluindo 11 novas tentativas e duas retomadas pelo botão Continuar.
+- [x] Usar os controles normais de voo no Brasil. A câmera fica para trás enquanto Ramos e Peixoto se afastam. A equipe verificou oito voos e ouviu as seis novas falas de Joel em dois retornos à Itália.
+- [x] Reduzir a cintilação das faixas de Pisa, Suffolk e Piave. A equipe comparou 24 aproximações com pousos e arremetidas no Chromium, em telas de computador e celular emulado. As bordas ainda oscilam um pouco em Pisa e as faixas distantes ficam mais suaves na névoa do Piave.
+- [x] Verificar a versão candidata com 730 testes, análise de tipos sem erros e builds de produção e QA.
+- [ ] Verificar a campanha publicada e repetir os pousos em celular físico.
 
 ---
 
@@ -376,4 +382,4 @@ A direção de arte do projeto segue o estilo **low-poly de alto contraste**:
 >
 > **Referências do Godot:** `e9fea17` (checkpoint do Piave), `74b039b` (reorganização) e `bba624b` (checkpoints para debug).
 >
-> **Navegador:** polimento do Piave aprovado na prévia privada e registrado em `de8f30b71b8bc25c7cb590f6e7e6a2b4cd846c03`. Integração e verificação em produção pendentes.
+> **Navegador:** Piave publicado em `02bc4c6`. A Segunda Passagem e as correções de pista passaram nos testes locais em `4f56e63`.

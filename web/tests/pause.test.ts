@@ -239,7 +239,7 @@ describe('Pause freezes simulation and timers', () => {
     expect(session.flow.missionElapsedSec).toBeGreaterThan(before.elapsed);
   });
 
-  it('freezes the death respawn countdown while paused', () => {
+  it('rejects pause during the fatal hold and respawns automatically', () => {
     const { state, session } = makeSession();
     launchNewGame(session);
     stepFor(session, 0.2, makeInput());
@@ -251,15 +251,16 @@ describe('Pause freezes simulation and timers', () => {
     expect(respawnBefore).toBeGreaterThan(0);
     const simBefore = state.mission.simTimeMs;
 
-    session.pause();
-    stepFor(session, 2, makeInput());
+    expect(session.pause()).toBe(false);
+    expect(state.mission.paused).toBe(false);
+    stepFor(session, 0.25, makeInput());
     expect(state.player.isDead).toBe(true);
-    expect(session.respawnTimerSec).toBe(respawnBefore);
-    expect(state.mission.simTimeMs).toBe(simBefore);
+    expect(session.respawnTimerSec).toBeGreaterThan(0);
+    expect(session.respawnTimerSec).toBeLessThan(respawnBefore);
+    expect(state.mission.simTimeMs).toBeGreaterThan(simBefore);
     expect(state.mission.screen).toBe('mission');
 
-    session.resume();
-    stepFor(session, 1.4, makeInput());
+    stepFor(session, 1, makeInput());
     expect(state.player.isDead).toBe(false);
     expect(session.respawnTimerSec).toBe(0);
     expect(session.flow.banner).toMatchObject({ title: 'CHECKPOINT', text: 'Decolagem' });

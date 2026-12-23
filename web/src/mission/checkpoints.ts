@@ -1,5 +1,8 @@
 import { WORLD_CONFIG } from '../core/config.ts';
 import type { Vec3 } from '../core/state.ts';
+import { PIAVE_RETURN, SUFFOLK_RETURN } from './campaignRunways.ts';
+import { SEGUNDA_CONFIG } from './segundaSession.ts';
+import { PISA_FINAL, PISA_RUNWAY, PISA_TAKEOFF } from './segundaRunway.ts';
 import { getStateLabel, stateIndex, type CheckpointId, type MissionState } from './states.ts';
 
 export interface CheckpointDef {
@@ -91,7 +94,12 @@ const PHASE_RESPAWN: Record<MissionState, PhaseRespawnPose> = {
   ATTACK_TARGET: { position: { x: 80, y: 140, z: 1550 }, rotationDeg: { x: 0, y: 180, z: 0 }, speed: 64, airborne: true },
   GERMAN_RESPONSE: { position: { x: 80, y: 150, z: 3300 }, rotationDeg: { x: 0, y: 0, z: 0 }, speed: 64, airborne: true },
   EGRESS: { position: { x: 80, y: 145, z: 2050 }, rotationDeg: { x: 0, y: 0, z: 0 }, speed: 64, airborne: true },
-  RETURN_TO_BASE: { position: { x: 0, y: 140, z: 600 }, rotationDeg: { x: 0, y: 0, z: 0 }, speed: 60, airborne: true },
+  RETURN_TO_BASE: {
+    position: PIAVE_RETURN.final.pos,
+    rotationDeg: { x: PIAVE_RETURN.final.pitch, y: PIAVE_RETURN.runway.headingDeg, z: 0 },
+    speed: PIAVE_RETURN.final.speed,
+    airborne: true,
+  },
   DEBRIEFING: { position: { x: 0, y: 140, z: 600 }, rotationDeg: { x: 0, y: 0, z: 0 }, speed: 60, airborne: true },
   PROLOGUE_APPROACH: { position: { x: 0, y: 210, z: 220 }, rotationDeg: { x: 0, y: 180, z: 0 }, speed: 62, airborne: true },
   PROLOGUE_SUPPRESS_FLAK: { position: { x: 0, y: 180, z: 900 }, rotationDeg: { x: 0, y: 180, z: 0 }, speed: 62, airborne: true },
@@ -105,8 +113,38 @@ const PHASE_RESPAWN: Record<MissionState, PhaseRespawnPose> = {
   SUFFOLK_GUNNERY: { position: { x: 0, y: 125, z: 2350 }, rotationDeg: { x: 0, y: 180, z: 0 }, speed: 58, airborne: true },
   SUFFOLK_DIVE_BOMB: { position: { x: 0, y: 130, z: 3050 }, rotationDeg: { x: 0, y: 180, z: 0 }, speed: 58, airborne: true },
   SUFFOLK_CLEARANCE: { position: { x: 0, y: 150, z: 3720 }, rotationDeg: { x: 0, y: 180, z: 0 }, speed: 58, airborne: true },
+  SUFFOLK_FINAL: {
+    position: SUFFOLK_RETURN.final.pos,
+    rotationDeg: { x: SUFFOLK_RETURN.final.pitch, y: SUFFOLK_RETURN.runway.headingDeg, z: 0 },
+    speed: SUFFOLK_RETURN.final.speed,
+    airborne: true,
+  },
   SUFFOLK_DEBRIEF: { position: { x: 0, y: 150, z: 3950 }, rotationDeg: { x: 0, y: 180, z: 0 }, speed: 58, airborne: true },
   PIAVE_BRIEFING: { position: { x: 0, y: 1.6, z: -690 }, rotationDeg: { x: 0, y: 180, z: 0 }, speed: 0, airborne: false },
+  SEGUNDA_TAKEOFF: {
+    position: PISA_TAKEOFF.pos,
+    rotationDeg: { x: PISA_TAKEOFF.pitch, y: PISA_RUNWAY.headingDeg, z: 0 },
+    speed: PISA_TAKEOFF.speed,
+    airborne: false,
+  },
+  SEGUNDA_FINAL: {
+    position: PISA_FINAL.pos,
+    rotationDeg: { x: PISA_FINAL.pitch, y: PISA_RUNWAY.headingDeg, z: 0 },
+    speed: PISA_FINAL.speed,
+    airborne: true,
+  },
+  SEGUNDA_APPROACH: {
+    position: SEGUNDA_CONFIG.searchPos,
+    rotationDeg: { x: 0, y: 0, z: 0 },
+    speed: SEGUNDA_CONFIG.approach.speed,
+    airborne: true,
+  },
+  SEGUNDA_RETRY: {
+    position: SEGUNDA_CONFIG.retryPos,
+    rotationDeg: { x: 0, y: 0, z: 0 },
+    speed: SEGUNDA_CONFIG.approach.speed,
+    airborne: true,
+  },
 };
 
 export function getPhaseRespawn(phase: MissionState): PhaseRespawnPose {

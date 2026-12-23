@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import * as THREE from 'three';
 import { describe, expect, it, vi } from 'vitest';
+import { selectGunAim } from '../src/combat/weapons.ts';
 import { availableInputModes, resolveInputMode } from '../src/core/input.ts';
 import { buildWorldRenderState, createInitialGameState, type GameState } from '../src/core/state.ts';
 import { setChapter } from '../src/mission/chapter.ts';
@@ -145,7 +146,7 @@ describe('Wave 19C identity emblems (happy-dom)', () => {
     const taglineRow = menu.querySelector('.menu-tagline-row')!;
     expect(taglineRow.contains(flag)).toBe(true);
     expect(taglineRow.contains(fab)).toBe(true);
-    expect(taglineRow.textContent).toContain('PRÓLOGO · TREINAMENTO · PONTE DO PIAVE');
+    expect(taglineRow.textContent).toContain('FORÇA AÉREA BRASILEIRA');
     expect(menu.querySelector('[data-action="continue"]')).not.toBeNull();
     menu.querySelector<HTMLButtonElement>('[data-action="new-game"]')!.click();
     expect(callbacks.onNewGame).toHaveBeenCalledTimes(1);
@@ -332,7 +333,7 @@ describe('Wave 19C identity emblems (happy-dom)', () => {
     root.remove();
   });
 
-  it('renders Prologue HUD target/aim-lock markers in the HUD shell (shared marker icons)', () => {
+  it('replaces the on-screen Prologue Flak target with the lead circle', () => {
     const root = makeRoot();
     const hud = new HudShell(root, {});
     const state = createInitialGameState();
@@ -360,8 +361,6 @@ describe('Wave 19C identity emblems (happy-dom)', () => {
     const flow = createPrologueFlowState();
     flow.phase = 'SUPPRESS_FLAK';
     const west = flakCenter(combat.flaks[0]!);
-    combat.lockedTargetId = 'flak:pro_flak_w';
-    combat.lockedTargetPos = { ...west };
     const camera = new THREE.PerspectiveCamera(60, 16 / 9, 0.1, 12000);
     camera.position.set(-20, 165, 1430);
     camera.lookAt(west.x, west.y, west.z);
@@ -374,8 +373,18 @@ describe('Wave 19C identity emblems (happy-dom)', () => {
     const targetLabel = root.querySelector('.hud-target-label')!;
     expect(targetLabel.textContent).toMatch(/^FLAK · /);
     expect(root.querySelector('.hud-target')!.classList.contains('is-visible')).toBe(true);
-    expect(root.querySelector('.hud-aim-lock')!.classList.contains('is-visible')).toBe(true);
     expect(root.querySelector('.hud-target')!.classList.contains('is-label-suppressed')).toBe(false);
+    expect(root.querySelector('.hud-gun-sight.is-visible')).toBeNull();
+
+    const dx = west.x - p.pos.x;
+    const dy = west.y - p.pos.y;
+    const dz = west.z - p.pos.z;
+    p.rotationDeg.x = THREE.MathUtils.radToDeg(Math.atan2(dy, Math.hypot(dx, dz)));
+    p.rotationDeg.y = THREE.MathUtils.radToDeg(Math.atan2(-dx, -dz));
+    combat.gunAim = selectGunAim(p, [{ id: 'flak:pro_flak_w', pos: west }]);
+    hud.update(buildWorldRenderState(state, 1), buildPrologueHudOverlay(state, combat, flow, camera, 1280, 720, 0, false));
+    expect(root.querySelector('.hud-target.is-visible')).toBeNull();
+    expect(root.querySelector('.hud-gun-sight.is-visible.is-aligned')?.textContent).toBe('FLAK');
     root.remove();
   });
 

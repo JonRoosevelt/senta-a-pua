@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>December audio crossfade regression</title>
+<button type="button">Run crossfade regression</button>
+<pre aria-live="polite"></pre>
+<script type="module">
+import { SoundEngine } from '../src/audio/soundEngine.ts';
+import { RADIO_DUCK_FACTOR } from '../src/audio/radioQueue.ts';
+import { SEGUNDA_RADIO } from '../src/audio/segundaAudio.ts';
+
+const output = document.querySelector('pre');
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+const results = [];
+const check = (name, pass, detail) => results.push({ name, pass, detail });
+
+const meterModule = URL.createObjectURL(new Blob([`
+  registerProcessor('gain-meter', class extends AudioWorkletProcessor {
+    process([channels]) {
+      const pairs = [];
+      for (let channel = 0; channel < channels.length; channel += 2) {
+        const input = channels[channel];
+        const output = channels[channel + 1];
+        let energy = 0;
+        let dot = 0;
+        for (let i = 0; i < input.length; i++) {
+          energy += input[i] * input[i];
+          dot += input[i] * output[i];
+        }
+        pairs.push(energy > 1e-10 ? dot / energy : null);
+      }
+      this.port.postMessage([currentTime + 64 / sampleRate, pairs]);
+      return true;
+    }
+  });
+`], { type: 'text/javascript' }));
+
+async function run(fade) {
+  const sound = new SoundEngine();
+  sound.unlock();
+  const { ctx, engine, master } = sound;
+  try {
+    await ctx.resume();
+    sound.updateEngine({ running: true, dead: false, onGround: false, throttle: 0.8, speed: 50 });
+    await sound.prepareMemoryWake();
+    const runway = SEGUNDA_RADIO.runway;
+    await sound.radioLoads.get(runway.audio.url);
+    await ctx.audioWorklet.addModule(meterModule);
+    const merger = ctx.createChannelMerger(8);
+    const meter = new AudioWorkletNode(ctx, 'gain-meter', { channelCount: 8, channelCountMode: 'explicit' });
+    merger.connect(meter).connect(ctx.destination);
+    const samples = [];
+    meter.port.onmessage = event => samples.push(event.data);
+    const tap = (input, channel) => input.connect(merger, 0, channel);
+    tap(engine.masterGain, 0);
+    tap(engine.memoryGain, 1);
+    tap(engine.duckGain, 4);
+    tap(master, 5);
+    tap(engine.memoryGain, 6);
+    tap(engine.duckGain, 7);
+
+    const wait = async target => {
+      const deadline = performance.now() + 3000;
+      while (ctx.currentTime < target && performance.now() < deadline) await delay(4);
+      if (ctx.currentTime < target) throw new Error('Audio clock stalled');
+    };
+    const gainAt = (channel, time) => {
+      const sample = samples.reduce((best, row) =>
+        Math.abs(row[0] - time) < Math.abs(best[0] - time) ? row : best);
+      if (Math.abs(sample[0] - time) > 0.006) throw new Error('Missing PCM near ' + time);
+      return sample[1][channel];
+    };
+    const near = (name, actual, expected, tolerance = 0.04) =>
+      check(fade + ' ' + name, actual !== null && Math.abs(actual - expected) <= tolerance, { actual, expected });
+    const publish = (phase, paused = false) => {
+      const time = ctx.currentTime;
+      sound.syncMemory(phase ? { phase, fadeSeconds: fade, paused, cue: null, seconds: 0 } : null);
+      return time;
+    };
+    const enter = () => {
+      publish('approach');
+      const time = publish('deck');
+      const { source, gain } = sound.memoryWake;
+      tap(source, 2);
+      tap(gain, 3);
+      return { time, source };
+    };
+    const edge = (name, time, entering) => {
+      for (const offset of [0.05, fade / 2, fade]) {
+        // The source is stopped at the end of the fade out. Sample its last full quantum.
+        const wakeTime = time + offset - (!entering && offset === fade ? 0.004 : 0);
+        const progress = offset / fade;
+        const wake = entering ? progress : 1 - progress;
+        near(name + ' aircraft ' + offset, gainAt(0, time + offset), 1 - wake);
+        near(name + ' wake ' + offset, gainAt(1, wakeTime), 0.62 * wake);
+      }
+    };
+
+    await wait(ctx.currentTime + 0.08);
+    const { time: deck, source } = enter();
+    await wait(deck + 0.055);
+    sound.setPaused(true);
+    publish('deck', true);
+    await ctx.suspend();
+    const pausedAt = ctx.currentTime;
+    await delay(80);
+    near('paused clock', ctx.currentTime, pausedAt, 0);
+    sound.setPaused(false);
+    publish('deck');
+    await ctx.resume();
+    check(fade + ' same source after resume', sound.memoryWake.source === source);
+    await wait(deck + fade + 0.06);
+    edge('deck', deck, true);
+
+    const join = publish('join');
+    await wait(join + fade + 0.06);
+    edge('join', join, false);
+    check(fade + ' wake released after join', sound.memoryWake === null);
+
+    const replay = enter();
+    await wait(replay.time + 0.055);
+    const skip = publish(null);
+    await wait(skip + 0.17);
+    const wakeAtSkip = 0.62 * (skip - replay.time) / fade;
+    near('skip aircraft stays continuous', gainAt(0, skip + 0.004), 1 - wakeAtSkip / 0.62, 0.075);
+    near('skip wake stays continuous', gainAt(1, skip + 0.004), wakeAtSkip, 0.06);
+    near('skip wake reaches zero in 45 ms', gainAt(1, skip + 0.041), 0);
+    near('skip restores aircraft in 120 ms', gainAt(0, skip + 0.12), 1);
+    check(fade + ' wake released after skip', sound.memoryWake === null);
+
+    const mutedDeck = enter();
+    await wait(mutedDeck.time + fade + 0.025);
+    const mutedAt = ctx.currentTime;
+    sound.toggleMute();
+    // With the aircraft faded out, use wake after its own fade as the master reference.
+    tap(sound.memoryWake.duck, 4);
+    await wait(mutedAt + 0.25);
+    near('mute applies to the wake at master', gainAt(2, mutedAt + 0.22), 0, 0.01);
+    sound.toggleMute();
+    const unmutedAt = ctx.currentTime;
+    await wait(unmutedAt + 0.25);
+    near('unmute restores wake at master', gainAt(2, unmutedAt + 0.22), 0.6, 0.015);
+    sound.setPaused(true);
+    await ctx.suspend();
+    publish(null);
+    check(fade + ' paused skip releases wake immediately', sound.memoryWake === null);
+    sound.setPaused(false);
+    await ctx.resume();
+    const radio = ctx.currentTime;
+    sound.syncRadio({ ...runway, remainingSec: runway.durationSec });
+    check(fade + ' existing runway radio starts after memory', Boolean(sound.radioSource?.src.buffer));
+    await wait(radio + 0.20);
+    near('paused skip restores aircraft immediately', gainAt(0, radio + 0.01), 1);
+    near('runway radio ducks aircraft', gainAt(3, radio + 0.16), RADIO_DUCK_FACTOR);
+  } finally {
+    await ctx.close();
+  }
+}
+
+document.querySelector('button').addEventListener('click', async event => {
+  event.currentTarget.disabled = true;
+  try {
+    for (const fade of [0.45, 0.12]) await run(fade);
+  } catch (error) {
+    check('browser error', false, error.stack);
+  }
+  window.crossfadeResults = { browser: navigator.userAgent, results };
+  output.textContent = JSON.stringify(window.crossfadeResults, null, 2);
+  document.title = results.every(result => result.pass) ? 'PASS' : 'FAIL';
+});
+</script>
+</html>

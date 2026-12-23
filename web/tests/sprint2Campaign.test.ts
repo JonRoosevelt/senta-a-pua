@@ -14,6 +14,7 @@ import {
 import {
   CAMPAIGN_ORDER,
   MISSION_ID_PIAVE,
+  MISSION_ID_SEGUNDA,
   MISSION_ID_PROLOGUE,
   MISSION_ID_SUFFOLK,
   MISSIONS,
@@ -63,8 +64,8 @@ function piaveSnapshot(overrides: Partial<SaveSnapshotV1> = {}): SaveSnapshotV1 
 }
 
 describe('Sprint 2 campaign catalog & order', () => {
-  it('orders prologue -> suffolk -> piave while keeping MISSION_ID_PIAVE and Piave metadata intact', () => {
-    expect(CAMPAIGN_ORDER).toEqual([MISSION_ID_PROLOGUE, MISSION_ID_SUFFOLK, MISSION_ID_PIAVE]);
+  it('orders prologue, suffolk, piave, and segunda while keeping MISSION_ID_PIAVE and Piave metadata intact', () => {
+    expect(CAMPAIGN_ORDER).toEqual([MISSION_ID_PROLOGUE, MISSION_ID_SUFFOLK, MISSION_ID_PIAVE, MISSION_ID_SEGUNDA]);
     expect(MISSIONS.map((m) => m.id)).toEqual([...CAMPAIGN_ORDER]);
     expect(MISSION_ID_PIAVE).toBe('piave');
     expect(findMissionIndex('prologue')).toBe(0);
@@ -72,7 +73,8 @@ describe('Sprint 2 campaign catalog & order', () => {
     expect(findMissionIndex('piave')).toBe(2);
     expect(nextChapterId('prologue')).toBe('suffolk');
     expect(nextChapterId('suffolk')).toBe('piave');
-    expect(nextChapterId('piave')).toBeNull();
+    expect(nextChapterId('piave')).toBe('segunda');
+    expect(nextChapterId('segunda')).toBeNull();
     expect(getMissionDefById('piave')?.title).toBe('Missão 1: Batismo de Fogo');
     expect(getMissionDefById('piave')?.objectives.map((o) => o.id)).toEqual(['pillar_1']);
     expect(getMissionDefById('prologue')?.objectives.map((o) => o.id)).toEqual([
@@ -116,6 +118,11 @@ describe('Sprint 2 campaign catalog & order', () => {
       'SUFFOLK_CLEARANCE',
       'SUFFOLK_DEBRIEF',
       'PIAVE_BRIEFING',
+      'SEGUNDA_APPROACH',
+      'SEGUNDA_RETRY',
+      'SEGUNDA_TAKEOFF',
+      'SEGUNDA_FINAL',
+      'SUFFOLK_FINAL',
     ]);
     for (const state of MISSION_STATE_ORDER) {
       expect(stateFromIndex(stateIndex(state))).toBe(state);
@@ -364,7 +371,7 @@ describe('Sprint 2 save compatibility & chapter normalization', () => {
     expect(getChapter(resumed)).toBe('suffolk');
     expect(resumed.mission.pendingCheckpointId).toBe('suffolk_briefing');
 
-    // Piave completion still closes the campaign with legacy mission_index 1.
+    // Piave completion still uses legacy mission_index 1.
     startCampaign(resumed, 'piave');
     saveCheckpoint(resumed, mgr, 'navigate');
     completeMission(resumed);

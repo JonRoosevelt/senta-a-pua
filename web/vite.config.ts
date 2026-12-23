@@ -27,8 +27,11 @@ const tuningApiStubPlugin: Plugin = {
   },
 };
 
-export default defineConfig({
+export default defineConfig(({ command }) => ({
   base: './',
+  define: {
+    __VERCEL_PREVIEW_BUILD__: JSON.stringify(command === 'build' && process.env.VERCEL_ENV === 'preview'),
+  },
   plugins: [tuningApiStubPlugin],
   build: {
     target: 'es2022',
@@ -44,4 +47,4 @@ export default defineConfig({
       },
     },
   },
-});
+}));

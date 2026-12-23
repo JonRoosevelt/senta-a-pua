@@ -35,6 +35,19 @@ export const FLIGHT_CONFIG = {
   wheelHeight: 1.5, // pivot-to-ground distance; spawn y = runway.y + wheelHeight = 1.6
   crashGraceSeconds: 2.5, // post-takeoff immunity before ground contact kills
 
+  runway: {
+    steerRateDeg: 24,
+    fullSteeringSpeed: 12,
+    maxTouchdownSpeed: 48,
+    maxSinkSpeed: 4.5,
+    maxBankDeg: 12,
+    maxHeadingErrorDeg: 12,
+    idleBrakeAccel: 3.2,
+    landingMarginM: 40,
+    assistFinalPitchDeg: -3,
+    assistGoAroundThrottle: 0.65,
+  },
+
   // Attitude control
   pitchSpeed: 1.25, // rad/s (positive = nose up)
   rollSpeed: 2.3, // rad/s (positive = roll right)

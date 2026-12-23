@@ -1,13 +1,19 @@
 import type { ExplosionKind } from '../combat/targets.ts';
+import type { SegundaTrainId } from '../combat/segundaTrain.ts';
 import type { Vec3 } from '../core/state.ts';
 import type { SimEvent } from '../mission/session.ts';
+import type { MemoryPlayback } from '../ui/segundaMemory.ts';
 import {
   RADIO_AUDIO_MANIFEST,
   SFX_AUDIO_MANIFEST,
   resolveAudioUrl,
   type SfxKey,
 } from './radioManifest.ts';
-import { RADIO_DUCK_FACTOR, RADIO_STOP_FADE_SEC } from './radioQueue.ts';
+import { RADIO_DUCK_FACTOR, RADIO_STOP_FADE_SEC, SPEECH_WAIT_SEC, type SpeechClock } from './radioQueue.ts';
+import {
+  SEGUNDA_MEMORY_MASTERS, SEGUNDA_RADIO, type MemoryMasters, type RadioClip,
+} from './segundaAudio.ts';
+import { SegundaEffects, type SegundaTrainAudioSample } from './segundaEffects.ts';
 import {
   SPRINT2_RADIO_MANIFEST,
   SPRINT2_SFX_MANIFEST,
@@ -29,6 +35,7 @@ import {
 
 interface EngineNodes {
   masterGain: GainNode;
+  memoryGain: GainNode;
   duckGain: GainNode;
   propFilter: BiquadFilterNode;
   propGain: GainNode;
@@ -92,15 +99,29 @@ export interface VoiceoverCallbacks {
   onPlaying?: () => void;
 }
 
-interface RadioPlaybackCue {
+interface RadioPlaybackCue extends SpeechClock {
   id: string;
   durationSec: number;
   remainingSec: number;
+  audio?: RadioClip;
+  captionOnly?: boolean;
+}
+
+interface MemoryVoice {
+  buffer?: AudioBuffer;
+  source?: AudioBufferSourceNode;
 }
 
 const MASTER_GAIN = 0.6;
+const MEMORY_WAKE_PATH = '/audio/memory/segunda/open-water-wake.wav';
+const MEMORY_WAKE_GAIN = 0.62;
+const MEMORY_RESUME_FADE_SEC = 0.12;
+const MEMORY_CANCEL_FADE_SEC = 0.045;
+const PIAVE_TRAIN_DISCOVERY_ID = 'discover_train';
 // CC0 1.0 Public Domain prop loop: https://freesound.org/s/607776/ by TheRandomSoundByte2637.
 const PROP_LOOP_PATH = '/audio/engine/prop_loop.mp3';
+const SPEECH_DUCK_FACTOR = 0.32;
+const EFFECTS_ATTACK_SEC = 0.025;
 const DUCK_ATTACK_SEC = 0.12;
 const DUCK_RELEASE_SEC = 0.25;
 const RADIO_FADE_RELEASE_SEC = 0.045;
@@ -122,10 +143,19 @@ function createWarmSaturationCurve(): Float32Array<ArrayBuffer> {
   return curve;
 }
 
+function rampMemoryGain(gain: AudioParam, value: number, now: number, seconds: number): void {
+  const current = gain.value;
+  gain.cancelScheduledValues(now);
+  // A hold on a settled parameter can leave the ramp anchored to an older event.
+  gain.setValueAtTime(seconds > 0 ? current : value, now);
+  if (seconds > 0) gain.linearRampToValueAtTime(value, now + seconds);
+}
+
 // Multi-level P-47 R-2800 radial engine + combat WebAudio score + static briefing voiceover playback.
 export class SoundEngine {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
+  private effectsGain: GainNode | null = null;
   private whiteNoiseBuffer: AudioBuffer | null = null;
   private pinkNoiseBuffer: AudioBuffer | null = null;
   private propBuffer: AudioBuffer | null = null;
@@ -137,10 +167,17 @@ export class SoundEngine {
   private radioBuffers = new Map<string, AudioBuffer>();
   private radioLoads = new Map<string, Promise<AudioBuffer | null>>();
   private radioCue: RadioPlaybackCue | null = null;
+  private pendingRadio: { buffer?: AudioBuffer; loading?: boolean } | null = null;
   private radioSource: { src: AudioBufferSourceNode; gain: GainNode } | null = null;
+  private memoryPlayback: MemoryPlayback | null = null;
+  private memoryWakeBuffers = new Map<string, AudioBuffer>();
+  private memoryWakeLoad: Promise<void> | null = null;
+  private memoryWake: { source: AudioBufferSourceNode; gain: GainNode; duck: GainNode } | null = null;
+  private memoryVoice: MemoryVoice | null = null;
   private gunBurst: { src: AudioBufferSourceNode; gain: GainNode; startedAt: number } | null = null;
   private bombWhistle: BombWhistleState | null = null;
   private listener: ListenerFrame | null = null;
+  private segundaEffects: SegundaEffects | null = null;
   private spatialRunning = false;
   private fighterAudio: FighterAudioNodes | null = null;
   private fighterState: { active: boolean; pos: Vec3; rate: number } = {
@@ -155,7 +192,10 @@ export class SoundEngine {
   private rngState = 0x9e3779b9;
   private engine: EngineNodes | null = null;
   private voiceEl: HTMLAudioElement | null = null;
+  private preloadedVoiceEl: HTMLAudioElement | null = null;
   private voiceGen = 0;
+  private voiceRequest?: { url: string; callbacks: VoiceoverCallbacks };
+  private voiceTimeout?: ReturnType<typeof setTimeout>;
   private voiceBlocked = false;
   private voicePlaying = false;
   private muted = false;
@@ -168,12 +208,18 @@ export class SoundEngine {
     running: false,
   };
 
+  constructor(private readonly memoryMasters: MemoryMasters = SEGUNDA_MEMORY_MASTERS) {}
+
   get isMuted(): boolean {
     return this.muted;
   }
 
   get isUnlocked(): boolean {
     return this.ctx !== null && this.ctx.state === 'running';
+  }
+
+  get isBlastRadioPlaying(): boolean {
+    return this.radioCue?.id === 'pro_hit_blind' && !!this.radioSource && this.ctx?.state === 'running';
   }
 
   get isPaused(): boolean {
@@ -183,7 +229,7 @@ export class SoundEngine {
   setPaused(paused: boolean): void {
     if (this.paused === paused) return;
     this.paused = paused;
-    this.syncRadioDuck();
+    this.syncSpeechDuck();
     if (paused) {
       this.releaseGunBurst(RADIO_FADE_RELEASE_SEC);
       this.stopBombWhistle(RADIO_FADE_RELEASE_SEC);
@@ -208,7 +254,7 @@ export class SoundEngine {
     if (this.voiceEl) {
       this.voiceEl.muted = this.muted;
     }
-    this.syncRadioDuck();
+    this.syncSpeechDuck();
     return this.muted;
   }
 
@@ -217,23 +263,245 @@ export class SoundEngine {
     this.playRadioChime();
   }
 
-  syncRadio(cue: RadioPlaybackCue | null): void {
-    if (cue === this.radioCue || !this.ctx || !this.master) return;
-    this.radioCue = cue;
-    this.stopRadioSource(RADIO_STOP_FADE_SEC);
-    if (!cue) return;
+  prepareMemoryWake(): Promise<void> | undefined {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    return this.memoryWakeLoad ??= this.loadBuffer(
+      ctx, resolveAudioUrl(MEMORY_WAKE_PATH), this.memoryWakeBuffers, MEMORY_WAKE_PATH,
+    ).then((buffer) => { if (buffer) this.startMemoryWake(MEMORY_RESUME_FADE_SEC); });
+  }
 
-    const buffer = this.radioBuffers.get(cue.id);
-    if (buffer) {
-      this.startRadioSource(buffer, cue.durationSec - cue.remainingSec);
-    } else {
-      this.playRadioChime();
-      void this.loadRadioBuffer(cue.id).then((loaded) => {
-        if (this.radioCue !== cue || !loaded) return;
-        const elapsed = cue.durationSec - cue.remainingSec;
-        if (elapsed <= 0.6) this.startRadioSource(loaded, elapsed);
-      });
+  syncMemory(frame: MemoryPlayback | null): void {
+    const previous = this.memoryPlayback;
+    this.memoryPlayback = frame;
+    if (frame && !previous) {
+      this.radioCue = null;
+      this.pendingRadio = null;
+      this.stopRadioSource(0);
+      this.preloadMemoryVoices();
     }
+    if (frame?.cue !== previous?.cue) {
+      if (frame && previous?.cue && this.memoryVoice?.source) {
+        this.memoryVoice = null;
+        this.syncSpeechDuck();
+      } else this.stopMemoryVoice();
+    }
+    this.syncMemoryVoice();
+    if (frame && previous && frame.paused !== previous.paused && this.memoryVoice?.source) this.syncSpeechDuck();
+    const ctx = this.ctx;
+    const gain = this.engine?.memoryGain.gain;
+    if (!ctx || !gain) return;
+    if (frame) void this.prepareMemoryWake();
+    const now = ctx.currentTime;
+    const immediate = this.paused || ctx.state !== 'running';
+    if (!frame && previous) {
+      this.stopMemoryWake(immediate ? 0 : MEMORY_CANCEL_FADE_SEC);
+      const fade = previous.phase === 'italy' && !previous.cue ? previous.fadeSeconds : MEMORY_RESUME_FADE_SEC;
+      rampMemoryGain(gain, 1, now, immediate ? 0 : fade);
+    } else if (frame?.phase === 'approach' && !previous) {
+      rampMemoryGain(gain, 0.78, now, frame.fadeSeconds);
+    } else if (frame?.phase === 'deck' && previous?.phase !== 'deck') {
+      this.stopMemoryWake(0);
+      rampMemoryGain(gain, 0, now, immediate ? 0 : frame.fadeSeconds);
+      this.startMemoryWake(frame.fadeSeconds);
+    } else if (frame && previous?.phase === 'deck' && frame.phase !== 'deck') {
+      const fadeSeconds = immediate ? 0 : frame.fadeSeconds;
+      this.stopMemoryWake(fadeSeconds);
+      rampMemoryGain(gain, 1, now, fadeSeconds);
+    } else if (frame?.phase === 'closing' && !frame.paused) {
+      const distance = Math.max(0, (frame.phaseSeconds ?? 0) - 0.5);
+      gain.setTargetAtTime(1 / (1 + distance * distance), now, 0.08);
+    } else if (frame?.phase === 'italy' && previous?.phase === 'closing') {
+      rampMemoryGain(gain, 1, now, frame.fadeSeconds);
+    } else if (frame?.phase === 'italy' && !frame.cue && previous?.cue === 'italy') {
+      rampMemoryGain(gain, 0.62, now, frame.fadeSeconds);
+    } else if (frame?.phase === 'deck' && !this.memoryWake) {
+      this.startMemoryWake(MEMORY_RESUME_FADE_SEC);
+    }
+  }
+
+  private preloadMemoryVoices(): void {
+    for (const clip of Object.values(this.memoryMasters)) {
+      if (clip) void this.loadRadioBuffer(clip.url, clip.url);
+    }
+  }
+
+  private syncMemoryVoice(): void {
+    const { ctx, master, memoryPlayback: frame } = this;
+    if (!frame?.cue) return;
+    const clip = this.memoryMasters[frame.cue];
+    if (!clip) return;
+    const clock = frame.clock;
+    if (clock) {
+      clock.waitSec ??= SPEECH_WAIT_SEC;
+      if (!clock.waitSec || (this.muted && (!this.isUnlocked || !this.radioBuffers.has(clip.url)))) {
+        clock.waitSec = 0;
+        return;
+      }
+    }
+    if (!ctx || !master) return;
+    if (!this.memoryVoice) {
+      const voice: MemoryVoice = { buffer: this.radioBuffers.get(clip.url) };
+      this.memoryVoice = voice;
+      if (!voice.buffer) {
+        void this.loadRadioBuffer(clip.url, clip.url).then(buffer => {
+          if (this.memoryVoice !== voice) return;
+          if (!buffer) {
+            if (clock) clock.waitSec = 0;
+            return;
+          }
+          voice.buffer = buffer;
+          this.syncMemoryVoice();
+        });
+        return;
+      }
+    }
+    const voice = this.memoryVoice;
+    const { buffer } = voice;
+    if (!buffer || this.paused || frame.paused || ctx.state !== 'running') return;
+    if (clock) clock.waitSec = 0;
+    voice.buffer = undefined;
+    const end = Math.min(buffer.duration, clip.durationSec);
+    if (frame.seconds >= end) return;
+    try {
+      const source = ctx.createBufferSource();
+      voice.source = source;
+      source.buffer = buffer;
+      source.connect(master);
+      source.onended = () => {
+        this.releaseMemoryVoice(voice);
+      };
+      source.start(ctx.currentTime, 0, end);
+      this.syncSpeechDuck();
+    } catch {
+      this.releaseMemoryVoice(voice);
+    }
+  }
+
+  private stopMemoryVoice(): void {
+    const voice = this.memoryVoice;
+    this.memoryVoice = null;
+    if (!voice?.source) return;
+    this.releaseMemoryVoice(voice, true);
+  }
+
+  private releaseMemoryVoice(voice: MemoryVoice, stop = false): void {
+    const source = voice.source;
+    if (!source) return;
+    voice.source = undefined;
+    source.onended = null;
+    if (stop) {
+      try { source.stop(); } catch { /* The clip may already have ended. */ }
+    }
+    source.disconnect();
+    this.syncSpeechDuck();
+  }
+
+  private startMemoryWake(fadeSeconds: number): void {
+    const { ctx, master, memoryPlayback } = this;
+    const buffer = this.memoryWakeBuffers.get(MEMORY_WAKE_PATH);
+    if (!ctx || ctx.state !== 'running' || !master || !buffer || this.memoryWake || this.paused ||
+        memoryPlayback?.paused || memoryPlayback?.phase !== 'deck') return;
+    try {
+      const source = ctx.createBufferSource();
+      const gain = ctx.createGain();
+      const duck = ctx.createGain();
+      this.memoryWake = { source, gain, duck };
+      source.buffer = buffer;
+      source.loop = true;
+      source.loopStart = 0;
+      source.loopEnd = buffer.duration;
+      source.playbackRate.value = 1;
+      source.connect(gain);
+      gain.connect(duck);
+      duck.connect(master);
+      duck.gain.value = this.memorySpeechAudible() ? RADIO_DUCK_FACTOR : 1;
+      const now = ctx.currentTime;
+      gain.gain.setValueAtTime(0, now);
+      gain.gain.linearRampToValueAtTime(MEMORY_WAKE_GAIN, now + fadeSeconds);
+      source.onended = () => {
+        if (this.memoryWake?.source === source) this.disconnectMemoryWake();
+      };
+      source.start(now);
+    } catch {
+      this.disconnectMemoryWake();
+    }
+  }
+
+  private stopMemoryWake(fadeSeconds: number): void {
+    const { ctx, memoryWake } = this;
+    if (!ctx || !memoryWake) return;
+    try {
+      if (fadeSeconds > 0) {
+        const now = ctx.currentTime;
+        rampMemoryGain(memoryWake.gain.gain, 0, now, fadeSeconds);
+        memoryWake.source.stop(now + fadeSeconds);
+        return;
+      }
+      memoryWake.source.stop();
+    } catch {
+      // The source may have ended before its event was delivered.
+    }
+    this.disconnectMemoryWake();
+  }
+
+  private disconnectMemoryWake(): void {
+    const wake = this.memoryWake;
+    if (!wake) return;
+    this.memoryWake = null;
+    wake.source.onended = null;
+    wake.source.disconnect();
+    wake.gain.disconnect();
+    wake.duck.disconnect();
+  }
+
+  syncRadio(cue: RadioPlaybackCue | null): void {
+    if (this.memoryPlayback) return;
+    if (cue !== this.radioCue) {
+      const previous = this.radioCue;
+      this.radioCue = cue;
+      this.pendingRadio = null;
+      if (previous?.audio && previous.remainingSec <= 0) {
+        this.radioSource = null;
+        this.syncRadioDuck();
+      } else this.stopRadioSource(previous?.audio || previous?.id === 'pro_hit_blind' ? 0 : RADIO_STOP_FADE_SEC);
+      if (!cue || cue.captionOnly || cue.waitSec === 0) return;
+      cue.waitSec = SPEECH_WAIT_SEC;
+      this.pendingRadio = {};
+    }
+    const pending = this.pendingRadio;
+    if (!cue || !pending) return;
+    const audio = cue.audio;
+    const key = audio?.url ?? cue.id;
+    const buffer = pending.buffer ?? this.radioBuffers.get(key);
+    if (!cue.waitSec || cue.remainingSec <= 0 || (this.muted && !this.paused && (!buffer || this.ctx?.state === 'suspended'))) {
+      this.pendingRadio = null;
+      cue.waitSec = 0;
+      return;
+    }
+    if (!this.ctx || !this.master || pending.loading) return;
+    if (!buffer) {
+      pending.loading = true;
+      if (!audio && !this.paused) this.playRadioChime();
+      void this.loadRadioBuffer(key, audio?.url).then(loaded => {
+        if (this.pendingRadio !== pending) return;
+        pending.loading = false;
+        if (!loaded) {
+          this.pendingRadio = null;
+          cue.waitSec = 0;
+          return;
+        }
+        pending.buffer = loaded;
+        this.syncRadio(cue);
+      });
+      return;
+    }
+    if (this.paused || (this.ctx.state && !this.isUnlocked)) return;
+    this.pendingRadio = null;
+    cue.waitSec = 0;
+    const offset = audio?.offsetSec ?? 0;
+    cue.remainingSec = Math.max(cue.durationSec, (audio?.endSec ?? buffer.duration) - offset);
+    this.startRadioSource(buffer, offset, audio?.endSec);
   }
 
   /** One-shot Sprint 2 SFX sample (hangar blast, oil canopy hit, ring pass, bullseye). */
@@ -254,104 +522,97 @@ export class SoundEngine {
     return this.voiceBlocked;
   }
 
-  getVoiceoverTimeSec(): number | null {
-    if (!this.voiceEl || !this.voicePlaying || this.voiceEl.paused) return null;
+  getVoiceoverTimeSec(): number | null | 'pending' {
+    if (!this.voiceEl || this.voiceBlocked || !this.voiceRequest) return null;
+    if (!this.voicePlaying) return 'pending';
     const t = this.voiceEl.currentTime;
     return Number.isFinite(t) ? t : null;
   }
 
+  preloadVoiceover(url: string): void {
+    if (typeof Audio === 'undefined' || this.preloadedVoiceEl?.getAttribute('src') === url) return;
+    const el = new Audio();
+    el.preload = 'auto';
+    el.src = url;
+    this.preloadedVoiceEl = el;
+  }
+
   playVoiceover(url: string, callbacks: VoiceoverCallbacks = {}): void {
     this.stopVoiceover();
+    this.voiceRequest = { url, callbacks };
     if (typeof Audio === 'undefined') {
       this.voiceBlocked = true;
       callbacks.onBlocked?.();
       return;
     }
     const gen = this.voiceGen;
-    const el = this.voiceEl ?? new Audio();
+    const preloaded = this.preloadedVoiceEl?.getAttribute('src') === url ? this.preloadedVoiceEl : null;
+    if (preloaded) this.preloadedVoiceEl = null;
+    const el = preloaded && !preloaded.error ? preloaded : new Audio();
+    this.voiceEl = el;
+    const blocked = () => {
+      if (gen !== this.voiceGen || this.voiceBlocked || !this.voiceRequest) return;
+      this.voiceBlocked = true;
+      this.voicePlaying = false;
+      clearTimeout(this.voiceTimeout);
+      el.pause();
+      callbacks.onBlocked?.();
+    };
+    let lastTime = -1;
+    const watch = () => {
+      if (gen !== this.voiceGen || this.voiceBlocked || !this.voiceRequest) return;
+      if (lastTime === el.currentTime) return;
+      lastTime = el.currentTime;
+      clearTimeout(this.voiceTimeout);
+      this.voiceTimeout = setTimeout(blocked, SPEECH_WAIT_SEC * 1000);
+    };
+    const playing = () => {
+      if (gen !== this.voiceGen || this.voiceBlocked || !this.voiceRequest) return;
+      this.voicePlaying = true;
+      callbacks.onPlaying?.();
+    };
+    el.onended = () => {
+      if (gen !== this.voiceGen || this.voiceBlocked) return;
+      clearTimeout(this.voiceTimeout);
+      this.voiceRequest = undefined;
+      this.voicePlaying = false;
+      callbacks.onEnded?.();
+    };
+    el.onerror = blocked;
+    el.ontimeupdate = watch;
     el.preload = 'auto';
     el.setAttribute('playsinline', '');
     el.muted = this.muted;
     el.volume = 0.96;
-    el.src = url;
-    el.currentTime = 0;
-    this.voiceEl = el;
-
-    el.onended = () => {
-      if (gen !== this.voiceGen) return;
-      this.voicePlaying = false;
-      callbacks.onEnded?.();
-    };
-    el.onerror = () => {
-      if (gen !== this.voiceGen) return;
-      this.voicePlaying = false;
-    };
-
+    if (el !== preloaded) el.src = url;
+    watch();
     try {
       const promise = el.play();
-      if (promise && typeof promise.then === 'function') {
-        promise.then(
-          () => {
-            if (gen !== this.voiceGen) return;
-            this.voiceBlocked = false;
-            this.voicePlaying = true;
-            callbacks.onPlaying?.();
-          },
-          () => {
-            if (gen !== this.voiceGen) return;
-            this.voiceBlocked = true;
-            this.voicePlaying = false;
-            callbacks.onBlocked?.();
-          },
-        );
-      } else {
-        this.voiceBlocked = el.paused;
-        this.voicePlaying = !el.paused;
-        if (el.paused) callbacks.onBlocked?.();
-        else callbacks.onPlaying?.();
-      }
+      if (promise) void promise.then(playing, blocked);
+      else if (el.paused) blocked();
+      else playing();
     } catch {
-      this.voiceBlocked = true;
-      this.voicePlaying = false;
-      callbacks.onBlocked?.();
+      blocked();
     }
   }
 
   retryVoiceover(callbacks: { onPlaying?: () => void } = {}): void {
+    if (!this.voiceBlocked || !this.voiceRequest) return;
     this.unlock();
-    const el = this.voiceEl;
-    if (!el || !el.src) return;
-    const gen = this.voiceGen;
-    el.muted = this.muted;
-    try {
-      const promise = el.play();
-      if (promise && typeof promise.then === 'function') {
-        promise.then(
-          () => {
-            if (gen !== this.voiceGen) return;
-            this.voiceBlocked = false;
-            this.voicePlaying = true;
-            callbacks.onPlaying?.();
-          },
-          () => undefined,
-        );
-      } else if (!el.paused) {
-        this.voiceBlocked = false;
-        this.voicePlaying = true;
-        callbacks.onPlaying?.();
-      }
-    } catch {
-      // ignore
-    }
+    const { url, callbacks: previous } = this.voiceRequest;
+    this.playVoiceover(url, { ...previous, ...callbacks });
   }
 
   stopVoiceover(): void {
     this.voiceGen += 1;
+    clearTimeout(this.voiceTimeout);
+    this.voiceRequest = undefined;
     this.voiceBlocked = false;
     this.voicePlaying = false;
     if (this.voiceEl) {
       this.voiceEl.onended = null;
       this.voiceEl.onerror = null;
+      this.voiceEl.ontimeupdate = null;
       try {
         this.voiceEl.pause();
       } catch {
@@ -392,9 +653,13 @@ export class SoundEngine {
       }
       this.ctx = ctx;
       this.master = master;
+      this.effectsGain = ctx.createGain();
+      this.effectsGain.connect(master);
       this.whiteNoiseBuffer = this.buildWhiteNoiseBuffer(ctx);
       this.pinkNoiseBuffer = this.buildPinkNoiseBuffer(ctx);
       this.engine = this.buildEngine(ctx, master);
+      ctx.addEventListener('statechange', () => this.startMemoryWake(MEMORY_RESUME_FADE_SEC));
+      if (this.memoryPlayback) void this.prepareMemoryWake();
       this.applyEngine(0.05);
       if (this.listener) this.applyListener(this.listener);
       this.applySpatial(0.05);
@@ -404,13 +669,17 @@ export class SoundEngine {
     } catch {
       this.ctx = null;
       this.master = null;
+      this.effectsGain = null;
     }
   }
 
   private loadSamples(ctx: AudioContext): void {
-    void this.loadPropSample(ctx);
     if (this.samplesLoadStarted || typeof fetch !== 'function') return;
     this.samplesLoadStarted = true;
+    void this.loadRadioBuffer(PIAVE_TRAIN_DISCOVERY_ID);
+    for (const { audio: { url } } of Object.values(SEGUNDA_RADIO)) void this.loadRadioBuffer(url, url);
+    this.preloadMemoryVoices();
+    void this.loadPropSample(ctx);
     for (const key of Object.keys(SFX_AUDIO_MANIFEST) as SfxKey[]) {
       void this.loadBuffer(ctx, resolveAudioUrl(SFX_AUDIO_MANIFEST[key]), this.sfxBuffers, key).then(
         (buffer) => {
@@ -419,7 +688,7 @@ export class SoundEngine {
       );
     }
     for (const [id, path] of Object.entries(RADIO_AUDIO_MANIFEST)) {
-      void this.loadRadioBuffer(id, path);
+      if (id !== PIAVE_TRAIN_DISCOVERY_ID) void this.loadRadioBuffer(id, path);
     }
     for (const key of Object.keys(SPRINT2_SFX_MANIFEST) as Sprint2SfxKey[]) {
       void this.loadBuffer(ctx, resolveAudioUrl(SPRINT2_SFX_MANIFEST[key]), this.sprint2SfxBuffers, key);
@@ -434,11 +703,12 @@ export class SoundEngine {
     url: string,
     cache: Map<K, AudioBuffer>,
     key: K,
+    options?: RequestInit,
   ): Promise<AudioBuffer | null> {
     const cached = cache.get(key);
     if (cached) return cached;
     try {
-      const res = await fetch(url);
+      const res = await fetch(url, options);
       if (!res.ok) return null;
       const bytes = await res.arrayBuffer();
       if (this.ctx !== ctx) return null;
@@ -459,8 +729,9 @@ export class SoundEngine {
     if (cached) return Promise.resolve(cached);
     const inflight = this.radioLoads.get(id);
     if (inflight) return inflight;
-    const promise = this.loadBuffer(ctx, resolveAudioUrl(url), this.radioBuffers, id).finally(() => {
-      this.radioLoads.delete(id);
+    const options: RequestInit | undefined = id === PIAVE_TRAIN_DISCOVERY_ID ? { priority: 'high' } : undefined;
+    const promise = this.loadBuffer(ctx, resolveAudioUrl(url), this.radioBuffers, id, options).finally(() => {
+      if (this.radioLoads.get(id) === promise) this.radioLoads.delete(id);
     });
     this.radioLoads.set(id, promise);
     return promise;
@@ -548,9 +819,12 @@ export class SoundEngine {
   private buildEngine(ctx: AudioContext, master: GainNode): EngineNodes {
     const masterGain = ctx.createGain();
     masterGain.gain.value = 0;
+    const memoryGain = ctx.createGain();
+    memoryGain.gain.value = this.memoryPlayback?.phase === 'deck' ? 0 : 1;
     const duckGain = ctx.createGain();
     duckGain.gain.value = 1;
-    masterGain.connect(duckGain);
+    masterGain.connect(memoryGain);
+    memoryGain.connect(duckGain);
     duckGain.connect(master);
 
     // Layer A: Real CC0 75 Hz propeller rumble loop through warm dynamic lowpass.
@@ -634,6 +908,7 @@ export class SoundEngine {
 
     const nodes: EngineNodes = {
       masterGain,
+      memoryGain,
       duckGain,
       propFilter,
       propGain,
@@ -739,7 +1014,7 @@ export class SoundEngine {
     if (this.ctx !== ctx) return;
     const output = bus ?? this.engine?.duckGain ?? this.master;
     if (!output) return;
-    const ids = ['wing2', 'wing3'];
+    const ids = ['wing2', 'wing3', 'wing4'];
     for (let i = 0; i < ids.length; i += 1) {
       const id = ids[i]!;
       if (this.wingmanAudio.has(id)) continue;
@@ -908,7 +1183,7 @@ export class SoundEngine {
 
     const baseLevel = active ? 0.28 + throttle * 0.2 + speedNorm * 0.1 : 0;
     const masterLevel = this.blastMuffle ? baseLevel * 0.45 : baseLevel;
-    e.masterGain.gain.setTargetAtTime(masterLevel, t, smooth);
+    e.masterGain.gain.setTargetAtTime(masterLevel, t, this.blastMuffle && !s.running ? 0.22 : smooth);
   }
 
   handleEvents(events: readonly SimEvent[]): void {
@@ -923,6 +1198,9 @@ export class SoundEngine {
           break;
         case 'enemy_fire':
           this.playEnemyCannon(event.pos, event.distance ?? 0);
+          break;
+        case 'segunda_flak_fire':
+          this.getSegundaEffects()?.playShot(event.source, event.pos, event.distance, this.listener);
           break;
         case 'bomb_drop':
           this.playBombWhistle();
@@ -946,7 +1224,7 @@ export class SoundEngine {
           break;
         case 'mission_complete':
           this.stopBombWhistle(0.15);
-          this.playFanfare();
+          if (event.chapter !== 'segunda') this.playFanfare();
           break;
         case 'game_over':
           this.stopBombWhistle(0.1);
@@ -962,35 +1240,64 @@ export class SoundEngine {
     }
   }
 
+  updateSegundaTrain(id: SegundaTrainId, sample: SegundaTrainAudioSample): void {
+    if (this.paused || !this.listener) return;
+    this.getSegundaEffects()?.updateTrain(id, sample, this.listener);
+  }
+
+  clearSegundaEffects(): void {
+    this.segundaEffects?.clear();
+  }
+
+  private getSegundaEffects(): SegundaEffects | null {
+    if (!this.ctx || !this.master) return null;
+    this.segundaEffects ??= new SegundaEffects(this.ctx, this.engine?.duckGain ?? this.master, this.master);
+    return this.segundaEffects;
+  }
+
   private nextRandom(min: number, max: number): number {
     this.rngState = (this.rngState * 1664525 + 1013904223) >>> 0;
     return min + (this.rngState / 0xffffffff) * (max - min);
   }
 
-  private syncRadioDuck(): void {
-    this.applyDuck(this.radioSource && !this.paused && !this.muted ? RADIO_DUCK_FACTOR : 1);
+  private memorySpeechAudible(): boolean {
+    return !!this.memoryVoice?.source && !this.paused && !this.muted && !this.memoryPlayback?.paused;
   }
 
-  private applyDuck(factor: number): void {
+  private syncSpeechDuck(): void {
+    this.syncRadioDuck();
+    this.applyDuck(this.memoryWake?.duck.gain,
+      this.memoryPlayback?.phase === 'deck' && this.memorySpeechAudible() ? RADIO_DUCK_FACTOR : 1);
+  }
+
+  private syncRadioDuck(): void {
+    const radioAudible = this.radioSource && !this.paused && !this.muted;
+    const memoryAudible = this.memoryPlayback?.phase !== 'deck' && this.memorySpeechAudible();
+    const engineFactor = radioAudible && this.radioCue?.id === 'suf_rings' ? SPEECH_DUCK_FACTOR : RADIO_DUCK_FACTOR;
+    this.applyDuck(this.engine?.duckGain.gain, radioAudible || memoryAudible ? engineFactor : 1);
+    this.applyDuck(this.effectsGain?.gain, radioAudible ? SPEECH_DUCK_FACTOR : 1, EFFECTS_ATTACK_SEC);
+  }
+
+  private applyDuck(duck: AudioParam | undefined, factor: number, attackSec = DUCK_ATTACK_SEC): void {
     const ctx = this.ctx;
-    const duck = this.engine?.duckGain;
     if (!ctx || !duck) return;
     try {
       const t = ctx.currentTime;
-      const current = duck.gain.value;
-      const ramp = factor < current ? DUCK_ATTACK_SEC : DUCK_RELEASE_SEC;
-      duck.gain.cancelScheduledValues(t);
-      duck.gain.setValueAtTime(current, t);
-      duck.gain.linearRampToValueAtTime(factor, t + ramp);
+      const current = duck.value;
+      const ramp = factor < current ? attackSec : DUCK_RELEASE_SEC;
+      duck.cancelScheduledValues(t);
+      duck.setValueAtTime(current, t);
+      duck.linearRampToValueAtTime(factor, t + ramp);
     } catch {
       // ignore
     }
   }
 
-  private startRadioSource(buffer: AudioBuffer, offsetSec: number): void {
+  private startRadioSource(buffer: AudioBuffer, offsetSec: number, endSec?: number): void {
     const ctx = this.ctx;
     const master = this.master;
-    if (!ctx || !master || offsetSec >= buffer.duration) return;
+    const end = Math.min(endSec ?? buffer.duration, buffer.duration);
+    if (!ctx || !master || offsetSec >= end) return;
     try {
       const t0 = ctx.currentTime;
       const src = ctx.createBufferSource();
@@ -1004,7 +1311,11 @@ export class SoundEngine {
         this.radioSource = null;
         this.syncRadioDuck();
       };
-      src.start(t0, Math.max(0, Math.min(offsetSec, Math.max(0, buffer.duration - 0.05))));
+      if (endSec === undefined) {
+        src.start(t0, Math.max(0, Math.min(offsetSec, Math.max(0, buffer.duration - 0.05))));
+      } else {
+        src.start(t0, offsetSec, end - offsetSec);
+      }
       this.radioSource = { src, gain };
       this.syncRadioDuck();
     } catch {
@@ -1020,7 +1331,7 @@ export class SoundEngine {
     this.syncRadioDuck();
     try {
       current.src.onended = null;
-      if (ctx) {
+      if (ctx && fadeSec > 0) {
         const t = ctx.currentTime;
         current.gain.gain.cancelScheduledValues(t);
         current.gain.gain.setValueAtTime(Math.max(0.0002, current.gain.gain.value), t);
@@ -1042,7 +1353,7 @@ export class SoundEngine {
     pan = 0,
   ): void {
     const ctx = this.ctx;
-    const master = this.master;
+    const master = this.effectsGain ?? this.master;
     if (!ctx || !master) return;
     try {
       const t0 = ctx.currentTime;
@@ -1121,7 +1432,7 @@ export class SoundEngine {
 
   private startGunBurst(buffer: AudioBuffer, overlapSec: number): void {
     const ctx = this.ctx;
-    const master = this.master;
+    const master = this.effectsGain ?? this.master;
     if (!ctx || !master) return;
     const t = ctx.currentTime;
     const previous = this.gunBurst;
@@ -1285,7 +1596,7 @@ export class SoundEngine {
 
   private connectToMaster(node: AudioNode, pan = 0): void {
     const ctx = this.ctx;
-    const master = this.master;
+    const master = this.effectsGain ?? this.master;
     if (!ctx || !master) return;
     if (pan !== 0 && typeof ctx.createStereoPanner === 'function') {
       try {
@@ -1405,8 +1716,11 @@ export class SoundEngine {
   dispose(): void {
     this.stopVoiceover();
     this.voiceEl = null;
+    this.preloadedVoiceEl = null;
     this.syncRadio(null);
     this.gunBurst = null;
+    this.clearSegundaEffects();
+    this.segundaEffects = null;
     try {
       this.stopBombWhistle(0.01);
       this.fighterAudio?.source.stop();
@@ -1419,6 +1733,7 @@ export class SoundEngine {
     }
     this.ctx = null;
     this.master = null;
+    this.effectsGain = null;
     this.engine = null;
     this.fighterAudio = null;
     this.wingmanAudio.clear();
