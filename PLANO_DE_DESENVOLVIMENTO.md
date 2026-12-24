@@ -355,7 +355,11 @@ Documentação: [`docs/PLANO_CHECKPOINTS.md`](./docs/PLANO_CHECKPOINTS.md) (arqu
 - [x] Adicionar exercícios de voo e combate ao Gym de desenvolvimento e da prévia protegida. A versão de produção exclui os controles de treino.
 - [x] Refazer o prólogo de Suzzara com luz da tarde, diário ilustrado e ordens narradas. O mapa destaca os alvos conforme o comandante fala. Os quatro capítulos usam o mesmo elenco, com a mesma voz de Ramos.
 - [x] Verificar a versão local com análise de tipos, 875 testes em 81 arquivos e builds de produção e QA. Em 640 × 320 com margens de segurança, a instrução sobre o telhado ficou 20 px acima da dica de pausa.
-- [ ] Publicar e conferir a revisão de Suzzara e as vozes da campanha. Ouvir a mixagem nos alto-falantes e repetir os pousos em celular físico.
+- [x] Publicar Suzzara e as vozes da campanha (`9a52815`, `20125e6`). A equipe conferiu 187 arquivos em produção e 81 caminhos que retornaram 404.
+- [x] Revisar Suffolk (`43e3932`). Os bosques acompanham as elevações e o capim varia entre as clareiras. O mapa mostra a aproximação em detalhe. Após o quarto portão, o piloto assume o avião alinhado a 300 m da pista, faz o arredondamento e reduz a potência após o toque. Quem arremete voa o circuito.
+- [x] Conferir os pousos no Chromium com toque emulado em 640 × 320 e 844 × 390. Do último portão até a parada, os pousos de primeira levaram 22,45 s e 22,68 s. A equipe também completou uma arremetida e retomou a campanha no Piave. O filme aprovado de três minutos mostra os quatro portões, o tiro, o bombardeio e o pouso.
+- [x] Verificar tipos, 919 testes em 82 arquivos e builds de produção e QA. O build normal de produção exclui 62 arquivos antigos pelo caminho completo. A conferência independente confirmou os 189 arquivos locais e as 11 referências de voz. As ferramentas de treino ficam fora da versão pública.
+- [ ] Conferir Suffolk em produção, ouvir a mixagem nos alto-falantes e repetir os pousos em celular físico.
 
 ---
 
@@ -390,4 +394,4 @@ A direção de arte do projeto segue o estilo **low-poly de alto contraste**:
 >
 > **Referências do Godot:** `e9fea17` (checkpoint do Piave), `74b039b` (reorganização) e `bba624b` (checkpoints para debug).
 >
-> **Navegador:** Verona–Ostiglia, abertura e trilha em produção. Suzzara e as vozes dos quatro capítulos passaram nos testes locais e aguardam publicação.
+> **Navegador:** Verona–Ostiglia, abertura, trilha, Suzzara e vozes dos quatro capítulos em produção. Suffolk (`43e3932`) passou nos 919 testes locais. Faltam a conferência pública e os testes em aparelho físico.
