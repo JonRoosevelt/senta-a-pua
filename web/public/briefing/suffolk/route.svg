@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 540 258" lang="pt-BR">
+  <title>Rota de Suffolk</title>
+  <desc>Na ida, siga da esquerda para a direita com o mar à esquerda. Após os quatro portões, ataque os painéis e o círculo. Após o portão de saída, você já estará na final. Pouse e pare na pista.</desc>
+  <defs>
+    <pattern id="grid" width="36" height="36" patternUnits="userSpaceOnUse"><path d="M36 0H0V36" fill="none" stroke="#58492d" opacity=".18"/></pattern>
+    <pattern id="checks" width="16" height="16" patternUnits="userSpaceOnUse"><path fill="#202c31" d="M0 0h8v8H0zM8 8h8v8H8z"/></pattern>
+    <g id="board" stroke="#382d23" stroke-width="2"><rect width="17" height="15" rx="1" fill="#fff3cd"/><circle cx="8.5" cy="7.5" r="4" fill="#a33725" stroke="none"/></g>
+  </defs>
+  <rect width="540" height="258" fill="#ded3ac"/>
+  <path fill="#326477" stroke="#fff1cd" stroke-width="6" d="M-5 75Q34 61 74 75T153 71T225 58T304 69T390 65T466 71T545 62V-5H-5Z"/>
+  <rect width="540" height="258" fill="url(#grid)"/>
+  <path fill="#b0b17a" opacity=".7" d="M0 110l41-15 52 13 43-21 49 15-23 42-46 26-28 66H0zM215 173l70-46 43 23-19 108H187zM463 87l77-13v184h-73z"/>
+  <path stroke="#453930" stroke-width="20" d="M15 133H113"/>
+  <path stroke="#fff2ce" stroke-width="3" stroke-dasharray="10 5" d="M18 133H109"/>
+  <path fill="none" stroke="#8f301f" stroke-width="5" d="M110 133H145L199 115 255 101 307 119 359 133H482"/>
+  <path stroke="#453930" stroke-width="20" d="M22 222H139"/>
+  <path stroke="#fff2ce" stroke-width="3" stroke-dasharray="10 5" d="M25 222H136"/>
+  <path fill="#8f301f" d="M151 222l20-10v8h41v4h-41v8z"/>
+  <path fill="#8f301f" d="M126 133l-14-9v18zM460 133l-13-9v18z"/>
+  <g stroke="#493620" stroke-width="3" fill="#f3bf43">
+    <circle cx="145" cy="133" r="18"/><circle cx="199" cy="115" r="18"/><circle cx="255" cy="101" r="18"/><circle cx="307" cy="119" r="18"/>
+    <circle cx="482" cy="133" r="17" fill="none" stroke-width="8"/><circle cx="482" cy="133" r="17" fill="none" stroke="#f3bf43" stroke-width="5"/>
+  </g>
+  <g transform="translate(351 81)">
+    <use href="#board"/><use href="#board" y="18"/><use href="#board" y="36"/><use href="#board" y="54"/><use href="#board" y="72"/><use href="#board" y="90"/>
+  </g>
+  <circle cx="425" cy="133" r="23" fill="#fff4d9" stroke="#982f20" stroke-width="4"/>
+  <circle cx="425" cy="133" r="20" fill="url(#checks)"/>
+  <g fill="#292923" font-family="sans-serif" font-weight="bold" font-size="21" text-anchor="middle">
+    <text x="109" y="40" fill="#fff6da">ATLÂNTICO</text>
+    <text x="64" y="110">PISTA</text>
+    <text x="145" y="140">1</text><text x="199" y="122">2</text><text x="255" y="108">3</text><text x="307" y="126">4</text>
+    <text x="360" y="44" fill="#fff6da">3 DE 6</text><text x="426" y="190">PUXE</text><text x="486" y="101">SAÍDA</text>
+    <text x="370" y="229">FINAL DIRETA · POUSE E PARE</text>
+  </g>
+</svg>

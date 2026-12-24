@@ -38,3 +38,22 @@ it.each([
   arrival.update(1, false);
   expect(title.hidden).toBe(true);
 });
+
+it('reveals only the runway canvas while the tower caption stays visible', () => {
+  const hud = document.createElement('div');
+  const canvas = document.createElement('canvas');
+  const radio = document.createElement('div');
+  radio.className = 'hud-radio is-visible';
+  hud.append(radio);
+  const arrival = new FlightArrival(hud, canvas);
+  arrival.start(null);
+  expect(canvas.style.opacity).toBe('0');
+  arrival.update(1, true);
+  expect(canvas.style.opacity).toBe('0');
+  arrival.update(0.06, false);
+  expect(Number(canvas.style.opacity)).toBeGreaterThan(0);
+  expect(hud.querySelector<HTMLElement>('.flight-place')!.hidden).toBe(true);
+  expect(radio.hidden).toBe(false);
+  arrival.update(0.5, false);
+  expect(canvas.style.opacity).toBe('');
+});

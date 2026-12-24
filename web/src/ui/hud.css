@@ -1331,6 +1331,12 @@ body.is-touch .hud-radio {
   padding: 4px 8px;
 }
 
+@media (max-width: 699px) {
+  body.is-touch .hud-state.is-suffolk-return {
+    top: 92px;
+  }
+}
+
 @media (min-width: 700px) {
   body.is-touch .hud-radio {
     left: calc(max(14px, env(safe-area-inset-left)) + 260px);
@@ -1755,6 +1761,13 @@ body.is-touch .hud-tip {
 
 body.is-touch .hud-tip.is-bomb-guidance {
   bottom: max(36px, calc(env(safe-area-inset-bottom) + 32px));
+}
+
+body.is-touch .is-suffolk-dive .hud-tip.is-bomb-guidance {
+  top: 92px;
+  bottom: auto;
+  left: max(14px, env(safe-area-inset-left));
+  transform: none;
 }
 
 body.is-touch .hud-tip:is(.is-bomb-guidance, .is-clearance-guidance) {

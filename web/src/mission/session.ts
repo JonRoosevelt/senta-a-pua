@@ -458,6 +458,7 @@ export class MissionSession {
     this.campaignBeforeReplay = null;
     refreshSaveRuntime(this.state, this.save, !this.previewMissions);
     this.state.mission.paused = false;
+    if (snapshot.mission_id === MISSION_ID_SUFFOLK) this.state.save.lastWriteOk = null;
     if (snapshot.mission_id === MISSION_ID_SUFFOLK && snapshot.checkpoint_id === 'suffolk_takeoff' &&
         snapshot.progress?.phase === 'SUFFOLK_FINAL') {
       this.launchSuffolk();
@@ -908,7 +909,8 @@ export class MissionSession {
     const restorePhase = isFlightRestore
       ? suffolkPhaseFromState(pendingSnapshot?.progress?.phase) ?? 'TAKEOFF'
       : null;
-    if (!isFlightRestore) startMission(this.state);
+    if (m.screen === 'out_of_ordnance') this.suffolk.resetTraining(this.state);
+    else if (!isFlightRestore) startMission(this.state);
     m.screen = 'mission';
     m.paused = false;
     this.suffolk.start(this.state, this.save, {

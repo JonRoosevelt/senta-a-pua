@@ -132,7 +132,7 @@ describe('mission selection', () => {
     ['suffolk', 'suffolk_takeoff', 'TREINAMENTO · SUFFOLK FIELD'],
     ['piave', 'takeoff', 'MISSÃO 01 · PONTE DO PIAVE'],
     ['segunda', 'segunda_takeoff', 'MISSÃO 02 · A SEGUNDA PASSAGEM'],
-  ] as const)('opens %s briefing and starts at %s on a clean Preview', (chapter, checkpoint, story) => {
+  ] as const)('opens %s briefing and starts at %s on a clean Preview', async (chapter, checkpoint, story) => {
     vi.stubEnv('BASE_URL', './');
     const base = document.createElement('base');
     base.href = 'https://example.test/game/';
@@ -153,6 +153,7 @@ describe('mission selection', () => {
     expect(briefing.style.getPropertyValue('--chapter-art')).toBe(expectedArt);
     expect(ui.button('.chapter-loading').hidden).toBe(false);
     ui.button('.cutscene-plate.is-active').dispatchEvent(new Event(chapter === 'suffolk' ? 'error' : 'load'));
+    await Promise.resolve();
     expect(ui.button('.chapter-loading').hidden).toBe(true);
     ui.click('[data-action="cutscene-skip"]');
     if (chapter === 'segunda') ui.click('[data-action="cutscene-skip"]');

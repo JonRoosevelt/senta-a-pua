@@ -82,12 +82,18 @@ it.each([
   ['qa', '?gym=lab&exercise=suzzara', false],
   ['qa', '?debug=1&gym=lab&exercise=suzzara', true],
   ['production', '?debug=1&gym=lab&exercise=suzzara&preview=1', false],
-])('gates the Suzzara exercise in %s for %s', async (mode, query, enabled) => {
+])('gates the two chapter exercises independently in %s for %s', async (mode, query, enabled) => {
   vi.stubEnv('DEV', mode === 'development');
   vi.stubEnv('MODE', mode);
   vi.stubEnv('VITE_QA', '1');
   history.replaceState(null, '', '/' + query);
   const gate = await import('../src/debug/gate.ts');
   expect(gate.SUZZARA_GYM).toBe(enabled);
+  expect(gate.SUFFOLK_GYM).toBe(false);
+  history.replaceState(null, '', '/' + query.replace('suzzara', 'suffolk'));
+  vi.resetModules();
+  const suffolk = await import('../src/debug/gate.ts');
+  expect(suffolk.SUFFOLK_GYM).toBe(enabled);
+  expect(suffolk.SUZZARA_GYM).toBe(false);
   if (enabled) expect(gate.LAB_ACTIVE).toBe(true);
 });

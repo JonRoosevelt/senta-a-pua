@@ -118,7 +118,7 @@ export interface SuffolkRadioLine {
 export const SUFFOLK_RADIO_LINES: Readonly<Record<SuffolkRadioId, SuffolkRadioLine>> = {
   suf_takeoff: {
     id: 'suf_takeoff',
-    speaker: CAST.instructor.name,
+    speaker: CAST.tower.name,
     text: 'Torre Suffolk para Pê quarenta e sete. Pista livre! Aplique potência progressiva, segure o eixo e decole com firmeza.',
     durationSec: 8.272,
   },

@@ -238,7 +238,9 @@ export class PoValleyWorldScene {
     const view = new THREE.Frustum();
     const projection = new THREE.Matrix4();
     this.scene.onBeforeRender = (renderer, _scene, camera) => {
-      const active = this.piaveRoot.visible ? batches : this.segundaWorld?.group.visible ? this.segundaWorld.sceneryBatches : null;
+      const active = this.piaveRoot.visible ? batches
+        : this.suffolkWorld?.group.visible ? this.suffolkWorld.sceneryBatches
+        : this.segundaWorld?.group.visible ? this.segundaWorld.sceneryBatches : null;
       if (!active?.length) return;
       view.setFromProjectionMatrix(projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
       const shadow = this.sunLight.shadow;

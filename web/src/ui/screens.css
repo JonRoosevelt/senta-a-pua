@@ -288,6 +288,7 @@
 /* ---------- Briefing Cutscene & Compact Card (Wave 5) ---------- */
 
 .briefing-save-warning {
+  flex-shrink: 0;
   background: #291b10;
   color: #ffda87;
   padding: 6px 12px;
@@ -456,9 +457,9 @@
   transform: scale(var(--kb-from-scale, 1)) translate3d(var(--kb-from-x, 0%), var(--kb-from-y, 0%), 0);
 }
 
+.screen--briefing [data-slide="0"] .cutscene-plate,
 [data-slide-id^="intro_"] .cutscene-plate,
-[data-slide-id^="prologue_brief_"] .cutscene-plate,
-[data-slide-id="suffolk_brief_01"] .cutscene-plate {
+[data-slide-id^="prologue_brief_"] .cutscene-plate {
   transition: none;
 }
 
@@ -1711,6 +1712,7 @@
   background: #0d1115;
 }
 
+.screen--briefing.is-visible,
 .screen--flashback.is-visible {
   display: flex;
   animation: none;
@@ -1934,7 +1936,10 @@
 /* ---------- Suffolk tutorial debrief ---------- */
 
 .tutorial-debrief-card {
-  max-width: 760px;
+  display: flex;
+  flex-direction: column;
+  max-height: 100%;
+  max-width: 930px;
 }
 
 .tutorial-learned {
@@ -2614,7 +2619,7 @@
 }
 
 .screen--briefing:not(.is-cutscene), .chapter-loading {
-  background: linear-gradient(90deg, #081f32ef 20%, transparent 65%), var(--chapter-art) center/cover;
+  background: linear-gradient(90deg, #081f32ef 20%, transparent 65%), var(--chapter-art) center/cover #0d1115;
 }
 
 .briefing-cutscene:has(.chapter-loading:not([hidden])) .cutscene-stamp {
@@ -2636,6 +2641,10 @@
   flex-direction: column;
   justify-content: center;
   gap: 2dvh;
+}
+
+.chapter-loading.is-apron > * {
+  opacity: 0;
 }
 
 .chapter-loading img { width: min(14vw, 20dvh); }
@@ -2673,4 +2682,163 @@
   .chapter-loading img { width: 14dvh; }
   .chapter-loading strong { width: 45%; }
   .menu-header-row .menu-emblem { width: 16dvh; margin-bottom: 0; }
+}
+
+.screen--suffolk .cutscene-plate {
+  transition: none;
+}
+
+[data-slide-id="suffolk_brief_01"] .cutscene-stage {
+  container-type: size;
+}
+
+[data-slide-id="suffolk_brief_01"] .cutscene-art {
+  inset: 50% auto auto 50%;
+  width: max(100cqw, 100cqh * 1672 / 941);
+  aspect-ratio: 1672 / 941;
+  transform: translate(-50%, -50%);
+}
+
+.suffolk-hand {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  clip-path: inset(42% 62% 8% 0);
+}
+
+.screen--suffolk .cutscene-caption {
+  display: block;
+  overflow: visible;
+  font-size: clamp(14px, 2.2vw, 20px);
+}
+
+.screen--suffolk .cutscene-caption:not(:empty)::before {
+  content: attr(aria-label) ' · ';
+  color: #ffda79;
+}
+
+.screen--briefing .is-tactical-plate:has(> .briefing-save-warning:not([hidden])) .cutscene-stage {
+  top: calc(106px + env(safe-area-inset-top));
+}
+
+.screen--suffolk .briefing-card-emblem {
+  position: static;
+  float: right;
+  margin-left: 12px;
+}
+
+.screen--suffolk .briefing-header-row {
+  padding-right: 0;
+}
+
+.screen--suffolk-debrief.is-visible {
+  animation: none;
+  background: #0d1115;
+  padding: max(8px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+    max(8px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+}
+
+.suffolk-report {
+  display: flex;
+  min-height: 0;
+  gap: 16px;
+  margin-top: 12px;
+}
+
+.suffolk-pencil {
+  width: 32%;
+  min-height: 0;
+  object-fit: contain;
+  object-position: center top;
+}
+
+.suffolk-results {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  touch-action: pan-y;
+}
+
+.suffolk-results .debrief-table {
+  grid-template-columns: 1fr;
+  margin-top: 0;
+}
+
+.suffolk-results .tutorial-learned {
+  max-height: none;
+}
+
+@media (orientation: landscape) and (max-height: 480px) {
+  .screen--suffolk .cutscene-tactical-key h2 {
+    display: none;
+  }
+
+  .screen--suffolk .cutscene-tactical-key {
+    font: 14px/1.18 sans-serif;
+    padding: 5px 7px;
+  }
+
+  .screen--suffolk .is-tactical-plate .cutscene-stage {
+    bottom: calc(max(16px, env(safe-area-inset-bottom)) + 90px);
+    grid-template-columns: minmax(0, 1fr) clamp(242px, 38vw, 310px);
+    gap: 8px;
+  }
+
+  .screen--suffolk .cutscene-caption {
+    font-size: 14px;
+  }
+
+  .tutorial-debrief-card {
+    height: 100%;
+    padding: 6px clamp(6px, 2vw - 7px, 10px);
+  }
+
+  .tutorial-debrief-card .debrief-heading {
+    font-size: clamp(19px, 3.2vw, 28px);
+    margin: 0;
+  }
+
+  .tutorial-debrief-card .screen-subtitle {
+    display: none;
+  }
+
+  .tutorial-debrief-card .debrief-header {
+    min-height: clamp(64px, 26vh - 19px, 82px);
+  }
+
+  .tutorial-debrief-card .debrief-pilot-badge {
+    font-size: 10px;
+    letter-spacing: normal;
+  }
+
+  .suffolk-report {
+    flex: 1;
+    gap: clamp(12px, 2vw, 16px);
+    margin-top: 5px;
+  }
+
+  .suffolk-pencil {
+    width: clamp(156px, 30vw - 36px, 216px);
+  }
+
+  .suffolk-results .debrief-table {
+    font-size: 12px;
+    gap: 3px;
+  }
+
+  .suffolk-results .debrief-label {
+    letter-spacing: normal;
+  }
+
+  .tutorial-debrief-card .screen-btn {
+    min-height: 44px;
+    padding-block: 6px;
+  }
+}
+
+@media (max-width: 560px), (max-height: 300px) {
+  .suffolk-pencil {
+    display: none;
+  }
 }

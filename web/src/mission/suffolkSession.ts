@@ -21,6 +21,7 @@ import {
   reportObjective,
   restoreObjectives,
   saveCheckpoint,
+  saveRecoveryText,
 } from './campaign.ts';
 import { MISSION_ID_SUFFOLK } from './catalog.ts';
 import { SUFFOLK_FINAL_ENTRY_Z, SUFFOLK_RETURN } from './campaignRunways.ts';
@@ -81,7 +82,7 @@ export const SUFFOLK_LEARNED: ReadonlyArray<string> = [
   'Curvas inclinadas com o nariz no horizonte e recuperação antes do próximo portão',
   'Rajadas curtas de .50 cal corrigindo pelo traçante',
   'Bomba de 500 lb no círculo quadriculado com recuperação acima da altitude mínima',
-  'Retorno pelo portão de liberação e disciplina de formação',
+  'Entrada na final após o último portão',
 ];
 
 export type SuffolkSimEvent =
@@ -162,7 +163,6 @@ export class SuffolkRuntime {
 
   private save: SaveManager | null = null;
   private checkpoint: SaveSnapshotV1 | null = null;
-  private finalSaved = false;
   private rng: Rng = createRng(19440812);
   private fireLatch = true;
   private bombLatch = true;
@@ -226,16 +226,24 @@ export class SuffolkRuntime {
 
   private spawnPlayer(state: GameState, phase: SuffolkPhase): void {
     const player = state.player;
+    player.health = player.maxHealth;
+    player.ammo = player.maxAmmo;
+    this.combat.bombsRemaining = BOMB_CONFIG.count;
+    player.isDead = false;
+    player.propAngle = 0;
+    this.positionPlayer(state, phase);
+  }
+
+  private positionPlayer(state: GameState, phase: SuffolkPhase): void {
+    const player = state.player;
     const spawn = suffolkPhaseSpawn(phase);
     const pos = { x: spawn.x, y: spawn.y, z: spawn.z };
     copyVec(player.pos, pos);
-    copyVec(player.prevPos, pos);
     const final = phase === 'FINAL' ? SUFFOLK_RETURN.final : null;
     const rot = final
       ? { x: final.pitch, y: SUFFOLK_RETURN.runway.headingDeg, z: 0 }
       : { x: 0, y: SUFFOLK_CONFIG.spawnYawDeg, z: 0 };
     copyVec(player.rotationDeg, rot);
-    copyVec(player.prevRotationDeg, rot);
     const yawRad = rot.y * DEG_TO_RAD;
     const pitchRad = rot.x * DEG_TO_RAD;
     const fwdX = -Math.sin(yawRad);
@@ -252,19 +260,13 @@ export class SuffolkRuntime {
     player.altitudeAgl = spawn.airborne
       ? Math.max(0, pos.y - FLIGHT_CONFIG.wheelHeight - Math.max(STEP_GROUND_Y, suffolkGroundHeight(pos.x, pos.z)))
       : 0;
-    player.health = player.maxHealth;
-    player.ammo = player.maxAmmo;
-    this.combat.bombsRemaining = BOMB_CONFIG.count;
-    player.isDead = false;
     player.isOnGround = !spawn.airborne;
     player.takeoffMode = !spawn.airborne;
     player.crashGraceTimer = spawn.airborne && !final ? FLIGHT_CONFIG.crashGraceSeconds : 0;
     player.pitchRate = 0;
     player.rollRate = 0;
     player.lookYawDeg = 0;
-    player.prevLookYawDeg = 0;
-    player.propAngle = 0;
-    player.prevPropAngle = 0;
+    snapshotPlayerPrevious(player);
     if (final) this.flow.landing = { phase: 'final', circuitLeg: 0 };
     if (final || phase === 'TAKEOFF') this.runwaySpawnRevision += 1;
   }
@@ -284,7 +286,11 @@ export class SuffolkRuntime {
       health: this.combat.panels.map(p => p.health) } };
     this.checkpoint = buildSnapshot(state, getChapterCheckpointById('suffolk_takeoff')!, this.save.nowSeconds(), progress);
     this.checkpoint.flags = flags;
-    return saveCheckpoint(state, this.save, 'suffolk_takeoff', progress, { flags });
+    const saved = saveCheckpoint(state, this.save, 'suffolk_takeoff', progress, { flags });
+    if (!saved && state.mission.campaignStarted && phase !== 'DEBRIEF') {
+      showSuffolkBanner(this.flow, 'FALHA AO SALVAR', saveRecoveryText(state.save));
+    }
+    return saved;
   }
 
   private restoreWeapons(state: GameState, snapshot: SaveSnapshotV1 | null): void {
@@ -298,6 +304,14 @@ export class SuffolkRuntime {
       this.lastRadioSerial = this.flow.radioSerial;
       this.emit({ type: 'radio', id: this.flow.radio?.id ?? '', serial: this.flow.radioSerial });
     }
+  }
+
+  resetTraining(state: GameState): void {
+    const m = state.mission;
+    // Each completed objective contributes one point, including in v1 saves.
+    m.score = Math.max(0, m.score - m.objectives.completed.length);
+    m.deathsAtCheckpoint = 0;
+    initObjectives(state);
   }
 
   start(state: GameState, save: SaveManager, options: SuffolkStartOptions = {}): void {
@@ -318,14 +332,13 @@ export class SuffolkRuntime {
     this.checkpoint = snapshot;
     if (snapshot) restoreObjectives(state, snapshot.objectives);
     const restorePhase = options.restorePhase ?? 'TAKEOFF';
-    this.finalSaved = Boolean(snapshot && restorePhase === 'FINAL');
     resetSuffolkFlowState(this.flow, restorePhase);
     setChapter(state, MISSION_ID_SUFFOLK);
 
     this.spawnPlayer(state, restorePhase);
     this.restoreWeapons(state, snapshot);
     if (snapshot && !this.hasEnoughOrdnance(state.player.ammo)) {
-      initObjectives(state);
+      this.resetTraining(state);
       this.start(state, save, { writeSave: false });
       return;
     }
@@ -349,16 +362,19 @@ export class SuffolkRuntime {
     }
     const banner = SUFFOLK_BANNERS[restorePhase];
     if (banner && banner.text.length > 0) showSuffolkBanner(this.flow, banner.title, banner.text);
-    const cue = restorePhase === 'TAKEOFF' ? 'suf_takeoff' : phaseCueId(restorePhase);
-    if (cue && !this.flow.cuesPlayed[cue]) {
+    this.playPhaseCue();
+    if (options.writeSave !== false && !snapshot) {
+      this.writeSave(state, restorePhase);
+    }
+  }
+
+  private playPhaseCue(): void {
+    const cue = phaseCueId(this.flow.phase);
+    if (cue && !this.flow.radio) {
       playSuffolkRadio(this.flow, SUFFOLK_RADIO_LINES[cue]);
       this.flow.cuesPlayed[cue] = true;
     }
     this.flushRadioEvent();
-    if (options.writeSave !== false && !snapshot) {
-      const saved = this.writeSave(state, restorePhase);
-      if (restorePhase === 'FINAL') this.finalSaved = saved;
-    }
   }
 
   crashPlayer(state: GameState): void {
@@ -381,7 +397,7 @@ export class SuffolkRuntime {
     this.emit({ type: 'player_crash' });
     this.emit({ type: 'radio_stop' });
     checkpointDeath(state);
-    if (m.campaignStarted && this.save && (this.flow.phase !== 'FINAL' || this.finalSaved)) {
+    if (m.campaignStarted && this.save) {
       persistDeathState(state, this.save);
     }
     this.respawnTimerSec = SUFFOLK_CONFIG.respawnDelaySec;
@@ -402,7 +418,9 @@ export class SuffolkRuntime {
       const saved = suffolkPhaseFromState(snapshot?.progress?.phase);
       const phase = saved === 'DEBRIEF' ? 'CLEARANCE' : saved ?? 'TAKEOFF';
       resetSuffolkCombatState(this.combat);
+      const serial = this.flow.radioSerial;
       resetSuffolkFlowState(this.flow, phase);
+      this.flow.radioSerial = serial;
       this.lastPanelsDestroyed = 0;
       this.bombObjectiveReported = false;
       this.spawnPlayer(state, phase);
@@ -410,7 +428,6 @@ export class SuffolkRuntime {
       this.applyState(state, phase);
     }
     this.dustPending = null;
-    this.lastRadioSerial = this.flow.radioSerial;
     snapshotPlayerPrevious(state.player);
     showSuffolkBanner(this.flow, 'CHECKPOINT', SUFFOLK_BANNERS[this.flow.phase].text);
   }
@@ -425,10 +442,13 @@ export class SuffolkRuntime {
       return;
     }
     this.restoreCheckpoint(state);
+    this.lastRadioSerial = this.flow.radioSerial;
   }
 
   restartCheckpointFromSaved(state: GameState): void {
-    if (!state.player.isDead) this.restoreCheckpoint(state);
+    if (state.player.isDead) return;
+    this.restoreCheckpoint(state);
+    this.playPhaseCue();
   }
 
   restartPhaseSpawn(state: GameState): void {
@@ -608,8 +628,10 @@ export class SuffolkRuntime {
       }
       this.applyState(state, next);
       if (next === 'FINAL') {
-        clearSuffolkProjectiles(this.combat);
         m.deathsAtCheckpoint = 0;
+        clearSuffolkProjectiles(this.combat);
+        this.suppressHeldInput();
+        this.positionPlayer(state, next);
       }
       if (next === 'DEBRIEF') {
         this.debrief = this.buildDebrief(state, true);
@@ -622,7 +644,6 @@ export class SuffolkRuntime {
         this.emit({ type: 'mission_complete' });
       }
       const saved = this.writeSave(state, next);
-      if (next === 'FINAL') this.finalSaved = saved;
       if (saved && next !== 'DEBRIEF' && this.flow.banner?.title !== 'BOMBARDEO') {
         showSuffolkBanner(this.flow, 'Checkpoint', '', CHECKPOINT_NOTICE_SEC);
       }

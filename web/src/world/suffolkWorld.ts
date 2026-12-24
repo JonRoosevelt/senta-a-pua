@@ -1,18 +1,27 @@
+import { SUFFOLK_CONFIG } from '../mission/suffolkConfig.ts';
+import { SimplexNoise } from 'three/examples/jsm/math/SimplexNoise.js';
+import { preparePiaveBatch } from './piaveStatic.ts';
 import { landscapeBatch } from './landscape.ts';
 import * as THREE from 'three';
 import { applyRunwayPaint, type MarkingRect } from './runwayPaint.ts';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { AssetLoader, InstancedAssetTransform } from '../render/assetLoader.ts';
 import { createFlagpolesGroup, createSentaAPuaPlaque } from './airfieldFlags.ts';
-import { SUFFOLK_LAYOUT, shoreX, sampleSuffolkHeight, THEATRE_ATMOSPHERE } from './theatreHeights.ts';
+import {
+  SUFFOLK_LAYOUT, shoreX, sampleSuffolkHeight, suffolkRangeEdge, suffolkFarmhouses, suffolkFarmDistance,
+} from './theatreHeights.ts';
 import { applyValleyMist, applyValleyMistToObject } from './valleyMist.ts';
 
 const SUFFOLK_TERRAIN_SIZE = 7200;
 const SUFFOLK_TERRAIN_SEGMENTS = 320;
 const SUFFOLK_TERRAIN_STEP = SUFFOLK_TERRAIN_SIZE / SUFFOLK_TERRAIN_SEGMENTS;
-const SUFFOLK_TERRAIN_Z_OFFSET = 1400;
+const SUFFOLK_TERRAIN_Z_OFFSET = 2300;
 const SUFFOLK_TERRAIN_HALF = SUFFOLK_TERRAIN_SIZE * 0.5;
-const SUFFOLK_INLAND_COLUMNS = 22;
+const SUFFOLK_COAST_COLUMNS = 182; // X 495, beyond the easternmost beach.
+const SUFFOLK_FAR_ROWS = 84;
+const SUFFOLK_FAR_STEP = 120;
+const SUFFOLK_HALF_LENGTH = SUFFOLK_TERRAIN_HALF + SUFFOLK_FAR_ROWS * SUFFOLK_FAR_STEP;
+const SUFFOLK_INLAND_COLUMNS = 30;
 const SUFFOLK_INLAND_STEP = 300;
 
 export type NavRingState = 'active' | 'passed' | 'upcoming';
@@ -29,6 +38,7 @@ export interface SuffolkEcologicalCounts {
 
 export interface SuffolkWorld {
   readonly group: THREE.Group;
+  readonly sceneryBatches: ReturnType<typeof preparePiaveBatch>[];
   readonly terrainMesh: THREE.Mesh;
   readonly oceanMesh: THREE.Mesh;
   readonly runwayMesh: THREE.Mesh;
@@ -56,20 +66,28 @@ function terrainGridX(ix: number): number {
   return -SUFFOLK_TERRAIN_HALF + ix * (ix < 0 ? SUFFOLK_INLAND_STEP : SUFFOLK_TERRAIN_STEP);
 }
 
+function terrainGridZ(iz: number): number {
+  const core = THREE.MathUtils.clamp(iz, 0, SUFFOLK_TERRAIN_SEGMENTS);
+  return SUFFOLK_TERRAIN_Z_OFFSET - SUFFOLK_TERRAIN_HALF
+    + core * SUFFOLK_TERRAIN_STEP + (iz - core) * SUFFOLK_FAR_STEP;
+}
+
 function gridVertexY(ix: number, iz: number): number {
-  const vz = -SUFFOLK_TERRAIN_HALF + SUFFOLK_TERRAIN_Z_OFFSET + iz * SUFFOLK_TERRAIN_STEP;
-  return sampleSuffolkHeight(terrainGridX(ix), vz);
+  return sampleSuffolkHeight(terrainGridX(ix), terrainGridZ(iz));
 }
 
 export function sampleSuffolkVisualY(x: number, z: number): number {
   const dx = x + SUFFOLK_TERRAIN_HALF;
   const fx = dx / (dx < 0 ? SUFFOLK_INLAND_STEP : SUFFOLK_TERRAIN_STEP);
-  const fz = (z + SUFFOLK_TERRAIN_HALF - SUFFOLK_TERRAIN_Z_OFFSET) / SUFFOLK_TERRAIN_STEP;
-  if (fx < -SUFFOLK_INLAND_COLUMNS || fx >= SUFFOLK_TERRAIN_SEGMENTS || fz < 0 || fz >= SUFFOLK_TERRAIN_SEGMENTS) {
+  const dz = z - terrainGridZ(0);
+  const core = THREE.MathUtils.clamp(dz, 0, SUFFOLK_TERRAIN_SIZE);
+  const fz = core / SUFFOLK_TERRAIN_STEP + (dz - core) / SUFFOLK_FAR_STEP;
+  const lastRow = SUFFOLK_TERRAIN_SEGMENTS + SUFFOLK_FAR_ROWS;
+  if (fx < -SUFFOLK_INLAND_COLUMNS || fx > SUFFOLK_COAST_COLUMNS || fz < -SUFFOLK_FAR_ROWS || fz > lastRow) {
     return sampleSuffolkHeight(x, z);
   }
-  const ix = Math.floor(fx);
-  const iz = Math.floor(fz);
+  const ix = Math.min(Math.floor(fx), SUFFOLK_COAST_COLUMNS - 1);
+  const iz = Math.min(Math.floor(fz), lastRow - 1);
   const u = fx - ix;
   const v = fz - iz;
 
@@ -136,82 +154,69 @@ function pushColoredBox(
   target.push(colorGeo(box, hex));
 }
 
-function createSuffolkTerrain(): THREE.Mesh {
-  const columns = SUFFOLK_TERRAIN_SEGMENTS + SUFFOLK_INLAND_COLUMNS;
-  const geo = new THREE.PlaneGeometry(
-    1,
-    SUFFOLK_TERRAIN_SIZE,
-    columns,
-    SUFFOLK_TERRAIN_SEGMENTS,
-  );
-  geo.rotateX(-Math.PI / 2);
+const meadow = new SimplexNoise({ random: seededRand(1944) });
 
+function pineCover(x: number, z: number, y: number): number {
+  const canopy = meadow.noise(x / 590, z / 590)
+    + 0.53 * meadow.noise(z / 246, x / 246)
+    + 0.22 * meadow.noise(x / 105, z / 105);
+  return THREE.MathUtils.smoothstep(canopy + Math.min(y / 48, 0.46), -0.57, 0.82);
+}
+
+function createSuffolkTerrain(): THREE.Mesh {
+  const columns = SUFFOLK_COAST_COLUMNS + SUFFOLK_INLAND_COLUMNS;
+  const rows = SUFFOLK_TERRAIN_SEGMENTS + 2 * SUFFOLK_FAR_ROWS;
+  const geo = new THREE.PlaneGeometry(1, 1, columns, rows);
   const pos = geo.attributes.position!;
   const colors = new Float32Array(pos.count * 3);
   const cSand = new THREE.Color(0xe5c898);
-  const cBeach = new THREE.Color(0xefe2bf);
+  const cBeach = new THREE.Color(0xffe6b9);
+  const cStraw = new THREE.Color(0xc7aa60);
+  const cRange = new THREE.Color(0xaaa9a1);
+  const rowZ = SUFFOLK_CONFIG.gunneryTargets[0]!.z;
   const cScrub = new THREE.Color(0x67944c);
-  const cPineFloor = new THREE.Color(0x4c7a42);
+  const cPineFloor = new THREE.Color(0x294729);
   const cSeabed = new THREE.Color(0xe3cc9c);
-  const cHedgerow = new THREE.Color(0x355c33);
-  // Long Island late-summer farm parcels: meadow, pasture, pine edge, fallow, oats, dark woods.
-  const fieldPalette = [
-    new THREE.Color(0x6f9a4c),
-    new THREE.Color(0x5c8a44),
-    new THREE.Color(0x7fa957),
-    new THREE.Color(0x4a7440),
-    new THREE.Color(0x9ca866),
-    new THREE.Color(0xb8a66b),
-    new THREE.Color(0x42693b),
-    new THREE.Color(0x648f49),
-  ];
-  const fieldCos = Math.cos(0.38);
-  const fieldSin = Math.sin(0.38);
-  const FIELD_CELL = 185;
+  const cMeadow = new THREE.Color(0x96a64e);
+  const cHeather = new THREE.Color(0x536e32);
+  const cOchre = new THREE.Color(0xb28e55);
   const tmp = new THREE.Color();
 
   for (let i = 0; i < pos.count; i += 1) {
     const x = terrainGridX(i % (columns + 1) - SUFFOLK_INLAND_COLUMNS);
-    const z = pos.getZ(i) + SUFFOLK_TERRAIN_Z_OFFSET;
+    const z = terrainGridZ(Math.floor(i / (columns + 1)) - SUFFOLK_FAR_ROWS);
     pos.setX(i, x);
     pos.setZ(i, z);
     const y = sampleSuffolkHeight(x, z);
     pos.setY(i, y);
 
-    const hash = Math.abs(Math.sin(x * 0.0137 + z * 0.0193) * 43758.5453) % 1;
-    const inAirfield = Math.abs(x) <= 215 && z >= -890 && z <= 340;
-    const inRange = x >= -255 && x <= 195 && z >= 2460 && z <= 3640;
-
     const inland = shoreX(z) - x;
-    if (inland <= 0) {
-      tmp.copy(cSeabed);
-    } else if (inland <= 53 + hash * 14) {
-      const t = 1 - THREE.MathUtils.smoothstep(inland, 5, 58);
-      tmp.copy(cSand).lerp(cBeach, t);
-    } else if (inAirfield || inRange) {
-      tmp.copy(cSand).lerp(cScrub, inRange ? 0.18 + hash * 0.14 : 0.49 + hash * 0.38);
-    } else {
-      const u = x * fieldCos + z * fieldSin;
-      const v = -x * fieldSin + z * fieldCos;
-      const iu = Math.floor(u / FIELD_CELL);
-      const iv = Math.floor(v / FIELD_CELL);
-      const cellHash = Math.abs(Math.sin(iu * 127.1 + iv * 311.7) * 43758.5453) % 1;
-      const fieldIdx = Math.floor(cellHash * fieldPalette.length) % fieldPalette.length;
-      tmp.copy(fieldPalette[fieldIdx]!);
-      tmp.lerp(cPineFloor, hash * 0.16);
-      const fu = u / FIELD_CELL - iu;
-      const fv = v / FIELD_CELL - iv;
-      const edgeDist = Math.min(fu, 1 - fu, fv, 1 - fv) * FIELD_CELL;
-      const hedgeMix = (1 - THREE.MathUtils.smoothstep(edgeDist, 4, 26)) * (0.35 + cellHash * 0.35);
-      tmp.lerp(cHedgerow, hedgeMix);
-      const woodland = THREE.MathUtils.smoothstep(-x, 1450, 2850);
-      tmp.lerp(cHedgerow, woodland * (0.68 + cellHash * 0.24));
-    }
+    const edge = suffolkRangeEdge(x, z);
+    const straw = 0.5 + 0.32 * meadow.noise(x / 320 + 17, z / 320)
+      + 0.18 * meadow.noise(z / 130, x / 130 + y / 30);
+    const distant = THREE.MathUtils.smoothstep(Math.max(Math.abs(z - SUFFOLK_TERRAIN_Z_OFFSET) - 2550, -x), 480, 1950);
+    const dry = THREE.MathUtils.lerp(straw, 0.42, distant);
+    const cover = THREE.MathUtils.lerp(pineCover(x, z, y), 0.63 + 0.13 * meadow.noise(x / 1550, z / 1550), distant);
+    const apron = Math.hypot(x / 232, (z + 260) / 760);
+    tmp.copy(cScrub).lerp(cMeadow, dry).lerp(cStraw, dry * dry * 0.68);
+    tmp.lerp(cHeather, cover).lerp(cPineFloor, cover * cover * 0.94);
+    tmp.lerp(cStraw, (1 - THREE.MathUtils.smoothstep(apron, 0.72, 1.22)) * (0.46 + dry * 0.36));
 
-    const jitter = 0.94 + hash * 0.12;
-    colors[i * 3] = Math.min(1, tmp.r * jitter);
-    colors[i * 3 + 1] = Math.min(1, tmp.g * jitter);
-    colors[i * 3 + 2] = Math.min(1, tmp.b * jitter);
+    tmp.lerp(cStraw, 0.86 * (1 - THREE.MathUtils.smoothstep(suffolkFarmDistance(x, z), 26, 66 + dry * 33)));
+
+    if (edge < 56) {
+      const behind = THREE.MathUtils.smoothstep(z - rowZ, 0, 18)
+        * (1 - THREE.MathUtils.smoothstep(z - rowZ, 65, 155));
+      tmp.lerp(cStraw, 1 - THREE.MathUtils.smoothstep(edge, 0, 56));
+      tmp.lerp(cOchre, THREE.MathUtils.smoothstep(y, 0, 6) * (1 - THREE.MathUtils.smoothstep(edge, 0, 28)));
+      tmp.lerp(cSand, (1 - THREE.MathUtils.smoothstep(edge, -62, 4)) * (0.68 + dry * 0.32));
+      tmp.lerp(cRange, behind * (1 - THREE.MathUtils.smoothstep(Math.abs(x), 94, 148)));
+    }
+    tmp.lerp(cStraw, 1 - THREE.MathUtils.smoothstep(inland, 52, 94 + dry * 48));
+    tmp.lerp(cSand, 1 - THREE.MathUtils.smoothstep(inland, 26, 54 + dry * 33));
+    tmp.lerp(cBeach, 1 - THREE.MathUtils.smoothstep(inland, 5, 37));
+    tmp.lerp(cSeabed, 1 - THREE.MathUtils.smoothstep(inland, -18, 0));
+    tmp.toArray(colors, i * 3);
   }
 
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
@@ -221,7 +226,6 @@ function createSuffolkTerrain(): THREE.Mesh {
     vertexColors: true,
     roughness: 0.92,
     metalness: 0.0,
-    flatShading: true,
   });
   applyValleyMist(mat);
 
@@ -233,37 +237,42 @@ function createSuffolkTerrain(): THREE.Mesh {
 }
 
 function createAtlanticOcean(): { mesh: THREE.Mesh; uTime: { value: number } } {
-  const width = 4600;
-  const length = 8400;
-  const geo = new THREE.PlaneGeometry(width, length, 1, 1200);
+  const width = 12600;
+  const length = 2 * SUFFOLK_HALF_LENGTH;
+  const geo = new THREE.PlaneGeometry(width, length, 1, Math.ceil(length / 7));
   geo.rotateX(-Math.PI / 2);
   geo.translate(width * 0.5, 0.02, SUFFOLK_TERRAIN_Z_OFFSET);
   const pos = geo.attributes.position!;
   for (let i = 0; i < pos.count; i++) {
-    pos.setX(i, pos.getX(i) + shoreX(pos.getZ(i)) - 16);
+    const z = pos.getZ(i);
+    // Coarse terrain chords can cut inland across a bend in the surf.
+    const overlap = Math.abs(z - SUFFOLK_TERRAIN_Z_OFFSET) > SUFFOLK_TERRAIN_HALF ? 136 : 40;
+    pos.setX(i, pos.getX(i) + shoreX(z) - overlap);
+    geo.attributes.uv!.setX(i, (i % 2) * width - overlap);
   }
   geo.computeVertexNormals();
 
   const uTime = { value: 0 };
-  const preset = THEATRE_ATMOSPHERE.suffolk;
   const mat = new THREE.ShaderMaterial({
+    fog: true,
     uniforms: {
+      ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog),
       uTime,
-      uShallowColor: { value: new THREE.Color(0x73c6c1) },
-      uDeepColor: { value: new THREE.Color(0x08518c) },
+      uShallowColor: { value: new THREE.Color(0x48c5be) },
+      uDeepColor: { value: new THREE.Color(0x07548b) },
       uSurfColor: { value: new THREE.Color(0xf5f6f2) },
-      uFogColor: { value: new THREE.Color(preset.fogColor) },
-      uFogNear: { value: preset.fogNear },
-      uFogFar: { value: preset.fogFar },
     },
     vertexShader: /* glsl */ `
+      #include <fog_pars_vertex>
       varying vec3 vWorldPos;
       varying float vDepth;
       void main() {
         vec4 wp = modelMatrix * vec4(position, 1.0);
         vWorldPos = wp.xyz;
-        vDepth = uv.x * ${width.toFixed(1)} - 16.0;
-        gl_Position = projectionMatrix * viewMatrix * wp;
+        vDepth = uv.x;
+        vec4 mvPosition = viewMatrix * wp;
+        gl_Position = projectionMatrix * mvPosition;
+        #include <fog_vertex>
       }
     `,
     fragmentShader: /* glsl */ `
@@ -271,9 +280,7 @@ function createAtlanticOcean(): { mesh: THREE.Mesh; uTime: { value: number } } {
       uniform vec3 uShallowColor;
       uniform vec3 uDeepColor;
       uniform vec3 uSurfColor;
-      uniform vec3 uFogColor;
-      uniform float uFogNear;
-      uniform float uFogFar;
+      #include <fog_pars_fragment>
       varying vec3 vWorldPos;
       varying float vDepth;
 
@@ -281,27 +288,29 @@ function createAtlanticOcean(): { mesh: THREE.Mesh; uTime: { value: number } } {
         float z = vWorldPos.z;
         float d = vDepth;
         float swell = sin(z * 0.12 + uTime) + 0.55 * sin(z * 0.31 - uTime * 1.7);
-        float shoal = d + 6.0 * swell + 12.0 * sin(z * 0.047 + d * 0.035);
-        vec3 water = mix(uShallowColor, vec3(0.007,0.25,0.31), smoothstep(0.0, 62.0, shoal));
-        water = mix(water, uDeepColor, smoothstep(35.0, 245.0, shoal));
+        float bar = sin(z * 0.016 + sin(z * 0.041)) + 0.45 * cos(z * 0.029 + d * 0.054);
+        float shoal = d + 24.0 * bar + 6.0 * swell + 12.0 * sin(z * 0.047 + d * 0.035);
+        vec3 water = mix(uShallowColor, vec3(0.002,0.337,0.397), smoothstep(0.0, 62.0, shoal));
+        water = mix(water, uDeepColor, smoothstep(46.0, 209.0, shoal));
         float ripple = sin(z * 1.7 + d * 0.41 + swell * 2.0 + uTime * 1.8)
                      * cos(d * 0.75 + z * 0.23 + sin(z * 0.41) - uTime);
+        ripple *= 1.0 - smoothstep(0.8, 3.0, fwidth(d) + fwidth(z));
         float crest = d + swell * 2.5 + ripple * 1.25;
-        float wash = 1.0 - smoothstep(0.0, 4.5, abs(crest - 2.0));
-        float breaker = 1.0 - smoothstep(0.4, 3.8, abs(crest - 17.0 + 4.0 * sin(z * 0.04 + uTime)));
-        float outer = 1.0 - smoothstep(0.3, 3.0, abs(crest - 36.0 + 6.0 * sin(z * 0.06 + uTime * 0.75)));
-        float foam = max(wash, max(breaker * smoothstep(-0.7, 0.4, sin(z * 0.093) + ripple),
+        float wash = (1.0 - smoothstep(0.5, 6.0, abs(crest - 3.0)))
+                   * smoothstep(-1.3, 0.2, swell + ripple);
+        float breaker = 1.0 - smoothstep(0.6, 5.3, abs(crest - 17.0 + 4.0 * sin(z * 0.04 + uTime)));
+        float outer = 1.0 - smoothstep(0.45, 4.5, abs(crest - 36.0 + 6.0 * sin(z * 0.06 + uTime * 0.75)));
+        float sandbar = (1.0 - smoothstep(0.5, 6.5, abs(crest - 69.0 + bar * 13.0)))
+                   * smoothstep(0.32, 1.14, bar + ripple * 0.5);
+        float foam = max(max(wash, sandbar), max(breaker * smoothstep(-0.7, 0.4, sin(z * 0.093) + ripple),
                                    outer * smoothstep(0.0, 0.86, sin(z * 0.07 + 2.0) + ripple)));
         water += vec3(0.1, 0.17, 0.18) * smoothstep(0.78, 1.0, ripple) * (1.0 - smoothstep(200.0, 720.0, d));
         water = mix(water, uSurfColor, foam * 0.92);
 
-        float dist = length(cameraPosition - vWorldPos);
-        float fogFactor = clamp((dist - uFogNear) / max(1.0, uFogFar - uFogNear), 0.0, 1.0);
-        water = mix(water, uFogColor, fogFactor);
-
         gl_FragColor = vec4(water, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
+        #include <fog_fragment>
       }
     `,
   });
@@ -397,7 +406,7 @@ function createSuffolkRunway(): THREE.Mesh {
   return mesh;
 }
 
-function createCheckeredBullseyeTexture(): THREE.Texture {
+export function createCheckeredBullseyeTexture(): THREE.Texture {
   const size = 512;
   if (typeof document !== 'undefined') {
     const canvas = document.createElement('canvas');
@@ -407,16 +416,17 @@ function createCheckeredBullseyeTexture(): THREE.Texture {
     if (ctx) {
       const cx = size * 0.5;
       const cy = size * 0.5;
-      const maxR = size * 0.49;
+      const maxR = size * 0.5;
+      const { bullseyeOuterRadius, bullseyeQualifyRadius } = SUFFOLK_CONFIG;
       ctx.clearRect(0, 0, size, size);
 
-      // 4 concentric rings (center red core r=8/38, alternating 16 checkered sectors across 8..38 m).
-      const rings = [8 / 38, 18 / 38, 28 / 38, 1.0];
+      const rings = [8, 18, 28, bullseyeOuterRadius];
+      const pixelsPerMeter = maxR / bullseyeOuterRadius;
       const sectors = 16;
 
       for (let rIdx = rings.length - 1; rIdx >= 1; rIdx -= 1) {
-        const rOuter = rings[rIdx]! * maxR;
-        const rInner = rings[rIdx - 1]! * maxR;
+        const rOuter = rings[rIdx]! * pixelsPerMeter;
+        const rInner = rings[rIdx - 1]! * pixelsPerMeter;
         for (let s = 0; s < sectors; s += 1) {
           const a0 = (s / sectors) * Math.PI * 2;
           const a1 = ((s + 1) / sectors) * Math.PI * 2;
@@ -430,9 +440,15 @@ function createCheckeredBullseyeTexture(): THREE.Texture {
       }
 
       ctx.beginPath();
-      ctx.arc(cx, cy, rings[0]! * maxR, 0, Math.PI * 2);
+      ctx.arc(cx, cy, rings[0]! * pixelsPerMeter, 0, Math.PI * 2);
       ctx.fillStyle = '#C94A38';
       ctx.fill();
+
+      ctx.beginPath();
+      ctx.arc(cx, cy, bullseyeQualifyRadius * pixelsPerMeter, 0, Math.PI * 2);
+      ctx.strokeStyle = '#30251E';
+      ctx.lineWidth = 1.6 * pixelsPerMeter;
+      ctx.stroke();
 
       const tex = new THREE.CanvasTexture(canvas);
       tex.colorSpace = THREE.SRGBColorSpace;
@@ -457,27 +473,14 @@ function createGunneryPanelTexture(): THREE.Texture {
     canvas.height = size;
     const ctx = canvas.getContext('2d');
     if (ctx) {
-      ctx.fillStyle = '#E8DFC8';
+      ctx.fillStyle = '#30251E';
       ctx.fillRect(0, 0, size, size);
-      ctx.strokeStyle = '#3B342E';
-      ctx.lineWidth = 8;
-      ctx.strokeRect(6, 6, size - 12, size - 12);
-
-      const cx = size * 0.5;
-      const cy = size * 0.5;
-      const circles: ReadonlyArray<[number, string]> = [
-        [96, '#262422'],
-        [72, '#E8DFC8'],
-        [52, '#C94A38'],
-        [28, '#E8DFC8'],
-        [14, '#C94A38'],
-      ];
-      for (const [rad, fill] of circles) {
-        ctx.beginPath();
-        ctx.arc(cx, cy, rad, 0, Math.PI * 2);
-        ctx.fillStyle = fill;
-        ctx.fill();
-      }
+      ctx.fillStyle = '#FFF0CF';
+      ctx.fillRect(26, 34, size - 52, size - 68);
+      ctx.beginPath();
+      ctx.ellipse(size / 2, size / 2, 48, 72, 0, 0, Math.PI * 2);
+      ctx.fillStyle = '#BC3026';
+      ctx.fill();
       const tex = new THREE.CanvasTexture(canvas);
       tex.colorSpace = THREE.SRGBColorSpace;
       tex.anisotropy = 4;
@@ -545,50 +548,25 @@ function createSuffolkPineBarrens(): {
   let northRangeWoods = 0;
   let coastalScrub = 0;
 
-  const isClear = (x: number, z: number): boolean => {
-    if (x > shoreX(z) - 65 || (z > 3650 && Math.abs(x) < 110)) return true;
-    // Keep runway and west hangar apron clear.
-    if (x > -195 && x < 75 && z > -800 && z < 320) return true;
-    // Keep gunnery & bombing range floor clear.
-    if (x > -260 && x < 210 && z > 2460 && z < 3650) return true;
-    return false;
-  };
-
-  for (let attempt = 0; attempt < 6400 && transforms.length < 2020; attempt += 1) {
+  for (let attempt = 0; attempt < 11000 && transforms.length < 2104; attempt++) {
     const roll = rand();
-    let x = 0;
-    let z = 0;
-    let zone: 'west' | 'north' | 'coast';
-
-    if (roll < 0.42) {
-      // Western Long Island pine barrens flanking airfield and approach.
-      x = -1250 + rand() * 1060;
-      z = -750 + rand() * 3400;
-      zone = 'west';
-    } else if (roll < 0.74) {
-      // Coastal scrub & pine clusters between runway/approach and barrier beach.
-      x = 75 + rand() * 245;
-      z = -750 + rand() * 3250;
-      zone = 'coast';
-    } else {
-      // Woods framing the northern gunnery/bombing range perimeter.
-      const side = rand() < 0.5 ? -1 : 1;
-      x = side < 0 ? -980 + rand() * 725 : 195 + rand() * 125;
-      z = 2420 + rand() * 1650;
-      zone = 'north';
-    }
-
-    x = Math.round(x / 96) * 96 + (rand() - 0.5) * 62 + Math.sin(z * 0.019) * 29;
-    z = Math.round(z / 118) * 118 + (rand() - 0.5) * 88 + Math.sin(x * 0.035) * 23;
-    if (isClear(x, z)) continue;
+    const zone = roll < 0.26 ? 'west' : roll < 0.41 ? 'coast' : 'north';
+    const z = zone === 'north' ? 2230 + rand() * 4350 : -750 + rand() * 3150;
+    const x = zone === 'west' ? -990 + rand() * 820
+      : zone === 'coast' ? 76 + rand() * 236
+      : rand() < 0.38 ? 125 + rand() * 192 : -680 + rand() * 570;
+    if (x > shoreX(z) - 78 || suffolkRangeEdge(x, z) < 21) continue;
+    if (z > 3650 && Math.abs(x) < 110 + 55 * (1 + Math.sin(z * 0.008 + x * 0.005))) continue;
+    if (z < 355 && x > -202 && x < 82) continue;
+    if (suffolkFarmDistance(x, z) < 42) continue;
     const y = sampleSuffolkVisualY(x, z);
-    if (y < 0.05) continue;
+    if (y < 0.05 || rand() > 0.06 + 0.94 * pineCover(x, z, y) ** 2) continue;
 
     transforms.push({
       x,
       y: y - 0.25,
       z,
-      scale: zone === 'coast' ? 0.94 + rand() * 0.59 : 1 + rand() * 0.68,
+      scale: zone === 'coast' ? 0.78 + rand() * 0.55 : 1 + rand() * 0.68,
       rotY: rand() * Math.PI * 2,
       shade: rand(),
     });
@@ -642,13 +620,13 @@ function createSuffolkPineBarrens(): {
   crowns.receiveShadow = true;
   crowns.frustumCulled = false;
 
-  const colors = [new THREE.Color(0x4c7a42), new THREE.Color(0x5d8d4a), new THREE.Color(0x3f6938)];
+  const colors = [new THREE.Color(0x416638), new THREE.Color(0x63833c), new THREE.Color(0x274324)];
   const dummy = new THREE.Object3D();
   for (let i = 0; i < count; i += 1) {
     const t = transforms[i]!;
     dummy.position.set(t.x, t.y, t.z);
     dummy.rotation.set(0, t.rotY, 0);
-    dummy.scale.set(t.scale, t.scale * (0.9 + t.shade * 0.25), t.scale);
+    dummy.scale.set(t.scale * 1.35, t.scale * (0.9 + t.shade * 0.25), t.scale * 1.35);
     dummy.updateMatrix();
     trunks.setMatrixAt(i, dummy.matrix);
     crowns.setMatrixAt(i, dummy.matrix);
@@ -670,32 +648,48 @@ function createSuffolkPineBarrens(): {
   };
 }
 
-const farmhouseCoords: ReadonlyArray<[number, number, number]> = [
-  [-232, 640, 0.35],
-  [-318, 1280, -0.42],
-  [252, 760, 0.92],
-  [146, 1460, -0.22],
-  [-268, 1880, 0.6],
-  [262, 2410, -0.58],
-  [-430, 2580, 1.05],
-  [228, 2960, 0.14],
-];
+function createHayStooks(): THREE.InstancedMesh {
+  const sheaf = new THREE.CylinderGeometry(0.35, 1.65, 3.6, 7);
+  sheaf.translate(0, 1.25, 0);
+  const straw = new THREE.MeshStandardMaterial({ color: 0xc7994f, flatShading: true });
+  applyValleyMist(straw);
+  const stooks = new THREE.InstancedMesh(sheaf, straw, suffolkFarmhouses.length * 7);
+  stooks.name = 'suffolk_hay_stooks';
+  stooks.receiveShadow = true;
+  const dummy = new THREE.Object3D();
+  const rand = seededRand(1944);
+  let index = 0;
+  for (const [fx, fz, yaw] of suffolkFarmhouses) {
+    for (let i = -3; i <= 3; i++) {
+      const along = i * 7 + rand() * 2;
+      const across = 19 + 0.015 * along * along;
+      const x = fx + across * Math.cos(yaw) - along * Math.sin(yaw);
+      const z = fz + across * Math.sin(yaw) + along * Math.cos(yaw);
+      dummy.position.set(x, sampleSuffolkVisualY(x, z), z);
+      dummy.rotation.y = rand() * Math.PI;
+      dummy.scale.setScalar(0.78 + rand() * 0.32);
+      dummy.updateMatrix();
+      stooks.setMatrixAt(index++, dummy.matrix);
+    }
+  }
+  return stooks;
+}
 
-function dressCoast(group: THREE.Group): void {
+function dressCoast(group: THREE.Group, register: (mesh: THREE.InstancedMesh) => void): void {
   const rand = seededRand(25195);
-  const { plant, load } = landscapeBatch(group, sampleSuffolkVisualY);
+  const { plant, load } = landscapeBatch(group, sampleSuffolkVisualY, register);
   for (let i = 0; i < 112; i++) {
-    const z = 380 + i * 18 + rand() * 18;
-    const d = 14 + rand() * 23;
+    const z = 380 + rand() * 5040;
+    const d = 29 + rand() * 46;
     for (let j = 0; j < 5; j++) {
       const along = z + j * 2.8;
       const x = shoreX(along) - d - rand() * 4;
-      if (sampleSuffolkVisualY(x, along) > 0) plant('dune-grass', x, along, 1.35 + rand() * 1.4, Math.PI + rand() - 0.5, 1.8);
+      if (sampleSuffolkVisualY(x, along) > 0) plant('dune-grass', x, along, 1.65 + rand() * 1.65, Math.PI + rand() - 0.5, 1.8);
     }
   }
   for (let i = 0; i < 105; i++) {
-    const z = 380 + i * 19 + rand() * 31;
-    const d = 24 + rand() * 38;
+    const z = 380 + rand() * 4460;
+    const d = 48 + rand() * 51;
     for (let j = 0; j < 4; j++) {
       const along = z + j * 3;
       plant('low-shrub', shoreX(along) - d - rand() * 4, along, 2 + rand() * 2.4, rand() * 6, 1.7);
@@ -708,23 +702,25 @@ function dressCoast(group: THREE.Group): void {
     for (let i = 0; i < 15; i++) {
       const x = cx + Math.cos(i * 2.4) * Math.sqrt(i) * 7 + rand() * 4;
       const z = cz + Math.sin(i * 2.4) * Math.sqrt(i) * 8 + rand() * 4;
-      if (x > shoreX(z) - 65) continue;
+      if (x > shoreX(z) - 65 || suffolkFarmDistance(x, z) < 42 || suffolkRangeEdge(x, z) < 32) continue;
       plant(i % 2 ? 'coastal-pine-spread' : 'coastal-pine-upright', x, z, 1.04 + rand() * 0.54, 1.1 + rand());
     }
   }
-  for (let i = 0; i < 1450; i++) {
-    const z = -720 + rand() * 3110;
-    const x = -490 + rand() * 810;
-    if (x > shoreX(z) - 103 || (z < 380 && x > -235 && x < 195)) continue;
-    if (Math.sin(x * 0.019 + z * 0.009) + Math.cos(z * 0.023) < -0.65) continue;
-    if (farmhouseCoords.some(([fx,fz]) => Math.hypot(x - fx, z - fz) < 52)) continue;
-    plant('coastal-canopy', x, z, 1.12 + rand() * 1.05, rand() * Math.PI);
-  }
-  for (let i = 0; i < 220; i++) {
-    const z = 440 + rand() * 1880;
-    const x = shoreX(z) - 84 - rand() * 62;
-    if (farmhouseCoords.some(([fx,fz]) => Math.hypot(x - fx, z - fz) < 44)) continue;
-    plant('coastal-canopy', x, z, 0.98 + rand() * 0.7, Math.PI / 2 + rand() - 0.5);
+  let canopies = 0;
+  for (let attempt = 0; attempt < 1800 && canopies < 960; attempt++) {
+    const cz = 420 + rand() * 5700;
+    const cx = -530 + rand() * 844;
+    if (pineCover(cx, cz, sampleSuffolkVisualY(cx, cz)) < 0.62) continue;
+    const yaw = rand() * Math.PI;
+    for (let i = 0; i < 10 && canopies < 960; i++) {
+      const along = rand() * 155 - 77;
+      const x = cx + Math.cos(yaw) * along + rand() * 38 - 19;
+      const z = cz + Math.sin(yaw) * along + rand() * 38 - 19;
+      if (z < 390 || (z < 1100 && Math.abs(x) < 65) || (z > 3650 && Math.abs(x) < 110)) continue;
+      if (x > shoreX(z) - 94 || suffolkRangeEdge(x, z) < 32 || suffolkFarmDistance(x, z) < 42) continue;
+      plant('coastal-canopy', x, z, 1.32 + rand() * 1.08, rand() * Math.PI);
+      canopies++;
+    }
   }
   for (let i = 0; i < 90; i++) {
     const z = -350 + rand() * 620;
@@ -747,8 +743,16 @@ export function createSuffolkWorld(assetLoader?: AssetLoader): SuffolkWorld {
   group.add(runwayMesh);
 
   const foliage = createSuffolkPineBarrens();
-  group.add(foliage.group);
-  if (assetLoader) dressCoast(group);
+  group.add(foliage.group, createHayStooks());
+  const sceneryBatches: SuffolkWorld['sceneryBatches'] = [];
+  const register = (mesh: THREE.InstancedMesh) => {
+    const update = preparePiaveBatch(mesh, 75);
+    sceneryBatches.push(mesh.castShadow ? update : view => update(view, null));
+  };
+  for (const mesh of foliage.group.children) {
+    if (mesh instanceof THREE.InstancedMesh) register(mesh);
+  }
+  if (assetLoader) dressCoast(group, register);
 
   // Checkered bombing bullseye at SUFFOLK_LAYOUT.bombBullseye.
   const bullseye = createBombingBullseye();
@@ -782,7 +786,7 @@ export function createSuffolkWorld(assetLoader?: AssetLoader): SuffolkWorld {
 
   // 8 Long Island farmsteads framing the coastal rings corridor (house01 10.0 x 7.25 m, scale 1.35).
   const FARMHOUSE_SCALE = 1.35;
-  const farmhouseTransforms: InstancedAssetTransform[] = farmhouseCoords.map(([x, z, rotY]) => ({
+  const farmhouseTransforms: InstancedAssetTransform[] = suffolkFarmhouses.map(([x, z, rotY]) => ({
     pos: { x, y: sampleSlopedFoundationY(x, z, 5.0 * FARMHOUSE_SCALE, 3.63 * FARMHOUSE_SCALE), z },
     rotY,
     scale: FARMHOUSE_SCALE,
@@ -853,7 +857,7 @@ export function createSuffolkWorld(assetLoader?: AssetLoader): SuffolkWorld {
   group.add(instancedRoot);
 
   const farmFallbackParts: THREE.BufferGeometry[] = [];
-  for (const f of farmhouseCoords) {
+  for (const f of suffolkFarmhouses) {
     const fy = sampleSlopedFoundationY(f[0], f[1], 5.0 * FARMHOUSE_SCALE, 3.63 * FARMHOUSE_SCALE);
     pushColoredBox(farmFallbackParts, 13.0, 4.6, 9.2, f[0], fy + 2.3, f[1], 0x9a8e78, f[2]);
     pushColoredBox(farmFallbackParts, 13.8, 2.2, 9.8, f[0], fy + 5.6, f[1], 0x6f5a47, f[2]);
@@ -877,6 +881,10 @@ export function createSuffolkWorld(assetLoader?: AssetLoader): SuffolkWorld {
   }
 
   if (assetLoader) {
+    const onLoaded = (mesh: THREE.InstancedMesh) => {
+      applyValleyMist(mesh.material);
+      register(mesh);
+    };
     const farmLoad = assetLoader.loadInstancedAsset(
       'house01',
       farmhouseTransforms,
@@ -886,9 +894,9 @@ export function createSuffolkWorld(assetLoader?: AssetLoader): SuffolkWorld {
         name: 'suffolk_farmhouses',
         castShadow: true,
         receiveShadow: true,
-        frustumCulled: false,
+        frustumCulled: true,
         matteClamp: true,
-        onLoaded: (m) => applyValleyMist(m.material),
+        onLoaded,
       },
     );
     if (farmFallback) {
@@ -905,9 +913,9 @@ export function createSuffolkWorld(assetLoader?: AssetLoader): SuffolkWorld {
       name: 'suffolk_hangar02',
       castShadow: true,
       receiveShadow: true,
-      frustumCulled: false,
+      frustumCulled: true,
       matteClamp: true,
-      onLoaded: (m) => applyValleyMist(m.material),
+      onLoaded,
     });
     const tLoad = assetLoader.loadAssetOrProxy('tower', () => new THREE.Group()).then((loaded) => {
       if (loaded.source !== 'glb') return null;
@@ -921,17 +929,17 @@ export function createSuffolkWorld(assetLoader?: AssetLoader): SuffolkWorld {
       name: 'suffolk_barrel01',
       castShadow: true,
       receiveShadow: true,
-      frustumCulled: false,
+      frustumCulled: true,
       matteClamp: true,
-      onLoaded: (m) => applyValleyMist(m.material),
+      onLoaded,
     });
     void assetLoader.loadInstancedAsset('boxes01', boxesTransforms, instancedRoot, undefined, {
       name: 'suffolk_boxes01',
       castShadow: true,
       receiveShadow: true,
-      frustumCulled: false,
+      frustumCulled: true,
       matteClamp: true,
-      onLoaded: (m) => applyValleyMist(m.material),
+      onLoaded,
     });
     if (airfieldFallback) {
       void Promise.all([hLoad, tLoad]).then(([hRes, tRes]) => {
@@ -951,12 +959,14 @@ export function createSuffolkWorld(assetLoader?: AssetLoader): SuffolkWorld {
   const panelTex = createGunneryPanelTexture();
   const panelFaceMat = new THREE.MeshStandardMaterial({
     map: panelTex,
+    emissiveMap: panelTex,
+    emissive: 0x888888,
     roughness: 0.9,
     metalness: 0.0,
   });
   applyValleyMist(panelFaceMat);
   const frameMat = new THREE.MeshStandardMaterial({
-    color: 0x6b533b,
+    color: 0x30251e,
     roughness: 0.94,
     metalness: 0.0,
     flatShading: true,
@@ -1243,6 +1253,7 @@ export function createSuffolkWorld(assetLoader?: AssetLoader): SuffolkWorld {
 
   return {
     group,
+    sceneryBatches,
     terrainMesh,
     oceanMesh: ocean.mesh,
     runwayMesh,

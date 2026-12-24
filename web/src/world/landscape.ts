@@ -5,7 +5,11 @@ import { applyValleyMist } from './valleyMist.ts';
 type Species = 'broadleaf' | 'poplar' | 'low-shrub' | 'turf-revetment' | 'dune-grass'
   | 'coastal-pine-spread' | 'coastal-pine-upright' | 'coastal-canopy';
 
-export function landscapeBatch(group: THREE.Group, height: (x: number, z: number) => number) {
+export function landscapeBatch(
+  group: THREE.Group,
+  height: (x: number, z: number) => number,
+  register?: (mesh: THREE.InstancedMesh) => void,
+) {
   const batches = new Map<Species, THREE.Matrix4[]>();
   const dummy = new THREE.Object3D();
   const plant = (species: Species, x: number, z: number, scale: number, yaw: number, width = 1) => {
@@ -39,6 +43,7 @@ export function landscapeBatch(group: THREE.Group, height: (x: number, z: number
         });
         mesh.computeBoundingSphere();
         group.add(mesh);
+        register?.(mesh);
       }).catch(error => console.warn('Scenery unavailable', species, error));
     }
   };

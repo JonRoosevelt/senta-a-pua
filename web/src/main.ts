@@ -30,7 +30,7 @@ import {
   createInitialGameState,
   type SimulationHooks,
 } from './core/state.ts';
-import { DEBUG_GATE, LAB_ACTIVE, PRIVATE_PREVIEW, SUZZARA_GYM } from './debug/gate.ts';
+import { DEBUG_GATE, LAB_ACTIVE, PRIVATE_PREVIEW, SUFFOLK_GYM, SUZZARA_GYM } from './debug/gate.ts';
 import type { DebugHandle } from './debug/install.ts';
 import { FlightArrival } from './ui/flightArrival.ts';
 import { getChapter } from './mission/chapter.ts';
@@ -68,10 +68,12 @@ import { MemoryStorage } from './save/storage.ts';
 
 async function boot(): Promise<void> {
   const params = new URLSearchParams(location.search);
-  if (LAB_ACTIVE && !SUZZARA_GYM) {
+  if (LAB_ACTIVE && !SUZZARA_GYM && !SUFFOLK_GYM) {
     return (await import('./debug/lab.ts')).startLab();
   }
-  const exercise = SUZZARA_GYM ? await import('./debug/suzzaraGym.ts') : null;
+  const suffolkExercise = SUFFOLK_GYM ? await import('./debug/suffolkGym.ts') : null;
+  const suzzaraExercise = SUZZARA_GYM ? await import('./debug/suzzaraGym.ts') : null;
+  const exercise = suffolkExercise || suzzaraExercise;
   const gymModule = DEBUG_GATE && params.get('debug') === '1' && params.get('gym') === '1'
     ? await import('./debug/gym.ts') : null;
   const mixer = gymModule ? gymModule.createMixer() : undefined;
@@ -108,7 +110,7 @@ async function boot(): Promise<void> {
     renderer.toneMappingExposure = next.exposure;
   });
   registerLiveTuningController(tuningController);
-  void fetchRemoteLiveTuning('/api/tuning', 1800).then((remote) => {
+  if (!suffolkExercise) void fetchRemoteLiveTuning('/api/tuning', 1800).then((remote) => {
     if (remote) tuningController.apply(remote);
   });
   const spotter = new SpotterReconController();
@@ -551,7 +553,7 @@ async function boot(): Promise<void> {
       segundaMemoryReplay: chapter === 'segunda' && memory.ready && state.mission.checkpointId !== 'segunda_takeoff',
       segundaLaunchStatus: chapter === 'segunda' && (state.mission.screen === 'briefing' || state.mission.screen === 'debrief')
         ? session.segundaLaunchStatus : undefined,
-      replay: session.isReplay,
+      replay: session.isReplay || (!!suffolkExercise && state.mission.screen === 'debrief'),
       pauseDetails: state.mission.paused && latestOverlay
         ? {
             task: latestOverlay.task,
@@ -671,7 +673,7 @@ async function boot(): Promise<void> {
       canopyOil.reset();
       const pending = state.mission.pendingCheckpointId;
       session.launchMission();
-      if (session.isPrologueChapter()) {
+      if (session.isPrologueChapter() || suffolkExercise) {
         resetInputs();
         keyboard.waitForNeutralGamepad();
       }
@@ -719,7 +721,10 @@ async function boot(): Promise<void> {
       canopyOil.reset();
       session.restartCheckpointFromPause();
       if (session.isPrologueChapter()) resetPrologueWorldState();
-      if (session.isSuffolkChapter()) resetSuffolkWorldState();
+      if (session.isSuffolkChapter()) {
+        sound.syncRadio(session.suffolk.flow.radio);
+        resetSuffolkWorldState();
+      }
       applyPauseState();
       snapView();
     },
@@ -785,7 +790,7 @@ async function boot(): Promise<void> {
       sound.setBlastMuffle(false);
       canopyOil.reset();
       gamepadUi.sample(keyboard.getActiveGamepad());
-      if (suzzara) session.returnToMenu();
+      if (suzzaraExercise) session.returnToMenu();
       else session.completePrologueFlashback();
       resetInputs();
       snapView();
@@ -802,14 +807,21 @@ async function boot(): Promise<void> {
     },
     onSuffolkContinue: () => {
       sound.stopVoiceover();
-      session.completeSuffolkDebrief();
+      if (suffolkExercise) session.returnToMenu();
+      else session.completeSuffolkDebrief();
       resetInputs();
       snapView();
     },
   };
   const screens = new AppScreens(screensRoot, screenCallbacks);
 
-  const suzzara = exercise?.installSuzzaraGym(session, screenCallbacks, resetPrologueWorldState, snapView);
+  const chapterGym = suzzaraExercise?.installSuzzaraGym(session, screenCallbacks, resetPrologueWorldState, snapView)
+    ?? suffolkExercise?.installSuffolkGym(session, screenCallbacks, () => {
+      resetInputs();
+      resetSuffolkWorldState();
+      snapView();
+      keyboard.waitForNeutralGamepad();
+    });
   gymModule?.bindVisibility(world.scene, camera);
   const gym = gymModule?.installGym(session, {
     pause: open => {
@@ -857,6 +869,7 @@ async function boot(): Promise<void> {
         void memory.prepare();
         void sound.prepareMemoryWake();
       }
+      const previousSuffolkPhase = session.suffolk.phase;
       const suffolkSpawnRevision = session.suffolk.runwaySpawnRevision;
       const piaveSpawnRevision = session.piaveRunwaySpawnRevision;
       const input = inputSource.sample(dt);
@@ -867,6 +880,7 @@ async function boot(): Promise<void> {
       if (suffolkSpawnRevision !== session.suffolk.runwaySpawnRevision ||
           piaveSpawnRevision !== session.piaveRunwaySpawnRevision) {
         resetInputs();
+        if (previousSuffolkPhase === 'CLEARANCE' && session.suffolk.phase === 'FINAL') arrival.start(null);
         const heldPad = createFlightInput();
         sampleGamepad(keyboard.getActiveGamepad(), heldPad);
         keyboard.waitForNeutralGamepad(Object.values(heldPad).some(Boolean));
@@ -1052,7 +1066,7 @@ async function boot(): Promise<void> {
   syncScreens();
   updateHud();
 
-  if (DEBUG_GATE && !suzzara) {
+  if (DEBUG_GATE && !chapterGym) {
     hooks.onTriggerRecon = () => {
       if (state.mission.screen !== 'mission' || session.isSegundaChapter()) return false;
       return startRecon(true);
@@ -1125,7 +1139,7 @@ async function boot(): Promise<void> {
     lastRafTs = nowMs;
 
     if (gym?.returnedToMenu()) return;
-    if (suzzara?.choosing()) {
+    if (chapterGym?.choosing()) {
       requestAnimationFrame(frame);
       return;
     }
@@ -1310,7 +1324,7 @@ async function boot(): Promise<void> {
   const adminRoute =
     window.location.pathname === '/admin' || window.location.pathname === '/admin/' ||
     new URLSearchParams(window.location.search).get('admin') === '1';
-  if (!gym && !suzzara && adminRoute) void import('./ui/adminTuning.ts').then((mod) => mod.mountAdminTuning());
+  if (!gym && !chapterGym && adminRoute) void import('./ui/adminTuning.ts').then((mod) => mod.mountAdminTuning());
 
   requestAnimationFrame(frame);
 }

@@ -20,8 +20,12 @@ export class FlightArrival {
     hud.append(this.title);
   }
 
-  start(place: keyof typeof locations) {
-    this.title.textContent = locations[place];
+  start(place: keyof typeof locations | null) {
+    this.title.textContent = place ? locations[place] : '';
+    if (!place) {
+      this.title.hidden = true;
+      this.canvas.style.opacity = '0';
+    }
     this.remaining = 3;
     this.reveal = 0;
   }
@@ -41,6 +45,10 @@ export class FlightArrival {
     const fade = this.motion.matches ? 0.12 : 0.45;
     this.reveal += dt;
     this.canvas.style.opacity = this.reveal < fade ? String(this.reveal / fade) : '';
+    if (!this.title.textContent) {
+      if (this.reveal >= fade) this.clear();
+      return;
+    }
     const title = this.title;
     title.hidden = false;
     const rect = title.getBoundingClientRect();

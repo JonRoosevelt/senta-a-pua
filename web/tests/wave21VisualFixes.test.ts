@@ -242,11 +242,11 @@ describe('Wave 21 #4/#5: clean objective rows & touch HUD stacking', () => {
     p.prevPos.y = 120;
     p.prevPos.z = 760;
     p.rotationDeg.x = 0;
-    p.rotationDeg.y = 180;
+    p.rotationDeg.y = 0;
     p.rotationDeg.z = 0;
     p.velocity.x = 0;
     p.velocity.y = 0;
-    p.velocity.z = 58;
+    p.velocity.z = -58;
 
     // Ring dead ahead slightly below the horizon -> marker lands at bottom centre over the tip pill.
     const lowCam = new THREE.PerspectiveCamera(60, 844 / 390, 0.1, 6000);
@@ -342,6 +342,8 @@ describe('Wave 21 #4/#5: clean objective rows & touch HUD stacking', () => {
       mode: 'touch',
     });
     expect(dive.bombSight).not.toBeNull();
+    expect(dive.waypoint?.onScreen).toBe(false);
+    expect(dive.waypoint?.angleRad).toBeTypeOf('number');
     for (const phase of ['GUNNERY', 'CLEARANCE'] as const) {
       flow.phase = phase;
       expect(

@@ -333,19 +333,17 @@ export const PROLOGUE_BRIEFING_SLIDES: ReadonlyArray<BriefingSlide> = [
 export const SUFFOLK_BRIEFING_SLIDES: ReadonlyArray<BriefingSlide> = [
   {
     id: 'suffolk_brief_01',
-    image: '/briefing/sprint2/suffolk_brief_01.webp',
+    image: '/briefing/suffolk/briefing.webp',
+    imageAlt: 'O comandante aponta para a pista de giz. Um P-47 espera do lado de fora.',
     speaker: CAST.commander.name,
     audio: '/audio/briefing/suffolk_brief_01.mp3',
     durationSec: SUFFOLK_BRIEF_DURATIONS[0],
-    kenBurns: {
-      from: { scale: 1.0, translateXPct: 0, translateYPct: 0 },
-      to: { scale: 1.08, translateXPct: -2, translateYPct: 1.5 },
-    },
+    kenBurns: { from: stillPose, to: stillPose },
     captions: buildTimedCaptions(
       SUFFOLK_BRIEF_SPOKEN[0], SUFFOLK_BRIEF_PARTS[0]!, SUFFOLK_BRIEF_DURATIONS[0], [0, 4.778, 8.238],
     ),
     ttsText: SUFFOLK_BRIEF_SPOKEN[0],
-    stamp: 'TREINAMENTO · SUFFOLK FIELD — AGOSTO DE 1944',
+    stamp: null,
   },
   {
     id: 'suffolk_brief_02',
@@ -358,13 +356,14 @@ export const SUFFOLK_BRIEFING_SLIDES: ReadonlyArray<BriefingSlide> = [
       from: { scale: 1.05, translateXPct: 2.5, translateYPct: 0 },
       to: { scale: 1.05, translateXPct: -2, translateYPct: 0 },
     },
-    captions: buildTimedCaptions(SUFFOLK_BRIEF_SPOKEN[1], SUFFOLK_BRIEF_PARTS[1]!, SUFFOLK_BRIEF_DURATIONS[1]),
+    captions: buildTimedCaptions(SUFFOLK_BRIEF_SPOKEN[1], SUFFOLK_BRIEF_PARTS[1]!, SUFFOLK_BRIEF_DURATIONS[1], [0, 4.35]),
     ttsText: SUFFOLK_BRIEF_SPOKEN[1],
     stamp: null,
   },
   {
     id: 'suffolk_brief_03',
-    image: '/briefing/sprint2/suffolk_brief_03.webp',
+    image: '/briefing/suffolk/route.svg',
+    imageAlt: 'Na ida, mantenha o mar à esquerda. O terceiro portão fica junto à praia. Vire para o interior no quarto. Depois da faixa de tiro e do círculo, atravesse o portão de saída. Você já estará na final. Pouse e pare na pista.',
     speaker: CAST.commander.name,
     audio: '/audio/briefing/suffolk_brief_03.mp3',
     durationSec: 7.968,
@@ -375,7 +374,7 @@ export const SUFFOLK_BRIEFING_SLIDES: ReadonlyArray<BriefingSlide> = [
       { startSec: 6.005, endSec: 7.968, text: 'Depois, pouse e pare na pista.' },
     ],
     ttsText: 'Atinja os três painéis com rajadas curtas. Solte a bomba no círculo e passe pelo último portão. Depois, pouse e pare na pista.',
-    stamp: 'SENTA A PUA!',
+    stamp: null,
   },
 ];
 

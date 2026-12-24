@@ -110,7 +110,7 @@ export const MISSIONS: ReadonlyArray<MissionDef> = [
     title: 'Treinamento: Suffolk Field',
     subtitle: 'Agosto de 1944 — Long Island, Nova York',
     briefing:
-      'Suffolk County Army Air Field, Westhampton Beach, Long Island. Nova inspeção médica, vacinas e apresentação ao 1º Grupo de Caça.\n\nPoucos P-47 disponíveis: uma hora no Thunderbolt para reconhecer potência, atitude e recuperação. Depois, portões costeiros, faixa de tiro e círculo de bombardeio.\n\nPasse pelo último portão. Pouse e pare na pista.',
+      'Suffolk County Army Air Field, Westhampton Beach, Long Island. Nova inspeção médica, vacinas e apresentação ao 1º Grupo de Caça.\n\nPoucos P-47 disponíveis: uma hora no Thunderbolt para reconhecer potência, atitude e recuperação. Depois, portões costeiros, faixa de tiro e círculo de bombardeio.\n\nAo passar pelo último portão, você já estará na final. Pouse e pare na pista.',
     objectives: [
       { id: 'suffolk_takeoff', label: 'Decolar da pista', type: 'suffolk_takeoff', target: 1 },
       { id: 'suffolk_rings', label: 'Passar pelos quatro portões costeiros', type: 'suffolk_rings', target: 4 },
@@ -121,7 +121,7 @@ export const MISSIONS: ReadonlyArray<MissionDef> = [
     designObjectives: {
       primary: ['Decolar', 'Atravessar os quatro portões', 'Rajadas curtas na faixa de tiro', 'Bomba no alvo de bombardeio', 'Portão de liberação', 'Pousar e parar na pista'],
       secondary: ['Manter formação com o ala', 'Poupar munição'],
-      optional: ['Voo estável no retorno'],
+      optional: ['Aproximação estável'],
     },
     enemyFighters: 0,
     enemyTowers: 0,

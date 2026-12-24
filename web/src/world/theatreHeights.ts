@@ -309,19 +309,44 @@ export function shoreX(z: number): number {
   return 390 + 37 * Math.sin(t * 0.011) + 10 * Math.sin(t * 0.028) + 4 * Math.sin(t * 0.074);
 }
 
+export const suffolkFarmhouses: ReadonlyArray<[number, number, number]> = [
+  [-232, 640, 0.35],
+  [-318, 1280, -0.42],
+  [252, 760, 0.92],
+  [146, 1460, -0.22],
+  [-268, 1880, 0.6],
+  [262, 2410, -0.58],
+  [-430, 2580, 1.05],
+  [228, 2960, 0.14],
+];
+
+export function suffolkFarmDistance(x: number, z: number): number {
+  let distance = Infinity;
+  for (const [fx, fz] of suffolkFarmhouses) {
+    if (Math.abs(z - fz) < 110 && Math.abs(x - fx) < 110) {
+      distance = Math.min(distance, Math.hypot(x - fx, z - fz));
+    }
+  }
+  return distance;
+}
+
+export function suffolkRangeEdge(x: number, z: number): number {
+  const offset = x + 17 * Math.sin((z - 2710) * 0.008) - 9 * Math.sin(z * 0.023);
+  const waist = 28 * Math.exp(-Math.pow((z - 3060) / 154, 2));
+  return Math.hypot(offset, Math.max(2520 - z, z - 3460, 0)) - 166 + waist;
+}
+
 export function sampleSuffolkHeight(x: number, z: number): number {
+  const inland = shoreX(z) - x;
+  if (inland <= 0) return -3 * smoothstep(-inland, 0, 70);
+
   const dxAirfield = Math.max(0, Math.abs(x) - 220);
   const dzAirfield = z < -900 ? -900 - z : z > 350 ? z - 350 : 0;
   const airfieldFlat = 1 - smoothstep(Math.hypot(dxAirfield, dzAirfield), 0, 95);
 
-  const dxRange = x < -260 ? -260 - x : x > 200 ? x - 200 : 0;
-  const dzRange = z < 2450 ? 2450 - z : z > 3650 ? z - 3650 : 0;
-  const rangeFlat = 1 - smoothstep(Math.hypot(dxRange, dzRange), 0, 95);
-
+  const edge = suffolkRangeEdge(x, z);
+  const rangeFlat = 1 - smoothstep(edge, -42, 48);
   const flatWeight = Math.max(airfieldFlat, rangeFlat);
-
-  const inland = shoreX(z) - x;
-  if (inland <= 0) return -3 * smoothstep(-inland, 0, 70);
 
   const duneWave =
     2.6 +
@@ -336,7 +361,26 @@ export function sampleSuffolkHeight(x: number, z: number): number {
   const crest = 3100 + 420 * Math.sin(z * 0.0011) + 190 * Math.cos(z * 0.0025);
   const ridge = (30 + 8 * Math.cos(z * 0.0017)) *
     (1 - smoothstep(Math.abs(inlandRun - crest), 0, 1150));
-  return (lerp(beach, inlandDune, coast) + outwash + ridge) * (1 - flatWeight);
+  const foredune = 76 + 13 * Math.sin(z * 0.016) + 7 * Math.cos(z * 0.037);
+  const dune = (9 + 3 * Math.sin(z * 0.021) + 2 * Math.cos(z * 0.009))
+    * (1 - smoothstep(Math.abs(inland - foredune), 0, 54)) * smoothstep(inland, 24, 55);
+  const backDune = (8 + 5 * Math.cos(z * 0.012))
+    * (1 - smoothstep(Math.abs(inland - 155 - 26 * Math.cos(z * 0.014)), 0, 86));
+
+  const spur = -355 + 105 * Math.sin(z * 0.0048) + 52 * Math.cos(z * 0.009);
+  const shoulder = (24 + 8 * Math.cos((z - 2410) * 0.007))
+    * (1 - smoothstep(Math.abs(x - spur), 0, 370)) * smoothstep(z, 1150, 2010);
+  const fold = z + 0.42 * x + 75 * Math.sin(x * 0.006);
+  const barrens = 32 * (1 - smoothstep(Math.abs(fold - 4610), 0, 455))
+    + 42 * (1 - smoothstep(Math.abs(fold - 5620), 0, 580))
+    + 26 * (1 - smoothstep(Math.abs(fold - 6800), 0, 510));
+  const rolls = (shoulder + barrens * (0.77 + 0.23 * Math.cos(x * 0.009 + z * 0.004)))
+    * smoothstep(inland, 125, 345) * (1 - smoothstep(-x, 900, 1850));
+  const berm = (4 + 1.4 * Math.cos(z * 0.026)) * (1 - smoothstep(Math.abs(edge + 6), 0, 36))
+    * smoothstep(z, 2520, 2650) * (1 - smoothstep(z, 3480, 3580));
+  const ground = (lerp(beach, inlandDune, coast) + dune + backDune + rolls + outwash + ridge)
+    * (1 - flatWeight) + berm;
+  return lerp(4, ground, smoothstep(suffolkFarmDistance(x, z), 34, 96));
 }
 
 export function sampleTheatreHeight(theatre: TheatreId, x: number, z: number): number {

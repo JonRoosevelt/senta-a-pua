@@ -545,7 +545,7 @@ export class SoundEngine {
       if (previous?.audio && previous.remainingSec <= 0) {
         this.radioSource = null;
         this.syncRadioDuck();
-      } else this.stopRadioSource(previous?.audio || previous?.id === 'pro_hit_blind' ? 0 : RADIO_STOP_FADE_SEC);
+      } else this.stopRadioSource(this.paused || previous?.audio || previous?.id === 'pro_hit_blind' ? 0 : RADIO_STOP_FADE_SEC);
       if (!cue || cue.captionOnly || cue.waitSec === 0) return;
       cue.waitSec = SPEECH_WAIT_SEC;
       this.pendingRadio = {};

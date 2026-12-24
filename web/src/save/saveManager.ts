@@ -219,7 +219,8 @@ export class SaveManager {
         status: 'valid',
         fileExists: true,
         lastCheckpointId: snapshot.checkpoint_id,
-        lastCheckpointState: stateFromIndex(snapshot.state) ?? '',
+        lastCheckpointState: snapshot.mission_id === MISSION_ID_SUFFOLK && snapshot.progress
+          ? snapshot.progress.phase : stateFromIndex(snapshot.state) ?? '',
         savedAt: snapshot.saved_at,
         schemaVersion: snapshot.version,
         completed,

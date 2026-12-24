@@ -25,6 +25,7 @@ it('keeps one local voice reference per speaker across all four chapters', () =>
     'Líder', 'Ala 2', 'Ala 3', 'Controle', 'Instrutor', 'Torre Suffolk', 'Joel', 'Ismar',
   ]));
   expect(PROLOGUE_RADIO_LINES.pro_hit_blind.speaker).toBe(CAST.leader.name);
+  expect(SUFFOLK_RADIO_LINES.suf_takeoff.speaker).toBe(CAST.tower.name);
   expect(SUFFOLK_RADIO_LINES.suf_rings.speaker).toBe(CAST.instructor.name);
   expect(SUFFOLK_RADIO_LINES.suf_final.speaker).toBe(CAST.tower.name);
 });

@@ -235,6 +235,9 @@ describe('Wave 19C identity emblems (happy-dom)', () => {
       expect(idx, selector).toBeGreaterThanOrEqual(0);
       return css.slice(idx, css.indexOf('}', idx));
     };
+    const results = rule(screensCss, '.screen--suffolk-debrief.is-visible');
+    expect(results).toContain('animation: none');
+    expect(results).toMatch(/background: #[0-9a-f]{6};/i);
     expect(rule(screensCss, '.menu-emblem')).toContain('width: 72px');
     expect(rule(screensCss, '.menu-emblem')).toContain('height: 72px');
     expect(rule(screensCss, '.menu-flag')).toContain('width: 28px');
@@ -393,7 +396,7 @@ describe('Wave 19C identity emblems (happy-dom)', () => {
     const screens = new AppScreens(root, callbacks);
     const state = createInitialGameState();
     const touch = { mode: 'touch' as const, brand: 'generic' as const, connected: false, available: ['touch' as const] };
-    const recovery = `Após acertar o círculo, suba até pelo menos ${SUFFOLK_CONFIG.diveRecoverMinAltitudeAgl} m do solo.`;
+    const recovery = `Ao soltar a bomba, puxe para cima. Alcance pelo menos ${SUFFOLK_CONFIG.diveRecoverMinAltitudeAgl} m do solo.`;
     setChapter(state, 'suffolk');
     state.mission.screen = 'briefing';
     screens.sync(state, null, false, null, touch);
@@ -404,7 +407,9 @@ describe('Wave 19C identity emblems (happy-dom)', () => {
     expect(cutsceneLaunch.hidden).toBe(false);
     expect(cutsceneHint.hidden).toBe(false);
     expect(cutsceneHint.textContent).toBe('Pausa para ver objetivos e controles (II).');
-    expect(root.querySelector('.cutscene-tactical-key')?.textContent).toContain(recovery);
+    expect(root.querySelector('.cutscene-tactical-key')?.textContent).toContain(
+      `Solte a bomba no quadriculado. Suba já a ${SUFFOLK_CONFIG.diveRecoverMinAltitudeAgl} m do solo.`,
+    );
     cutsceneLaunch.click();
     root.querySelector<HTMLButtonElement>('[data-action="cutscene-skip"]')!.click();
     const card = root.querySelector<HTMLElement>('[data-role="briefing-card"]')!;

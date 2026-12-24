@@ -10,6 +10,7 @@ import {
 import type { GameState } from '../core/state.ts';
 import { DEBUG_GATE } from '../debug/gate.ts';
 import { CAMPAIGN_ORDER, getMissionDefById, isChapterId, type ChapterId } from '../mission/catalog.ts';
+import { saveRecoveryText } from '../mission/campaign.ts';
 import { getChapter } from '../mission/chapter.ts';
 import { PROLOGUE_RADIO_LINES } from '../mission/prologueConfig.ts';
 import { MISSION_RULES } from '../mission/rules.ts';
@@ -152,6 +153,13 @@ const CHAPTER_EYEBROW: Record<ChapterId, string> = {
   segunda: 'MISSÃO 02 · A SEGUNDA PASSAGEM',
 };
 
+const SUFFOLK_RECOVERY_INSTRUCTION =
+  `Ao soltar a bomba, puxe para cima. Alcance pelo menos ${SUFFOLK_CONFIG.diveRecoverMinAltitudeAgl} m do solo.`;
+const SUFFOLK_GATES = `Passe pelos ${SUFFOLK_CONFIG.ringsRequired} portões em ordem.`;
+const SUFFOLK_PANELS = `Destrua ${SUFFOLK_CONFIG.gunneryRequired} dos ${SUFFOLK_CONFIG.gunneryTargets.length} painéis com rajadas curtas.`;
+const SUFFOLK_BOMB = `Mire no círculo quadriculado. ${SUFFOLK_RECOVERY_INSTRUCTION}`;
+const SUFFOLK_RETURN = 'Último portão → final direta. Pouse e pare na pista.';
+
 const CHAPTER_CARD: Record<
   ChapterId,
   { eyebrow: string; lead: string; chips: Array<{ label: string; value: string; tone?: 'warn' | 'gold' }>; rules: string[] }
@@ -180,15 +188,14 @@ const CHAPTER_CARD: Record<
   },
   suffolk: {
     eyebrow: 'ORDEM DE OPERAÇÃO · TREINAMENTO',
-    lead: 'Suffolk County Army Air Field, Long Island. Conheça o Thunderbolt: potência, atitude e recuperação. Depois, portões costeiros, faixa de tiro e círculo de bombardeio.',
+    lead: `Decole com o mar à esquerda. ${SUFFOLK_GATES} ${SUFFOLK_PANELS}`,
     chips: [
-      { label: 'OBJETIVOS', value: 'Decolar · 4 portões · 3 alvos · 1 bomba · portão final · Pouse e pare na pista' },
-      { label: 'AERONAVE', value: 'Republic P-47 Thunderbolt · 1 hora de voo', tone: 'gold' },
+      { label: 'BOMBARDEIO', value: SUFFOLK_BOMB },
+      { label: 'POUSO', value: SUFFOLK_RETURN, tone: 'gold' },
     ],
     rules: [
-      'Instrutor e torre Suffolk no rádio: rajadas curtas, curvas suaves, recuperação limpa.',
-      'Passe pelo centro de cada portão e mantenha distância do ala.',
-      'Munição é limitada também no treinamento; corrigir pelo traçante economiza rajadas.',
+      'O terceiro portão fica perto da praia. Vire para o interior rumo ao quarto.',
+      `A bomba deve cair a até ${SUFFOLK_CONFIG.bullseyeQualifyRadius} m do centro. Mantenha pelo menos ${SUFFOLK_CONFIG.diveRecoverMinAltitudeAgl} m de altura após o impacto.`,
     ],
   },
 };
@@ -216,18 +223,13 @@ function q<T extends HTMLElement>(root: HTMLElement, selector: string): T {
   return node as T;
 }
 
-const SUFFOLK_RECOVERY_INSTRUCTION =
-  `Após acertar o círculo, suba até pelo menos ${SUFFOLK_CONFIG.diveRecoverMinAltitudeAgl} m do solo.`;
-
 const TACTICAL_KEYS: Partial<Record<string, readonly [string, ...string[]]>> = {
   prologue_brief_02: ['Suzzara · Depósitos de munição', '2 canhões na entrada do pátio', '2 dos 3 caminhões'],
   prologue_brief_03: ['Suzzara · Depósitos de munição', '2 canhões na entrada do pátio', '2 dos 3 caminhões', 'Mire no centro do telhado, acima da entrada escura.'],
   suffolk_brief_03: [
-    'Faixa de tiro e bombardeio — Suffolk',
-    'Alvos da faixa de tiro: rajadas curtas de calibre .50.',
-    'Mergulho de 35° até o alvo quadriculado.',
-    SUFFOLK_RECOVERY_INSTRUCTION,
-    'Ao passar pelo portão de liberação, volte para pousar e pare na pista.',
+    'Rota de Suffolk', SUFFOLK_GATES, SUFFOLK_PANELS,
+    `Solte a bomba no quadriculado. Suba já a ${SUFFOLK_CONFIG.diveRecoverMinAltitudeAgl} m do solo.`,
+    SUFFOLK_RETURN,
   ],
   flashback_05_northbound: [
     'Rumo ao norte',
@@ -300,6 +302,8 @@ export class AppScreens {
   private readonly flashbackSoundBtn: HTMLButtonElement;
   private readonly flashbackAudioPromptBtn: HTMLButtonElement;
   private readonly flashbackNextBtn: HTMLButtonElement;
+  private readonly suffolkHand = document.createElement('img');
+  private handCuePassed = false;
   private readonly cutscenePlates: [HTMLImageElement, HTMLImageElement];
   private cutsceneDots: HTMLSpanElement[];
   private readonly cutsceneStampEl: HTMLDivElement;
@@ -352,6 +356,7 @@ export class AppScreens {
   private farewellActive = false;
   private briefingMode: BriefingViewMode = 'cutscene';
   private slideIndex = 0;
+  private waitingForPlate = false;
   private slideElapsedSec = 0;
   private slideEndTailSec: number | null = null;
   private slideAudioFinished = false;
@@ -535,11 +540,11 @@ export class AppScreens {
                 <div><strong>Avaliação (1★ a 5★):</strong> Pesa objetivos cumpridos, integridade do casco, baixas de pilotos e eficiência de munição.</div>
               </div>
             </details>
-            <div class="briefing-save-warning" role="alert" hidden></div>
             <div class="briefing-pilot-line" data-role="pilot-line"></div>
             <p class="briefing-pilot-line" data-role="briefing-pause-hint"></p>
             <p class="briefing-pilot-line" data-role="segunda-launch-status" role="status" hidden></p>
           </div>
+          <div class="briefing-save-warning" role="alert" hidden></div>
           <div class="screen-btn-row briefing-btn-row">
             <button type="button" class="screen-btn screen-btn--primary" data-action="launch">DECOLAR</button>
             <button type="button" class="screen-btn" data-action="replay-briefing">REVER BRIEFING</button>
@@ -613,9 +618,14 @@ export class AppScreens {
             </div>
           </div>
         </div>
-        <div class="screen-rule"></div>
-        <div class="debrief-table" data-role="suffolk-debrief-table"></div>
-        <div class="tutorial-learned" data-role="suffolk-debrief-learned"></div>
+        <div class="suffolk-report">
+          <img class="suffolk-pencil" alt="" hidden />
+          <div class="suffolk-results" role="region" aria-label="Resultados do voo" tabindex="0">
+            <div class="debrief-table" data-role="suffolk-debrief-table"></div>
+            <div class="tutorial-learned" data-role="suffolk-debrief-learned"></div>
+          </div>
+        </div>
+        <div class="briefing-save-warning" role="alert" hidden></div>
         <div class="debrief-result" data-role="suffolk-debrief-next">Próxima etapa: briefing da Missão 1 — Ponte do Piave, Itália.</div>
         <div class="screen-btn-row">
           <button type="button" class="screen-btn screen-btn--primary" data-action="suffolk-continue" data-role="suffolk-continue">CONTINUAR PARA O PIAVE</button>
@@ -799,6 +809,10 @@ export class AppScreens {
       briefing.querySelectorAll<HTMLSpanElement>('[data-role="cutscene-dots"] .cutscene-dot'),
     );
     this.cutsceneStampEl = q<HTMLDivElement>(briefing, '[data-role="cutscene-stamp"]');
+    this.suffolkHand.alt = '';
+    this.suffolkHand.className = 'suffolk-hand';
+    this.suffolkHand.hidden = true;
+    this.cutscenePlates[1].after(this.suffolkHand);
     this.cutsceneCaptionEl = q<HTMLDivElement>(briefing, '[data-role="cutscene-caption"]');
     this.cutsceneSoundBtn = q<HTMLButtonElement>(briefing, '[data-role="cutscene-sound"]');
     this.cutsceneAudioPromptBtn = q<HTMLButtonElement>(
@@ -1205,7 +1219,7 @@ export class AppScreens {
     const slide = this.cutsceneSlides[this.slideIndex];
     if (!slide) return;
 
-    if (slide.image === SUZZARA_MAP.image && !this.briefingCutsceneEl.dataset.target) {
+    if (this.waitingForPlate) {
       this.slideElapsedSec += Math.max(0, dtSec);
       if (this.slideElapsedSec >= 15) this.showBriefingCard(true);
       return;
@@ -1226,6 +1240,12 @@ export class AppScreens {
       this.slideElapsedSec += Math.max(0, dtSec);
     }
 
+    if (slide.id === 'suffolk_brief_01' && !this.handCuePassed && this.slideElapsedSec >= slide.captions[2]!.startSec) {
+      this.handCuePassed = true;
+      const master = this.cutscenePlates[this.activePlateSlot];
+      this.suffolkHand.hidden = !master.naturalWidth || !this.suffolkHand.complete || !this.suffolkHand.naturalWidth ||
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    }
     const caption = getCaptionAtTime(slide, this.slideElapsedSec);
     if (caption !== this.lastCaptionText) {
       this.lastCaptionText = caption;
@@ -1449,7 +1469,7 @@ export class AppScreens {
     if (nextAudio) this.callbacks.onPreloadBriefingAudio?.(resolvePublicUrl(nextAudio));
   }
 
-  private enterCutsceneSlide(index: number): void {
+  private enterCutsceneSlide(index: number, apron = ''): void {
     const slide = this.cutsceneSlides[index];
     if (!slide) return;
     this.preloadBriefingImages();
@@ -1473,14 +1493,25 @@ export class AppScreens {
     const target = slide.image === SUZZARA_MAP.image
       ? (index === this.cutsceneSlides.length - 1 ? 'roof' : 'yard') : '';
     this.briefingCutsceneEl.dataset.target = '';
+    this.suffolkHand.hidden = true;
+    this.handCuePassed = false;
+    if (slide.id === 'suffolk_brief_01' && !this.suffolkHand.src) {
+      this.suffolkHand.src = resolvePublicUrl('/briefing/suffolk/briefing-release.webp');
+    }
     updateTacticalKey(this.briefingCutsceneEl, slide.id);
     this.cutsceneAudioPromptBtn.hidden = true;
     this.clearGamepadFocus();
 
     const active = this.cutscenePlates[this.activePlateSlot];
-    if (index === 0 && (this.chapter === 'suffolk' || this.chapter === 'prologue')) {
+    const opening = index === 0 && (this.chapter === 'suffolk' || this.chapter === 'piave');
+    this.waitingForPlate = false;
+    if (index === 0) {
       for (const plate of this.cutscenePlates) {
-        plate.classList.remove('is-active');
+        plate.onload = plate.onerror = null;
+        delete plate.dataset.ready;
+        plate.classList.remove('is-active', 'is-animating');
+        plate.setAttribute('aria-hidden', 'true');
+        plate.alt = '';
         plate.removeAttribute('src');
       }
     }
@@ -1501,23 +1532,34 @@ export class AppScreens {
       nextImg.style.setProperty('--kb-to-y', `${kb.to.translateYPct}%`);
       nextImg.style.setProperty('--kb-dur', `${slide.durationSec.toFixed(2)}s`);
       const loading = q(this.briefingCutsceneEl, '.chapter-loading');
+      loading.style.background = apron ? `#0d1115 url("${apron}") center / cover` : '';
+      loading.classList.toggle('is-apron', !!apron);
       loading.hidden = index !== 0 && !target;
       delete nextImg.dataset.ready;
-      const settle = (event: Event | string) => {
+      this.waitingForPlate = opening || !!target;
+      const settle = async (event: Event | string) => {
+        let failed = typeof event === 'string' || event.type === 'error';
+        if (opening && !failed && nextImg.decode) {
+          try { await nextImg.decode(); } catch { failed = true; }
+        }
         if (nextImg.onload !== settle || this.cutscenePlates[this.activePlateSlot] !== nextImg ||
             this.active !== 'briefing' || this.briefingMode !== 'cutscene' || this.cutsceneSlides[this.slideIndex] !== slide) return;
         nextImg.onload = nextImg.onerror = null;
         loading.hidden = true;
-        if (!target) return;
-        if (typeof event === 'string' || event.type === 'error') {
+        if (!this.waitingForPlate) return;
+        this.waitingForPlate = false;
+        if (failed) {
           this.showBriefingCard(true);
           return;
         }
         this.slideElapsedSec = 0;
+        if (opening) nextImg.classList.add('is-animating');
         nextImg.dataset.ready = 'true';
         this.briefingCutsceneEl.dataset.target = target;
-        this.lastCaptionText = this.cutsceneCaptionEl.textContent = getCaptionAtTime(slide, 0);
         this.playCutsceneAudio(slide);
+        if (this.callbacks.onGetBriefingAudioTime?.() !== 'pending') {
+          this.lastCaptionText = this.cutsceneCaptionEl.textContent = getCaptionAtTime(slide, 0);
+        }
       };
       nextImg.onload = nextImg.onerror = settle;
       nextImg.src = resolvePublicUrl(slide.image);
@@ -1526,7 +1568,8 @@ export class AppScreens {
       prevImg.setAttribute('aria-hidden', 'true');
       nextImg.classList.remove('is-animating');
       void nextImg.offsetWidth;
-      nextImg.classList.add('is-active', 'is-animating');
+      nextImg.classList.add('is-active');
+      if (!opening) nextImg.classList.add('is-animating');
       prevImg.classList.remove('is-active');
     }
 
@@ -1553,7 +1596,7 @@ export class AppScreens {
     this.cutsceneLaunchBtn.hidden = !lastLaunchSlide || this.chapter === 'prologue';
     this.cutscenePauseHintEl.hidden = this.cutsceneLaunchBtn.hidden;
 
-    const initialCaption = target && !this.briefingCutsceneEl.dataset.target ? '' : getCaptionAtTime(slide, 0);
+    const initialCaption = this.waitingForPlate ? '' : getCaptionAtTime(slide, 0);
     this.lastCaptionText = initialCaption;
     this.cutsceneCaptionEl.textContent = initialCaption;
     if (slide.speaker) this.cutsceneCaptionEl.setAttribute('aria-label', slide.speaker);
@@ -1562,7 +1605,7 @@ export class AppScreens {
     if (index === 0 && !segunda) {
       this.callbacks.onBriefingSlideChime?.();
     }
-    if (target && !this.briefingCutsceneEl.dataset.target) {
+    if (this.waitingForPlate) {
       this.callbacks.onStopBriefingAudio?.();
       return;
     }
@@ -1627,6 +1670,7 @@ export class AppScreens {
     q(this.briefingCutsceneEl, '.chapter-loading strong').textContent = painting.title;
     this.preloadedSlides = false;
     const segunda = chapter === 'segunda';
+    this.screens.briefing.classList.toggle('screen--suffolk', chapter === 'suffolk');
     this.screens.briefing.classList.toggle('screen--segunda', segunda);
     this.screens.debrief.classList.toggle('screen--segunda', segunda);
     q(this.briefingCardEl, '.suzzara-summary').hidden = true;
@@ -1721,10 +1765,11 @@ export class AppScreens {
       q<HTMLElement>(pause, '.pause-card').scrollTop = 0;
       q<HTMLButtonElement>(pause, '[data-action="resume"]').focus({ preventScroll: true });
     } else if (screen === 'briefing') {
+      const apron = prev === 'flashback' && this.flashbackSlides[this.fbSlideIndex]?.id === 'flashback_06_suffolk';
       const back = q<HTMLButtonElement>(this.screens.briefing, '[data-role="mission-replay-back"]');
       back.hidden = !this.replay;
       if (this.cutsceneSlides.length) {
-        this.enterCutsceneSlide(0);
+        this.enterCutsceneSlide(0, apron ? this.flashbackPlates[this.fbActivePlateSlot].src : '');
         if (prev === 'missions') this.cutsceneNextBtn.focus({ preventScroll: true });
       } else {
         this.skipCutscene();
@@ -1897,13 +1942,16 @@ export class AppScreens {
     const restartBriefing = chapterChanged && name === 'briefing' && this.active === 'briefing';
     const openingPause = name === 'pause' && this.active !== 'pause';
     this.show(name);
+    const saveWarning = !this.replay && !state.mission.hasPendingRestore && state.mission.campaignStarted &&
+      state.save.lastWriteOk === false && (chapter === 'suffolk' || (chapter === 'piave' && name === 'briefing'))
+      ? 'Não foi possível salvar. ' + saveRecoveryText(state.save) : '';
     if (name === 'pause') {
       q<HTMLButtonElement>(this.screens.pause, '[data-action="review-segunda-memory"]').hidden =
         !extras.segundaMemoryReplay;
       if (openingPause || chapterChanged) {
-        const saveWarning = chapter === 'segunda' && state.mission.campaignStarted && state.save.lastWriteOk === false
-          ? SEGUNDA_CHECKPOINT_WRITE_WARNING : '';
-        this.updatePauseDetails(extras.pauseDetails, saveWarning);
+        const pauseWarning = chapter === 'segunda' && state.mission.campaignStarted && state.save.lastWriteOk === false
+          ? SEGUNDA_CHECKPOINT_WRITE_WARNING : saveWarning;
+        this.updatePauseDetails(extras.pauseDetails, pauseWarning);
       }
       const instruction = extras.pauseDetails?.pauseInstruction ?? '';
       if (this.pauseInstructionEl.textContent !== instruction) {
@@ -1917,14 +1965,6 @@ export class AppScreens {
       this.lastKey = '';
     }
     const launchStatus = chapter === 'segunda' ? extras.segundaLaunchStatus : undefined;
-    const saveWarning = name === 'briefing' && chapter === 'suffolk' && !this.replay &&
-      !state.mission.hasPendingRestore && state.mission.campaignStarted && state.save.lastWriteOk === false
-      ? !state.save.continueVisible
-        ? 'Não foi possível salvar. Se sair agora, você terá que começar de novo.'
-        : state.save.lastCheckpointId === 'prologue_approach'
-          ? 'Não foi possível salvar. “Continuar” ainda leva a Suzzara.'
-          : 'Não foi possível salvar. “Continuar” retoma o último ponto salvo.'
-      : '';
     const baseKey = `${this.buildKey(name, state, summary, muted, ordnance, modeUi)}|${this.replay}|${launchStatus ?? ''}|${saveWarning}`;
     const key =
       name === 'suffolk_debrief' && extras.suffolkDebrief
@@ -1949,7 +1989,7 @@ export class AppScreens {
     else if (name === 'debrief') {
       if (chapter === 'segunda') this.updateSegundaDebrief(state, extras.segundaDebrief ?? null);
       else this.updateDebrief(state, summary);
-    } else if (name === 'suffolk_debrief') this.updateSuffolkDebrief(state, extras.suffolkDebrief ?? null);
+    } else if (name === 'suffolk_debrief') this.updateSuffolkDebrief(state, extras.suffolkDebrief ?? null, saveWarning);
     else if (name === 'game_over') this.updateGameOver(state, summary, extras.segundaDebrief?.lossCause);
     else if (name === 'pause') this.updatePause(muted, state.mission.invertPitch, modeUi, chapter);
     else if (name === 'out_of_ordnance') this.updateOrdnance(ordnance, extras.prologueMiss);
@@ -2087,7 +2127,7 @@ export class AppScreens {
         '<strong>Portões:</strong> decole da pista e atravesse os 4 portões costeiros em ordem',
         '<strong>Faixa de tiro:</strong> rajadas curtas de .50 cal para destruir ao menos 3 dos 6 alvos de madeira',
         `<strong>Bombardeio:</strong> Solte a bomba de 500 lb no círculo quadriculado. ${SUFFOLK_RECOVERY_INSTRUCTION}`,
-        '<strong>Pouso:</strong> passe pelo portão de liberação, alinhe com a pista e pare. Se precisar, arremeta com potência máxima.',
+        '<strong>Pouso:</strong> após o último portão, você já estará na final. Pouse e reduza a manete ao mínimo até parar. Se precisar, arremeta com potência máxima.',
       ],
     };
   }
@@ -2189,8 +2229,14 @@ export class AppScreens {
     this.flashbackSoundBtn.setAttribute('aria-pressed', String(muted));
   }
 
-  private updateSuffolkDebrief(state: GameState, debrief: SuffolkDebriefView | null): void {
-    q(this.screens.suffolk_debrief, '[data-role="suffolk-debrief-next"]').hidden = this.replay;
+  private updateSuffolkDebrief(state: GameState, debrief: SuffolkDebriefView | null, saveWarning: string): void {
+    const pencil = q<HTMLImageElement>(this.screens.suffolk_debrief, '.suffolk-pencil');
+    pencil.hidden = !debrief;
+    if (debrief && !pencil.src) pencil.src = resolvePublicUrl('/briefing/suffolk/debrief.webp');
+    const warning = q(this.screens.suffolk_debrief, '.briefing-save-warning');
+    warning.textContent = saveWarning;
+    warning.hidden = !saveWarning;
+    q(this.screens.suffolk_debrief, '[data-role="suffolk-debrief-next"]').hidden = this.replay || !!saveWarning;
     q(this.screens.suffolk_debrief, '[data-role="suffolk-continue"]').textContent = this.replay
       ? 'MENU PRINCIPAL' : 'CONTINUAR PARA O PIAVE';
     this.suffolkDebriefSubtitleEl.textContent = 'Suffolk County Army Air Field · Long Island · 1944';
@@ -2233,7 +2279,7 @@ export class AppScreens {
         tone: 'neutral',
       },
       {
-        label: 'Pontuação segura',
+        label: 'Pontuação',
         value: `${debrief.score} pts · ${debrief.pilotsLost} pilotos perdidos`,
         tone: debrief.pilotsLost === 0 ? 'good' : 'bad',
       },

@@ -93,6 +93,8 @@ describe('Suffolk combat systems (guns, bullseye bomb)', () => {
     stepSuffolkCombat(state, combat, { fire: false, bomb: true }, FIXED_DT, rng);
     expect(combat.bombsRemaining).toBe(1);
     expect(combat.stats.bombsDropped).toBe(1);
+    expect(build().waypoint).toBeNull();
+    expect(build().task?.label).toBe('Suba e aguarde o impacto');
     expect(bombReleaseReady(build().bombSight)).toBe(false);
     expect(build().tip?.text).toBe('Puxe para cima');
     for (let i = 0; i < Math.round(10 / FIXED_DT); i += 1) {
@@ -110,10 +112,85 @@ describe('Suffolk combat systems (guns, bullseye bomb)', () => {
     flow.bombDrop = { impact, qualified: true, recovered: false };
     expect(build().bombSight).toBeNull();
     expect(build().tip?.text).toBe('Puxe para cima');
-    expect(build().task).toEqual({ label: 'Recuperar altitude', detail: '' });
+    state.player.altitudeAgl = 37.33;
+    state.mission.paused = true;
+    expect(build().task).toEqual({ label: 'Recuperar altitude', detail: '50 m' });
+    expect(build().waypoint).toBeNull();
+    expect(build().primaryObjectives[3]!.done).toBe(false);
     flow.bombDrop.recovered = true;
     flow.phase = 'CLEARANCE';
+    expect(build().primaryObjectives[3]!.done).toBe(true);
     expect(build().task).toEqual({ label: 'Passar pelo portão de liberação', detail: '' });
+  });
+
+  it('names the missed gate and remaining boards until the pilot closes again', () => {
+    const state = createInitialGameState();
+    const combat = createSuffolkCombatState();
+    const flow = createSuffolkFlowState();
+    const camera = new THREE.PerspectiveCamera();
+    const build = () => buildSuffolkHudOverlay(state, combat, flow, camera, 640, 320, 0);
+    flow.phase = 'WAYPOINTS';
+    flow.nextRingIndex = 1;
+    placePlayer(state, 0, 130, 1200);
+    expect(build().task).toEqual({ label: 'Volte ao portão 2', detail: '1/4' });
+    expect(build().lesson).toBeNull();
+    placePlayer(state, 0, 130, 1200, 0);
+    expect(build().task?.label).toBe('Passar pelos portões');
+    flow.phase = 'GUNNERY';
+    placePlayer(state, 0, 130, 2820);
+    combat.panels[0]!.destroyed = true;
+    expect(build().task).toEqual({ label: 'Suba e volte à faixa', detail: 'Faltam 2' });
+    combat.panels[1]!.destroyed = true;
+    expect(build().task?.detail).toBe('Falta 1');
+    placePlayer(state, 0, 130, 2820, 0);
+    expect(build().task?.detail).toBe('2/3');
+  });
+
+  it('waits for impact, reacquires with a spare and waits again with an empty rack', () => {
+    const state = createInitialGameState();
+    const combat = createSuffolkCombatState();
+    const flow = createSuffolkFlowState();
+    flow.phase = 'DIVE_BOMB';
+    const camera = new THREE.PerspectiveCamera();
+    const build = () => buildSuffolkHudOverlay(state, combat, flow, camera, 640, 320, 0);
+    const rng = createRng(8);
+    const step = (bomb: boolean) => stepSuffolkCombat(state, combat, { fire: false, bomb }, FIXED_DT, rng);
+    placePlayer(state, 0, 130, 3500);
+    step(true);
+    expect(build().waypoint).toBeNull();
+    for (let i = 0; i < 10 / FIXED_DT && !combat.lastBullseyeImpact; i++) step(false);
+    expect(build().task?.label).toBe('Errou. Volte ao círculo');
+    expect(build().bombSight).toBeNull();
+    placePlayer(state, 0, 38, 3650);
+    expect(build().task?.label).toContain('Suba');
+    expect(build().waypoint).toBeNull();
+    combat.timeSec += SUFFOLK_CONFIG.bannerDefaultSec + FIXED_DT;
+    placePlayer(state, 0, 130, 3650, 0);
+    expect(build().bombSight?.released).toBe(false);
+    expect(build().waypoint?.label).toBe('CÍRCULO DE BOMBARDEIO');
+    placePlayer(state, 0, 38, 3580, 0);
+    expect(build().task?.label).toBe('Acertar o círculo');
+    expect(build().bombSight?.released).toBe(false);
+    step(true);
+    expect(combat.bombsRemaining).toBe(0);
+    expect(build().bombSight?.released).toBe(true);
+    expect(build().waypoint).toBeNull();
+    expect(build().tip?.text).toBe('Puxe para cima');
+  });
+
+  it('calls for a climb immediately after a low undershoot even while closing', () => {
+    const state = createInitialGameState();
+    const combat = createSuffolkCombatState();
+    const flow = createSuffolkFlowState();
+    flow.phase = 'DIVE_BOMB';
+    const rng = createRng(9);
+    placePlayer(state, 0, 38, SUFFOLK_CONFIG.bullseye.z - 400);
+    for (let i = 0; i < 10 / FIXED_DT && !combat.lastBullseyeImpact; i++) {
+      stepSuffolkCombat(state, combat, { fire: false, bomb: i === 0 }, FIXED_DT, rng);
+    }
+    const overlay = buildSuffolkHudOverlay(state, combat, flow, new THREE.PerspectiveCamera(), 640, 320, 0);
+    expect(overlay.task?.label).toBe('Errou. Suba antes de voltar');
+    expect(overlay.bombSight).toBeNull();
   });
 
   it('bomb blast damage also destroys gunnery panels near the impact', () => {
@@ -219,11 +296,14 @@ describe('Suffolk tutorial HUD helpers', () => {
     });
     expect(diveOverlay.bombSight?.onTarget).toBe(true);
     expect(diveOverlay.waypoint?.label).toBe('CÍRCULO DE BOMBARDEIO');
+    expect(diveOverlay.waypoint).toMatchObject({ onScreen: true, labelHidden: true });
+    expect(diveOverlay.bombSight?.showImpactDiamond).toBe(true);
     expect(diveOverlay.tip).toBeNull();
     expect(diveOverlay.lesson).toBeNull();
     const root = document.createElement('div');
     const hud = new HudShell(root);
     hud.update(buildWorldRenderState(state, 1), diveOverlay);
+    expect(root.querySelector('.hud-waypoint.is-visible.is-label-suppressed')).not.toBeNull();
     expect(root.querySelector('.hud-bombsight.is-visible.is-on-target .hud-bombsight-label')?.textContent)
       .toBe('CÍRCULO · TOQUE BOMBA');
     expect(diveOverlay.objectives[1]!.done).toBe(true);

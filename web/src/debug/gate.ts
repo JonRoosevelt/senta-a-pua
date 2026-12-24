@@ -12,3 +12,4 @@ export const LAB_URL = QA_BUILD ? '/?debug=1&gym=lab' : import.meta.env.DEV || L
 export const LAB_ACTIVE = (DEBUG_GATE || LAB_PREVIEW) && typeof location !== 'undefined' &&
   new URLSearchParams(location.search).get('gym') === 'lab';
 export const SUZZARA_GYM = LAB_ACTIVE && new URLSearchParams(location.search).get('exercise') === 'suzzara';
+export const SUFFOLK_GYM = LAB_ACTIVE && new URLSearchParams(location.search).get('exercise') === 'suffolk';

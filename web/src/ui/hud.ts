@@ -455,6 +455,7 @@ export class HudShell {
   }
 
   private updateOverlay(overlay: HudOverlayData, playerYawDeg: number, inputMode: InputMode): void {
+    this.root.classList.toggle('is-suffolk-dive', overlay.state === 'SUFFOLK_DIVE_BOMB');
     this.root.classList.toggle('is-depot-run', overlay.state === 'PROLOGUE_HANGAR_ATTACK');
     this.stateEl.hidden = !overlay.task;
     this.stateEl.classList.toggle('is-returning', !!overlay.compactReturn);
@@ -522,6 +523,8 @@ export class HudShell {
     this.radioEl.classList.toggle('is-segunda-task', !!overlay.replaceTaskWithRadio);
     const hideTaskForCaption = overlay.task && !overlay.compactReturn && captionVisible && (overlay.replaceTaskWithRadio ??
       labelRectsOverlap(this.stateEl.getBoundingClientRect(), this.radioEl.getBoundingClientRect(), 0));
+    this.stateEl.classList.toggle('is-suffolk-return', !!overlay.compactReturn &&
+      overlay.state.startsWith('SUFFOLK_') && captionVisible);
     this.stateEl.style.visibility = hideTaskForCaption ? 'hidden' : '';
 
     const hitAngle = overlay.playerHitAngleRad;
@@ -585,8 +588,24 @@ export class HudShell {
     const target = sight && objectiveInSight && overlay.target?.onScreen && !releaseReady &&
       !overlay.bombSight?.released ? null : overlay.target;
     const gunWaypoint = overlay.state === 'SUFFOLK_GUNNERY' || overlay.waypoint?.aimId === aimId;
-    const waypoint = sight && gunWaypoint && overlay.waypoint?.onScreen ? null : overlay.waypoint;
+    let waypoint = sight && gunWaypoint && overlay.waypoint?.onScreen ? null : overlay.waypoint;
     this.updateTarget(target);
+    if (waypoint && !waypoint.onScreen && overlay.state.startsWith('SUFFOLK_') &&
+        document.body.matches('.is-touch.touch-active:not(.gamepad-active)')) {
+      let x = waypoint.x;
+      for (const control of document.querySelectorAll('.touch-controls :is(.touch-stick, .touch-throttle, .touch-btn)')) {
+        const rect = control.getBoundingClientRect();
+        if (waypoint.y < rect.top - 20 || waypoint.y > rect.bottom + 20) continue;
+        if (control.classList.contains('touch-stick')) x = Math.max(x, rect.right + 20);
+        else x = Math.min(x, rect.left - 20);
+      }
+      let y = waypoint.y;
+      if (captionVisible && overlay.state === 'SUFFOLK_FINAL') {
+        const caption = this.radioEl.getBoundingClientRect();
+        if (labelRectsOverlap({ left: x, right: x, top: y, bottom: y }, caption, 16)) y = caption.top - 16;
+      }
+      if (x !== waypoint.x || y !== waypoint.y) waypoint = { ...waypoint, x, y, labelHidden: true };
+    }
     this.updateWaypoint(waypoint);
     this.updateSecondary(sight ? overlay.secondary.filter(({ kind }) =>
       !(kind === 'train' && aimId.startsWith('train:')) &&
@@ -787,8 +806,13 @@ export class HudShell {
         labelY = 'max(14vh + 20px, 67px)';
       }
     }
-    this.bombSightLabelEl.style.translate = depot
-      ? `calc(${labelX} - ${depot.x}px) calc(${labelY} - ${depot.y}px)` : '';
+    const suffolk = touch && overlay.state === 'SUFFOLK_DIVE_BOMB';
+    if (suffolk) {
+      labelX = 'max(14px, env(safe-area-inset-left)) + 110px';
+      labelY = '126px';
+    }
+    this.bombSightLabelEl.style.translate = sight && (depot || suffolk)
+      ? `calc(${labelX} - ${sight.x}px) calc(${labelY} - ${sight.y}px)` : '';
     const label = sight ? this.bombSightLabelEl.getBoundingClientRect() : null;
     const avoidTouchChrome = touch && Boolean(sight?.showImpactDiamond || piaveRelease);
     let hideRing = false;
@@ -802,6 +826,7 @@ export class HudShell {
         '.touch-controls :is(.touch-stick, .touch-stick-label, .touch-throttle, .touch-throttle-label, .touch-btn)',
       );
       const obstacles = Array.from(controls, (control) => control.getBoundingClientRect());
+      if (suffolk) obstacles.push(this.flightEl.getBoundingClientRect());
       hideRing = Boolean(ring && (!sight?.onScreen || obstacles.some((rect) => labelRectsOverlap(ring, rect, 4))));
       hideLabel = hideRing || label.left < 0 || label.right > window.innerWidth || label.top < 0 ||
         obstacles.some((rect) => labelRectsOverlap(label, rect, 4));
@@ -811,19 +836,28 @@ export class HudShell {
     const candidate = overlay.tip?.id === 'bombLock' ? null : overlay.tip?.id === 'flakLock'
       ? { ...overlay.tip, text: overlay.tip.text.replace('ALVO NO CONE · ', '') }
       : overlay.tip;
+    const obscuredAim = suffolk && sight && !sight.released && !overlay.criticalTip &&
+      !overlay.guidancePaused && !danger && !releaseReady && (!overlay.banner || candidate?.id === 'suffolkBomb')
+      ? { id: 'suffolkBomb', text: 'Alinhe com o círculo' } : null;
     const tipForPhase = !overlay.guidancePaused && (overlay.criticalTip || (!danger && !releaseReady))
-      ? candidate : null;
+      ? (hideRing && obscuredAim) || candidate : null;
     const releaseFallback = hideLabel && releaseReady ? sight?.releaseCommand : null;
     this.updateTip(
       releaseFallback ? { id: 'bombLock', text: releaseFallback } : tipForPhase,
       sight?.showImpactDiamond || overlay.state === 'SUFFOLK_DIVE_BOMB',
       overlay.state === 'SUFFOLK_CLEARANCE',
     );
-    const tip = this.tipEl.classList.contains('is-visible') && !overlay.spotter?.active
+    let tip = this.tipEl.classList.contains('is-visible') && !overlay.spotter?.active
       ? this.tipEl.getBoundingClientRect()
       : null;
     if (avoidTouchChrome && tip && label) {
-      hideRing ||= Boolean(ring && labelRectsOverlap(ring, tip, 4));
+      if (!hideRing && ring && labelRectsOverlap(ring, tip, 4)) {
+        hideRing = true;
+        if (obscuredAim) {
+          this.updateTip(obscuredAim, true);
+          tip = this.tipEl.getBoundingClientRect();
+        }
+      }
       hideLabel ||= hideRing || labelRectsOverlap(label, tip, 4);
     }
     if (depot) {

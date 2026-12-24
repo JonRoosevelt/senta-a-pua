@@ -325,7 +325,7 @@ describe('Sprint 2 UI: chapter briefings (briefingScript -> AppScreens DOM)', ()
     root.remove();
   });
 
-  it('switches slide sets between prologue, suffolk and the 4-slide Piave briefing', () => {
+  it('switches slide sets between prologue, suffolk and the 4-slide Piave briefing', async () => {
     const root = makeRoot();
     const { callbacks, played } = makeCallbacks();
     const screens = new AppScreens(root, callbacks);
@@ -341,8 +341,10 @@ describe('Sprint 2 UI: chapter briefings (briefingScript -> AppScreens DOM)', ()
     );
     expect(briefingEl.querySelectorAll('.cutscene-dot')).toHaveLength(3);
     expect(briefingEl.querySelector<HTMLImageElement>('.cutscene-plate.is-active')!.src).toMatch(
-      /\/briefing\/sprint2\/suffolk_brief_01\.webp$/,
+      /\/briefing\/suffolk\/briefing\.webp$/,
     );
+    briefingEl.querySelector('.cutscene-plate.is-active')!.dispatchEvent(new Event('load'));
+    await Promise.resolve();
     expect(played[played.length - 1]).toMatch(/\/audio\/briefing\/suffolk_brief_01\.mp3$/);
 
     setChapter(state, 'piave');
@@ -354,6 +356,8 @@ describe('Sprint 2 UI: chapter briefings (briefingScript -> AppScreens DOM)', ()
     expect(briefingEl.querySelector<HTMLImageElement>('.cutscene-plate.is-active')!.src).toMatch(
       /\/briefing\/slide_01_briefing_room\.webp$/,
     );
+    briefingEl.querySelector('.cutscene-plate.is-active')!.dispatchEvent(new Event('load'));
+    await Promise.resolve();
     expect(played[played.length - 1]).toMatch(/\/audio\/briefing\/slide_01\.mp3$/);
     // Skipping Piave restores the original ORDEM DE OPERAÇÃO card copy (not the prologue card).
     briefingEl.querySelector<HTMLButtonElement>('[data-action="cutscene-skip"]')!.click();
@@ -555,7 +559,7 @@ describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', ()
     root.remove();
   });
 
-  it.each(['skip', 'natural'])('clears the attack map on the %s cut to Suffolk', exit => {
+  it.each(['skip', 'natural'])('clears the attack map on the %s cut to Suffolk', async exit => {
     const root = makeRoot();
     const { callbacks, played } = makeCallbacks();
     const tracker = new GamepadUiTracker();
@@ -576,7 +580,14 @@ describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', ()
     const cut = root.querySelector<HTMLElement>('[data-role="briefing-cutscene"]')!;
     expect(cut.querySelector('img[src*="suzzara-map"]')).toBeNull();
     expect(cut.dataset.target).toBe('');
-    expect(cut.querySelector<HTMLImageElement>('.cutscene-plate.is-active')!.src).toContain('suffolk_brief_01.webp');
+    expect(cut.querySelector<HTMLImageElement>('.cutscene-plate.is-active')!.src).toContain('/suffolk/briefing.webp');
+    const loading = cut.querySelector<HTMLElement>('.chapter-loading')!;
+    expect(loading.classList.contains('is-apron')).toBe(exit === 'natural');
+    if (exit === 'natural') expect(loading.style.background).toContain('flashback_06_suffolk');
+    screens.tickBriefing(1.6);
+    expect(played.at(-1)).not.toContain('suffolk_brief_01.mp3');
+    cut.querySelector('.cutscene-plate.is-active')!.dispatchEvent(new Event('load'));
+    await Promise.resolve();
     expect(played.at(-1)).toContain('suffolk_brief_01.mp3');
     const sample = () => {
       const ui = tracker.sample(pad);

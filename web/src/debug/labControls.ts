@@ -18,6 +18,7 @@ export function controls(
     <button data-hide>Hide</button></nav>
     <aside hidden>
       <button data-suzzara>Suzzara</button>
+      <button data-suffolk>Suffolk</button>
       <button data-admin>Back to Admin</button>
       <label>Test speed <select aria-label="Test speed"><option value="0">Pause</option><option value="0.25">¼×</option><option value="0.5">½×</option><option value="1" selected>1×</option><option value="2">2×</option></select></label>
       <label>Sun angle <input type="range" min="10" max="85" value="52"></label>
@@ -150,6 +151,7 @@ export function controls(
     center();
   };
   button('suzzara').onclick = () => location.assign(LAB_URL + '&exercise=suzzara');
+  button('suffolk').onclick = () => location.assign(LAB_URL + '&exercise=suffolk');
   button('admin').onclick = () => {
     if (history.length === 1) window.close();
     window.setTimeout(() => location.assign('/admin'), 150);

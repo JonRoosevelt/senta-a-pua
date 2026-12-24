@@ -10,8 +10,10 @@ import { createSuffolkCombatState } from '../src/mission/suffolkCombat.ts';
 import { SUFFOLK_CONFIG, SUFFOLK_RADIO_LINES } from '../src/mission/suffolkConfig.ts';
 import { createSuffolkFlowState, showSuffolkBanner } from '../src/mission/suffolkFlow.ts';
 import type { SuffolkDebriefView } from '../src/mission/suffolkSession.ts';
+import { TouchControls } from '../src/platform/touchControls.ts';
 import { SaveManager } from '../src/save/saveManager.ts';
 import { MemoryStorage } from '../src/save/storage.ts';
+import { SUFFOLK_BRIEFING_SLIDES } from '../src/ui/briefingScript.ts';
 import { HudShell } from '../src/ui/hud.ts';
 import { AppScreens, type ScreenCallbacks } from '../src/ui/screens.ts';
 import { buildSuffolkHudOverlay, getSuffolkHint } from '../src/ui/suffolkHud.ts';
@@ -65,13 +67,178 @@ function sampleDebrief(overrides: Partial<SuffolkDebriefView> = {}): SuffolkDebr
       'Curvas inclinadas com o nariz no horizonte e recuperação antes do próximo portão',
       'Rajadas curtas de .50 cal corrigindo pelo traçante',
       'Bomba de 500 lb no círculo quadriculado com recuperação acima da altitude mínima',
-      'Retorno pelo portão de liberação e disciplina de formação',
+      'Entrada na final após o último portão',
     ],
     ...overrides,
   };
 }
 
+describe('Suffolk spoken orders', () => {
+  it('holds the first order through decode, ignores skipped work and retries from the start', async () => {
+    const root = document.createElement('div');
+    const callbacks = makeCallbacks();
+    const screens = new AppScreens(root, callbacks);
+    const state = createInitialGameState();
+    setChapter(state, 'suffolk');
+    state.mission.screen = 'briefing';
+    screens.sync(state, null);
+    const plate = () => root.querySelector<HTMLImageElement>('.cutscene-plate.is-active')!;
+    const loading = root.querySelector<HTMLElement>('.chapter-loading')!;
+    const caption = root.querySelector('[data-role="cutscene-caption"]')!;
+    let release!: () => void;
+    vi.spyOn(plate(), 'decode').mockReturnValueOnce(new Promise<void>(resolve => { release = resolve; }));
+    plate().dispatchEvent(new Event('load'));
+    screens.tickBriefing(8);
+    expect(loading.hidden).toBe(false);
+    expect(caption.textContent).toBe('');
+    screens.skipCutscene();
+    root.querySelector<HTMLButtonElement>('[data-action="replay-briefing"]')!.click();
+    release();
+    await Promise.resolve();
+    expect(callbacks.onPlayBriefingAudio).not.toHaveBeenCalled();
+    expect(loading.hidden).toBe(false);
+    plate().dispatchEvent(new Event('load'));
+    await Promise.resolve();
+    expect(loading.hidden).toBe(true);
+    expect(caption.textContent).toMatch(/^Agosto/);
+    expect(callbacks.onPlayBriefingAudio).toHaveBeenCalledOnce();
+    screens.advanceCutscene();
+    screens.tickBriefing(4.349);
+    expect(caption.textContent).toMatch(/^Após/);
+    screens.tickBriefing(0.001);
+    expect(caption.textContent).toMatch(/^Sinta/);
+  });
+
+  it('clears both Suffolk layers before Piave and falls back to written orders on timeout', async () => {
+    const root = document.createElement('div');
+    const callbacks = makeCallbacks();
+    const screens = new AppScreens(root, callbacks);
+    const state = createInitialGameState();
+    setChapter(state, 'suffolk');
+    state.mission.screen = 'briefing';
+    screens.sync(state, null);
+    screens.showBriefingSlide(1);
+    screens.showBriefingSlide(2);
+    state.mission.screen = 'debrief';
+    screens.sync(state, null, false, null, null, { suffolkDebrief: sampleDebrief() });
+    setChapter(state, 'piave');
+    state.mission.screen = 'briefing';
+    callbacks.onPlayBriefingAudio.mockClear();
+    screens.sync(state, null);
+    const cut = root.querySelector('[data-role="briefing-cutscene"]')!;
+    expect(cut.querySelectorAll('.cutscene-plate[src]')).toHaveLength(1);
+    expect(cut.querySelector('.cutscene-plate.is-active')!.getAttribute('src')).toContain('briefing_room');
+    expect(cut.querySelector('.cutscene-tactical-key')!.textContent).toBe('');
+    expect(cut.querySelector('.cutscene-caption')!.textContent).toBe('');
+    screens.tickBriefing(15);
+    expect(root.querySelector<HTMLElement>('[data-role="briefing-card"]')!.hidden).toBe(false);
+    cut.querySelector('.cutscene-plate.is-active')!.dispatchEvent(new Event('load'));
+    await Promise.resolve();
+    expect(callbacks.onPlayBriefingAudio).not.toHaveBeenCalled();
+  });
+
+  it.each(['ready', 'late', 'reduced'])('checks the hand once on the final phrase (%s)', async mode => {
+    const root = document.createElement('div');
+    const callbacks = makeCallbacks();
+    let time: number | 'pending' = 'pending';
+    const screens = new AppScreens(root, { ...callbacks, onGetBriefingAudioTime: () => time });
+    const state = createInitialGameState();
+    setChapter(state, 'suffolk');
+    state.mission.screen = 'briefing';
+    screens.sync(state, null, false, null, null);
+    const hand = root.querySelector<HTMLImageElement>('.suffolk-hand')!;
+    const master = root.querySelector<HTMLImageElement>('.cutscene-plate.is-active')!;
+    master.dispatchEvent(new Event('load'));
+    await Promise.resolve();
+    Object.defineProperty(master, 'naturalWidth', { value: 1672 });
+    Object.defineProperty(hand, 'naturalWidth', { value: 1672 });
+    let ready = mode !== 'late';
+    Object.defineProperty(hand, 'complete', { get: () => ready });
+    const media = vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: mode === 'reduced' } as MediaQueryList);
+    try {
+      const phrase = SUFFOLK_BRIEFING_SLIDES[0]!.captions[2]!;
+      screens.tickBriefing(10);
+      expect(hand.hidden).toBe(true);
+      time = phrase.startSec - 0.01;
+      screens.tickBriefing(0);
+      expect(hand.hidden).toBe(true);
+      time = phrase.startSec;
+      screens.tickBriefing(0.01);
+      expect(root.querySelector('[data-role="cutscene-caption"]')?.textContent).toBe(phrase.text);
+      expect(hand.hidden).toBe(mode !== 'ready');
+      ready = true;
+      time += 1;
+      screens.tickBriefing(1);
+      expect(hand.hidden).toBe(mode !== 'ready');
+      root.querySelector<HTMLButtonElement>('[data-action="cutscene-next"]')!.click();
+      expect(hand.hidden).toBe(true);
+      expect(root.querySelector('.cutscene-plate.is-active')?.getAttribute('src')).toContain('/opening/suffolk.webp');
+    } finally {
+      media.mockRestore();
+    }
+  });
+
+  it('keeps the route and recovery threshold in muted orders after skip', () => {
+    const root = document.createElement('div');
+    const screens = new AppScreens(root, makeCallbacks());
+    const state = createInitialGameState();
+    setChapter(state, 'suffolk');
+    state.mission.screen = 'briefing';
+    screens.sync(state, null, true, null, null);
+    screens.showBriefingSlide(2);
+    const route = root.querySelector<HTMLImageElement>('.cutscene-plate.is-active')!;
+    expect(route.src).toContain('/suffolk/route.svg');
+    expect(route.alt).toContain('mar à esquerda');
+    root.querySelector<HTMLButtonElement>('[data-action="cutscene-skip"]')!.click();
+    for (const selector of ['.cutscene-tactical-key', '[data-role="briefing-card"]']) {
+      const orders = root.querySelector(selector)!.textContent!;
+      expect(orders).toContain(`${SUFFOLK_CONFIG.ringsRequired} portões em ordem`);
+      expect(orders).toContain(`${SUFFOLK_CONFIG.gunneryRequired} dos ${SUFFOLK_CONFIG.gunneryTargets.length} painéis`);
+      expect(orders).toContain(`${SUFFOLK_CONFIG.diveRecoverMinAltitudeAgl} m do solo`);
+      expect(orders).toContain('final direta. Pouse e pare na pista');
+    }
+  });
+});
+
 describe('Suffolk tutorial debrief screen (AppScreens DOM)', () => {
+  it.each([
+    ['SUFFOLK_FINAL', 'Pouso em Suffolk'],
+    ['SUFFOLK_DEBRIEF', 'Resultados de Suffolk'],
+    ['SUFFOLK_DIVE_BOMB', 'Bombardeio'],
+  ] as const)('names the stored phase %s after a failed handoff', (phase, destination) => {
+    const root = document.createElement('div');
+    const state = createInitialGameState();
+    setChapter(state, 'suffolk');
+    state.mission.screen = 'debrief';
+    state.mission.campaignStarted = true;
+    Object.assign(state.save, { lastWriteOk: phase === 'SUFFOLK_DEBRIEF', continueVisible: true,
+      lastCheckpointId: 'suffolk_takeoff', lastCheckpointState: phase });
+    const screens = new AppScreens(root, { ...makeCallbacks(), onSuffolkContinue: () => {
+      setChapter(state, 'piave');
+      state.mission.screen = 'briefing';
+      state.save.lastWriteOk = false;
+    } });
+    screens.sync(state, null, false, null, null, { suffolkDebrief: sampleDebrief() });
+    const alert = root.querySelector<HTMLElement>('[data-screen="suffolk_debrief"] [role="alert"]')!;
+    expect(alert.hidden).toBe(phase === 'SUFFOLK_DEBRIEF');
+    if (!alert.hidden) expect(alert.textContent).toContain(destination);
+    expect(root.textContent).not.toContain('Pontuação segura');
+    root.querySelector<HTMLButtonElement>('[data-action="suffolk-continue"]')!.click();
+    screens.sync(state, null);
+    const warning = root.querySelector<HTMLElement>('[data-role="briefing-cutscene"] .briefing-save-warning')!;
+    expect(warning.closest('[hidden]')).toBeNull();
+    expect(warning.textContent).toContain(destination);
+    root.querySelector<HTMLButtonElement>('[data-action="cutscene-skip"]')!.click();
+    const orders = root.querySelector<HTMLElement>('[data-role="briefing-card"] .briefing-save-warning')!;
+    expect(orders.closest('[hidden]')).toBeNull();
+    expect(orders.textContent).toContain(destination);
+    screens.sync(state, null, false, null, null, { replay: true });
+    expect(orders.hidden).toBe(true);
+    state.save.lastWriteOk = true;
+    screens.sync(state, null);
+    expect(orders.hidden).toBe(true);
+  });
+
   it('shows learned controls + safe score and routes CONTINUAR PARA O PIAVE through the callback', () => {
     const root = document.createElement('div');
     document.body.appendChild(root);
@@ -83,7 +250,11 @@ describe('Suffolk tutorial debrief screen (AppScreens DOM)', () => {
     state.mission.stateLabel = 'Debriefing Suffolk';
     setChapter(state, 'suffolk');
 
+    const pencil = root.querySelector<HTMLImageElement>('.suffolk-pencil')!;
+    expect(pencil.hasAttribute('src')).toBe(false);
     screens.sync(state, null, false, null, null, { suffolkDebrief: sampleDebrief() });
+    expect(pencil.src).toContain('/suffolk/debrief.webp');
+    expect(pencil.hidden).toBe(false);
     const el = root.querySelector<HTMLElement>('[data-screen="suffolk_debrief"]')!;
     expect(el.classList.contains('is-visible')).toBe(true);
     expect(root.querySelector<HTMLElement>('[data-screen="debrief"]')!.classList.contains('is-visible')).toBe(false);
@@ -107,6 +278,10 @@ describe('Suffolk tutorial debrief screen (AppScreens DOM)', () => {
     btn.click();
     expect(callbacks.onSuffolkContinue).toHaveBeenCalledTimes(1);
 
+    screens.sync(state, null, false, null, null, { replay: true, suffolkDebrief: sampleDebrief() });
+    expect(btn.textContent).toBe('MENU PRINCIPAL');
+    expect(root.querySelector<HTMLElement>('[data-role="suffolk-debrief-next"]')!.hidden).toBe(true);
+
     // Piave debriefs still use the original debrief screen.
     setChapter(state, 'piave');
     state.mission.state = 'DEBRIEFING';
@@ -118,6 +293,50 @@ describe('Suffolk tutorial debrief screen (AppScreens DOM)', () => {
 });
 
 describe('Suffolk tutorial HUD DOM (HudShell)', () => {
+  it.each([[640, 320], [844, 390]])('keeps return bearings clear of the controls at %i × %i', (width, height) => {
+    const root = document.createElement('div');
+    const controls = document.createElement('div');
+    controls.className = 'touch-controls';
+    controls.innerHTML = '<div class="touch-stick"></div><div class="touch-throttle"></div>';
+    document.body.append(root, controls);
+    document.body.classList.add('is-touch', 'touch-active');
+    try {
+      const state = createInitialGameState();
+      const flow = createSuffolkFlowState();
+      flow.phase = 'WAYPOINTS';
+      const overlay = buildSuffolkHudOverlay(state, createSuffolkCombatState(), flow,
+        new THREE.PerspectiveCamera(), width, height, 0);
+      const hud = new HudShell(root);
+      const bearing = root.querySelector<HTMLElement>('.hud-waypoint')!;
+      vi.spyOn(controls.children[0]!, 'getBoundingClientRect').mockReturnValue(new DOMRect(44, height - 145, 124, 124));
+      vi.spyOn(controls.children[1]!, 'getBoundingClientRect').mockReturnValue(new DOMRect(width - 206, height - 145, 64, 124));
+      const marker = overlay.waypoint!;
+      marker.onScreen = false;
+      marker.y = height - 84;
+      for (const [x, expected] of [[150, 188], [width - 164, width - 226], [width / 2, width / 2]] as const) {
+        marker.x = x;
+        hud.update(buildWorldRenderState(state, 1), overlay);
+        expect(bearing.style.transform).toBe(`translate3d(${expected}px, ${marker.y}px, 0)`);
+      }
+      overlay.state = 'SUFFOLK_FINAL';
+      overlay.radio = { speaker: 'Torre Suffolk', text: 'Alinhe', remainingSec: 2, durationSec: 3 };
+      const caption = new DOMRect(176, height - 102, 244, 39);
+      vi.spyOn(root.querySelector('.hud-radio')!, 'getBoundingClientRect').mockReturnValue(caption);
+      marker.x = 150;
+      hud.update(buildWorldRenderState(state, 1), overlay);
+      expect(bearing.style.transform).toBe(`translate3d(188px, ${caption.top - 16}px, 0)`);
+      expect(bearing.classList.contains('is-visible')).toBe(true);
+      marker.onScreen = true;
+      marker.x = 188;
+      hud.update(buildWorldRenderState(state, 1), overlay);
+      expect(bearing.style.transform).toBe(`translate3d(188px, ${marker.y}px, 0)`);
+    } finally {
+      document.body.classList.remove('is-touch', 'touch-active');
+      root.remove();
+      controls.remove();
+    }
+  });
+
   it('hides an obstructed impact cue and restores its exact position when the controls clear it', () => {
     const root = document.createElement('div');
     const controls = document.createElement('div');
@@ -178,6 +397,15 @@ describe('Suffolk tutorial HUD DOM (HudShell)', () => {
       expect(label.classList.contains('is-under-chrome')).toBe(false);
       expect(root.querySelector('.hud-tip.is-visible')).toBeNull();
       expect(sight.style.transform).toBe('translate3d(320px, 210px, 0)');
+
+      expect(label.style.translate).toContain('safe-area-inset-left');
+      vi.spyOn(root.querySelector('.hud-flight')!, 'getBoundingClientRect')
+        .mockReturnValue(new DOMRect(223, 264, 194, 35));
+      ringBounds.mockReturnValue(new DOMRect(310, 200, 20, 20));
+      labelBounds.mockReturnValue(new DOMRect(268, 263, 104, 14));
+      hud.update(render, overlay);
+      expect(ring.classList.contains('is-under-chrome')).toBe(false);
+      expect(root.querySelector('.hud-tip.is-visible')?.textContent).toBe('CÍRCULO · TOQUE BOMBA');
 
       overlay.bombSight.onScreen = false;
       hud.update(render, overlay);
@@ -275,6 +503,45 @@ describe('Suffolk tutorial HUD DOM (HudShell)', () => {
   });
 });
 
+it('drops held stick and throttle pointers at the runway revision and accepts fresh braking', () => {
+  const state = createInitialGameState();
+  const session = createMissionSession(state);
+  session.newGame('suffolk');
+  session.launchMission();
+  session.suffolk.flow.phase = 'CLEARANCE';
+  const gate = SUFFOLK_CONFIG.clearanceRing;
+  state.player.pos = { x: gate.x, y: gate.y, z: gate.z };
+  state.player.isOnGround = false;
+  state.player.takeoffMode = false;
+  state.player.speed = 55;
+  const touch = new TouchControls(document.createElement('div'), {
+    getThrottle: () => state.player.throttle,
+    base: { sample: createFlightInput },
+  });
+  try {
+    touch.setVisible(true);
+    const stick = touch.root.querySelector<HTMLElement>('.touch-stick')!;
+    const lever = touch.root.querySelector<HTMLElement>('.touch-throttle')!;
+    vi.spyOn(lever, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 20, 100));
+    stick.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 1, clientX: 100 }));
+    lever.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 2, clientY: 0 }));
+    const held = touch.sample(FIXED_DT);
+    expect(held).toMatchObject({ roll: 1, throttleDelta: 1 });
+    const revision = session.suffolk.runwaySpawnRevision;
+    session.step(FIXED_DT, held);
+    expect(session.suffolk.runwaySpawnRevision).toBe(revision + 1);
+    touch.clearHeldActions();
+    touch.syncThrottle();
+    stick.dispatchEvent(new PointerEvent('pointermove', { pointerId: 1, clientX: 100 }));
+    lever.dispatchEvent(new PointerEvent('pointermove', { pointerId: 2, clientY: 0 }));
+    expect(touch.sample(FIXED_DT)).toEqual(createFlightInput());
+    lever.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 3, clientY: 100 }));
+    expect(touch.sample(FIXED_DT).throttleDelta).toBe(-1);
+  } finally {
+    touch.dispose();
+  }
+});
+
 it('opens the landing instructions and retries final through the pause screen', () => {
   const root = document.createElement('div');
   document.body.appendChild(root);
@@ -302,10 +569,11 @@ it('opens the landing instructions and retries final through the pause screen', 
   const overlay = buildSuffolkHudOverlay(state, session.suffolk.combat, session.suffolk.flow,
     new THREE.PerspectiveCamera(), 640, 320, 0, true, { mode: 'touch' });
   expect(overlay.radio).toMatchObject({ speaker: 'Torre Suffolk', text: SUFFOLK_RADIO_LINES.suf_final.text });
-  expect(overlay.waypoint?.label).toBe('APROXIMAÇÃO');
+  expect(overlay.waypoint?.label).toBe('PISTA');
   screens.sync(state, null, true, null, null, { pauseDetails: { ...overlay, recentRadio: [] } });
   root.querySelector<HTMLButtonElement>('[data-action="pause-details"]')!.click();
-  expect(root.querySelector('[data-role="pause-task"]')?.textContent).toBe('Dê meia-volta rumo à pista');
+  expect(root.querySelector('[data-role="pause-task"]')?.textContent).toBe('Nivele as asas e alinhe com a pista');
+  expect(root.querySelector('[data-role="pause-instruction"]')?.textContent).toContain('arraste a manete');
   expect(root.querySelector('[data-role="pause-instruction"]')?.textContent).toContain('arremeta com potência máxima');
   expect(root.querySelector('[data-role="pause-objectives"]')?.textContent).toContain('Pousar e parar na pista');
   root.querySelector<HTMLButtonElement>('[data-action="restart-checkpoint"]')!.click();

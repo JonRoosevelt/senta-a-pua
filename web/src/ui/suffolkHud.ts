@@ -93,6 +93,7 @@ export function buildSuffolkHudOverlay(
   let landingTask = landing.phase === 'go_around' && landing.circuitLeg === 0
     ? 'Arremeta. Potência máxima e suba em frente'
     : runwayReturnTask(SUFFOLK_RETURN.runway, landing, player);
+  if (mode === 'touch' && landing.phase === 'rollout') landingTask = 'Manete toda para baixo. Siga reto';
   if (homeLeg) {
     const target = SUFFOLK_RETURN.final.pos;
     const distance = player.pos.z - target.z;
@@ -130,9 +131,9 @@ export function buildSuffolkHudOverlay(
     {
       id: 'suffolk_bomb',
       label: 'Bomba no círculo quadriculado',
-      done: Boolean(flow.bombDrop) || state.mission.objectives.completed.includes('suffolk_bomb'),
+      done: flow.bombDrop?.recovered ?? state.mission.objectives.completed.includes('suffolk_bomb'),
       detail: flow.bombDrop
-        ? `${Math.round(flow.bombDrop.impact.distance)} m · ${flow.bombDrop.recovered ? 'recuperado' : 'recuperar altitude'}`
+        ? `${Math.round(flow.bombDrop.impact.distance)} m · ${flow.bombDrop.recovered ? 'recuperado' : `suba até ${cfg.diveRecoverMinAltitudeAgl} m`}`
         : state.mission.objectives.completed.includes('suffolk_bomb') ? 'Recuperado' : '0/1',
     },
     {
@@ -149,13 +150,19 @@ export function buildSuffolkHudOverlay(
     },
   ];
 
-  const task = {
+  const movingAway = (target: Pick<Vec3, 'x' | 'z'>) =>
+    (player.pos.x - target.x) * player.velocity.x + (player.pos.z - target.z) * player.velocity.z > 0;
+  const activeBomb = phase === 'DIVE_BOMB' ? combat.bombs.items.find((b) => b.active) : undefined;
+  const lastImpact = combat.lastBullseyeImpact;
+  const low = player.altitudeAgl < cfg.diveRecoverMinAltitudeAgl;
+  const returnToCircle = lastImpact?.withinInner === false && combat.bombsRemaining > 0 &&
+    (movingAway(cfg.bullseye) || (low && combat.timeSec - lastImpact.timeSec < cfg.bannerDefaultSec));
+  let returnCue = '';
+  let task = {
     TAKEOFF: { label: 'Decolar', detail: '' },
     WAYPOINTS: { label: 'Passar pelos portões', detail: objectives[1]!.detail },
     GUNNERY: { label: 'Destruir alvos', detail: `${Math.min(panelsDestroyed, cfg.gunneryRequired)}/${cfg.gunneryRequired}` },
-    DIVE_BOMB: flow.bombDrop
-      ? { label: 'Recuperar altitude', detail: '' }
-      : { label: 'Acertar o círculo', detail: '0/1' },
+    DIVE_BOMB: { label: 'Acertar o círculo', detail: '0/1' },
     CLEARANCE: { label: 'Passar pelo portão de liberação', detail: '' },
     FINAL: { label: landingTask, detail: '' },
     DEBRIEF: null,
@@ -180,7 +187,10 @@ export function buildSuffolkHudOverlay(
   };
   if (phase === 'WAYPOINTS') {
     const ring = cfg.navRings[flow.nextRingIndex];
-    if (ring) setWaypoint({ x: ring.x, y: ring.y, z: ring.z }, `PORTÃO ${flow.nextRingIndex + 1}`);
+    if (ring) {
+      setWaypoint(ring, `PORTÃO ${flow.nextRingIndex + 1}`);
+      if (movingAway(ring)) returnCue = `Volte ao portão ${flow.nextRingIndex + 1}`;
+    }
   } else if (phase === 'GUNNERY') {
     let best: Vec3 | null = null;
     let bestDist = Number.POSITIVE_INFINITY;
@@ -192,9 +202,29 @@ export function buildSuffolkHudOverlay(
         best = panel.pos;
       }
     }
-    if (best) setWaypoint(best, 'FAIXA DE TIRO');
+    if (best) {
+      setWaypoint(best, 'FAIXA DE TIRO');
+      if (movingAway(best)) {
+        const remaining = cfg.gunneryRequired - panelsDestroyed;
+        returnCue = 'Suba e volte à faixa';
+        if (task) task.detail = remaining === 1 ? 'Falta 1' : `Faltam ${remaining}`;
+      }
+    }
   } else if (phase === 'DIVE_BOMB') {
-    setWaypoint({ x: cfg.bullseye.x, y: 0, z: cfg.bullseye.z }, 'CÍRCULO DE BOMBARDEIO');
+    if (flow.bombDrop || activeBomb) {
+      tip = { id: 'takeoff', text: 'Puxe para cima' };
+      task = flow.bombDrop
+        ? { label: 'Recuperar altitude', detail: `${cfg.diveRecoverMinAltitudeAgl} m` }
+        : { label: 'Suba e aguarde o impacto', detail: '' };
+    } else if (combat.bombsRemaining > 0) {
+      if (returnToCircle) {
+        returnCue = low ? 'Errou. Suba antes de voltar' : 'Errou. Volte ao círculo';
+        if (task) task.detail = '';
+      }
+      if (!returnToCircle || !low) {
+        setWaypoint({ x: cfg.bullseye.x, y: 0, z: cfg.bullseye.z }, 'CÍRCULO DE BOMBARDEIO');
+      }
+    }
   } else if (phase === 'CLEARANCE') {
     const ring = cfg.clearanceRing;
     setWaypoint({ x: ring.x, y: ring.y, z: ring.z }, 'PORTÃO DE LIBERAÇÃO');
@@ -203,6 +233,8 @@ export function buildSuffolkHudOverlay(
     else if (landing.phase === 'final') setWaypoint(SUFFOLK_RETURN.runway.center, 'PISTA');
     if (landing.phase === 'go_around') setWaypoint(SUFFOLK_RETURN.circuit[landing.circuitLeg]!, 'CIRCUITO');
   }
+
+  if (returnCue && task) task.label = returnCue;
 
   const gunSight = !onFinal && !player.isDead && !player.isOnGround && !state.mission.paused
     ? projectGunSight(combat.gunAim, () => 'ALVO', player, camera, width, height)
@@ -222,8 +254,7 @@ export function buildSuffolkHudOverlay(
 
   let bombSight: HudOverlayData['bombSight'] = null;
   // Only the bombing pass shows the predictive sight (no ghost IMPACTO label during rings/clearance).
-  if (phase === 'DIVE_BOMB' && !player.isDead && !player.isOnGround && !flow.bombDrop) {
-    const activeBomb = combat.bombs.items.find((b) => b.active);
+  if (phase === 'DIVE_BOMB' && !player.isDead && !player.isOnGround && !flow.bombDrop && !returnCue) {
     let from: { pos: Vec3; vel: Vec3 } | null = null;
     if (activeBomb) {
       from = { pos: { ...activeBomb.pos }, vel: { ...activeBomb.vel } };
@@ -251,10 +282,6 @@ export function buildSuffolkHudOverlay(
     }
   }
 
-  if (phase === 'DIVE_BOMB') {
-    if (flow.bombDrop || bombSight?.released) tip = { id: 'takeoff', text: 'Puxe para cima' };
-  }
-
   const finalTime = flow.radio?.id === 'suf_final' ? flow.radio.durationSec - flow.radio.remainingSec : null;
   const radio = flow.radio && !flow.radio.waitSec && (finalTime === null || (finalTime >= 0.18 && finalTime < 3.233))
     ? {
@@ -267,14 +294,16 @@ export function buildSuffolkHudOverlay(
   const banner =
     flow.banner && flow.banner.remainingSec > 0 &&
     (flow.banner.title === 'BOMBA FORA DO ALVO' || flow.banner.title === 'BOMBARDEO' ||
-      flow.banner.title === 'TREINAMENTO CONCLUÍDO')
+      flow.banner.title === 'TREINAMENTO CONCLUÍDO' || flow.banner.title === 'FALHA AO SALVAR')
       ? { title: flow.banner.title, text: flow.banner.text, seq: flow.banner.seq }
       : null;
   const lessonId = SUFFOLK_LESSON_IDS[phase];
   const teachExercise = phase !== 'DIVE_BOMB' || (bombSight && !bombReleaseReady(bombSight));
-  const lesson = lessonId && hint && !tip && !player.isDead && teachExercise ? { id: lessonId, text: hint } : null;
+  const lesson = lessonId && hint && !tip && !returnCue && !player.isDead && teachExercise ? { id: lessonId, text: hint } : null;
   const activeWaypoint = waypoint as HudWaypoint | null;
-  if (activeWaypoint !== null && state.mission.touchAssist) {
+  if (activeWaypoint && bombSight && (activeWaypoint.onScreen || state.mission.touchAssist)) {
+    activeWaypoint.labelHidden = true;
+  } else if (activeWaypoint !== null && state.mission.touchAssist) {
     activeWaypoint.labelHidden = waypointLabelOverlapsTouchChrome(
       activeWaypoint,
       width,
@@ -297,6 +326,7 @@ export function buildSuffolkHudOverlay(
     maxHealth: player.maxHealth,
     radio,
     task,
+    compactReturn: Boolean(returnCue),
     objectives,
     primaryObjectives: objectives,
     secondaryGroups: [],
@@ -320,8 +350,10 @@ export function buildSuffolkHudOverlay(
     tip,
     lesson,
     pauseInstruction: onFinal
-      ? 'Alinhe com a pista e nivele as asas. Ao tocar, leve a manete ao mínimo. Se precisar, arremeta com potência máxima.'
-      : tip?.text ?? hint,
+      ? mode === 'touch'
+        ? 'Nivele as asas. Ao tocar, arraste a manete até embaixo. Se precisar, arremeta com potência máxima.'
+        : 'Alinhe com a pista e nivele as asas. Ao tocar, leve a manete ao mínimo. Se precisar, arremeta com potência máxima.'
+      : tip?.text ?? (returnCue || hint),
     criticalTip: tip !== null,
     bombSight,
     flakWarning: false,

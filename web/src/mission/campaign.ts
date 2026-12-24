@@ -3,6 +3,7 @@ import type { GameState } from '../core/state.ts';
 import {
   MISSION_ID_PIAVE,
   MISSION_ID_SEGUNDA,
+  MISSION_ID_SUFFOLK,
   PIAVE_COMPLETED_MISSION_INDEX,
   PILOTS,
   findMissionIndex,
@@ -21,7 +22,7 @@ import {
   type SaveSnapshotV1,
 } from '../save/saveSchema.ts';
 import type { SaveManager } from '../save/saveManager.ts';
-import type { CheckpointId } from './states.ts';
+import { getStateLabel, type CheckpointId } from './states.ts';
 
 export const SUBSTITUTE_PILOT = 'Piloto Substituto';
 
@@ -288,6 +289,14 @@ export function refreshSaveRuntime(
   s.storage = saveManager.storageKind === 'localStorage' ? 'localStorage' : 'unavailable';
 }
 
+export function saveRecoveryText(save: GameState['save']): string {
+  if (!save.continueVisible) return 'Se sair agora, você terá que começar de novo.';
+  if (save.lastCheckpointId === 'prologue_approach') return '“Continuar” ainda leva a Suzzara.';
+  const destination = save.lastCheckpointState === 'SUFFOLK_DEBRIEF' ? 'Resultados de Suffolk'
+    : save.lastCheckpointState ? getStateLabel(save.lastCheckpointState) : 'o último ponto salvo';
+  return 'No menu, “Continuar” abre ' + destination + '.';
+}
+
 function recordWrite(state: GameState, saveManager: SaveManager, ok: boolean, savedAt: number): void {
   const s = state.save;
   s.lastWriteOk = ok;
@@ -345,7 +354,11 @@ export function persistDeathState(state: GameState, saveManager: SaveManager, re
   const existing = saveManager.loadSave(true);
   if (!existing || existing.mission_id !== getChapter(state)) return false;
   const savedSortieProgress = m.checkpointId === 'segunda_retry' || m.checkpointId === 'segunda_final';
-  const sameCheckpoint = existing.mission_id !== MISSION_ID_SEGUNDA || existing.checkpoint_id === m.checkpointId;
+  const suffolk = existing.mission_id === MISSION_ID_SUFFOLK;
+  const sameCheckpoint = suffolk
+    ? existing.checkpoint_id === m.checkpointId && (existing.progress?.phase ?? 'SUFFOLK_TAKEOFF') === m.state
+    : existing.mission_id !== MISSION_ID_SEGUNDA || existing.checkpoint_id === m.checkpointId;
+  if (suffolk && !sameCheckpoint && existing.campaign.pilot_index === m.pilotIndex) return false;
   const deaths = sameCheckpoint ? m.deathsAtCheckpoint
     : existing.campaign.pilot_index === m.pilotIndex ? existing.deaths_at_checkpoint : 0;
   const savedAt = saveManager.nowSeconds();
@@ -355,7 +368,7 @@ export function persistDeathState(state: GameState, saveManager: SaveManager, re
       mission_index: m.missionIndex,
       pilot_index: m.pilotIndex,
       dead_pilots: [...m.deadPilots],
-      score: m.score,
+      score: suffolk ? existing.campaign.score : m.score,
       pilots_lost_this_mission: m.pilotsLostThisMission,
     },
     deaths_at_checkpoint: deaths,
