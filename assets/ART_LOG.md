@@ -49,9 +49,9 @@ Sound generated six instrumentals. Luz edited the loops, adjusted gain and encod
 
 Luz archived the prompts, ordered references and source IDs in `.artifacts/concepts/verona-diary/README.md`.
 
-## Verona dialogue, 23 December 2026
+## Earlier Verona dialogue, 23 December 2026
 
-Luz created the Portuguese dialogue with synthetic voices. The actors' lines and gestures are dramatized. No recordings of the historical pilots were used. The production masters, generation scripts and measurements are archived under `concepts/verona-voices`. The SHA-256 values and decoded sample counts are in `web/tests/segundaMemoryAudio.test.ts`. Model output rights still need review.
+Luz created the Portuguese dialogue with synthetic voices. The actors' lines and gestures are dramatized. No recordings of the historical pilots were used. The campaign still uses these Peixoto, Joel and Controle recordings. The Ramos takes below belong to the earlier cut. Model output rights still need review.
 
 - In `web/public/audio/memory/segunda/`, Kokoro v1.0 blends pm_alex and am_onyx equally for adult Ramos. The four dry takes are `ramos-wing.mp3`, `ramos-field.mp3`, `ramos-boarding.mp3` and `ramos-friendship.mp3` at speed 0.98. The answer is `ramos-return-radio.mp3` at 0.99.
 - MLX VoxCPM2 4-bit used synthetic cadet D references for `peixoto-seat.mp3`, `ramos-side.mp3` and `peixoto-turn.mp3`. The greeting combines the first 1.100 seconds of D with seat118. Lead45 and reply45 follow.
@@ -60,13 +60,28 @@ Luz created the Portuguese dialogue with synthetic voices. The actors' lines and
 
 ## Suzzara, 24 December 2026
 
-Luz made three illustrations with OpenAI ImageGen using project references. The original 1672 × 941 sRGB PNGs remain in `.artifacts/concepts/suzzara/`. The game uses 1280 × 720 WebPs encoded with cwebp at quality 81 in `web/public/briefing/suzzara/`.
+Luz made three illustrations with OpenAI ImageGen using project references. The original 1672 × 941 sRGB PNGs remain in the project archive. The game uses 1280 × 720 WebPs encoded with cwebp at quality 81 in `web/public/briefing/suzzara/`.
 
 - `07-pisa.webp` opens Ramos’s introduction. The returning fighters draw on `opening/ritorno.webp`, the ring position in `04-ruth.png` and the light in `06-afternoon.png`. Luz moved the lead fighter right and reduced its size in the second pass. The formation, colors and skyline are illustrative.
 - `04-ruth.webp` shows Ramos’s hand and wedding band on the open diary. The Inah and Realengo paintings supplied the ink and paper references. The desk and gesture are imagined. The image leaves the means of delivering the news open.
 - `05-horizon.webp` follows the white flash. The blast, Inah and Realengo paintings, Ruth and `01-inbound-paired-clearings.png` supplied the cockpit, paper and landscape references. The smoke, instrument panel and canal are staging.
 - Luz drew `suzzara-map.svg` for both orders and the summary. The 1280 × 720 vector plate uses local shapes. The road, ditch, yard and six target centers follow the playable layout. The fields and symbol sizes are illustrative. The UI draws the rings separately.
 
-The diary entry for 4 March 1945 informed these scenes. No independent review of reference licenses, release rights, aircraft markings or exact geography took place in this pass. Luz recorded the references and staging in `.artifacts/scratchpad/suzzara-{pisa,ruth,horizon,map}-luz.md`.
+The diary entry for 4 March 1945 informed these scenes. No independent review of reference licenses, release rights, aircraft markings or exact geography took place in this pass. Luz documented the references and staging in the project archive.
 
-The eight Ramos tracks in `web/public/audio/suzzara/` use Luz’s synthetic Portuguese narration from Sound. Luz trimmed the name and Ruth takes. The sixth diary scene uses `intro_02.mp3`. The radio call uses the first 1.203 seconds of the original `audio/radio/pro_hit_blind.mp3` with a 20 ms fade. The orders are written. See `suzzara-edits-luz.md` and `suzzara-listen-nina.md` in the same scratchpad.
+The earlier cut showed written orders. The commander now speaks over the map in two existing recordings, `web/public/audio/briefing/prologue_brief_02.mp3` and `prologue_brief_03.mp3`. The map supplies the target counts omitted from the dialogue.
+
+Luz trimmed the Suzzara radio call in `web/public/audio/suzzara/pro_hit_blind.mp3` to the first 1.203 seconds of `web/public/audio/radio/pro_hit_blind.mp3` and added a 20 ms fade.
+
+## Ramos across the campaign, 24 December 2026
+
+Luz generated the original Suzzara narration in Sound and trimmed the name and Ruth takes. She extended the same fictional voice in Sound for two new endings and eight replacement takes in A Segunda Passagem. The script adapts Ramos's memories. The writers dramatized both endings for the game.
+
+In `web/public/audio/suzzara/`, the introduction still uses `intro_01.mp3` and the first five memories use `flashback_01.mp3` through `flashback_05.mp3`. Caio joined each new ending to its original take with ffmpeg. The game plays the joined files.
+
+- `intro_05-ruth.mp3` adds "Naquele dia, eu tinha mais um motivo pra voltar." at 7.780 seconds in `intro_05.mp3`.
+- `intro_02-suffolk.mp3` adds "Uma hora de voo. E uma guerra inteira pela frente." at 6.250 seconds in `intro_02.mp3`, the sixth memory.
+
+A Segunda Passagem uses eight new readings of the existing script in `web/public/audio/segunda/ramos/`. The Pisa briefing and diary use `02-pisa-memory-dry.mp3` and `05-ramos-diary-dry.mp3`. The memories use `ramos-wing.mp3`, `ramos-field.mp3`, `ramos-boarding.mp3` and `ramos-friendship.mp3`. The cadet answers Peixoto in `ramos-side.mp3`.
+
+For the reply to Joel in `ramos-return-radio.mp3`, Luz kept the first 200 ms of the previous radio cut and applied the original radio processing to the new voice, including the CC0 static and squelch credited above.
