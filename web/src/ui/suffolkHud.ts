@@ -255,7 +255,8 @@ export function buildSuffolkHudOverlay(
     if (flow.bombDrop || bombSight?.released) tip = { id: 'takeoff', text: 'Puxe para cima' };
   }
 
-  const radio = flow.radio && !flow.radio.waitSec
+  const finalTime = flow.radio?.id === 'suf_final' ? flow.radio.durationSec - flow.radio.remainingSec : null;
+  const radio = flow.radio && !flow.radio.waitSec && (finalTime === null || (finalTime >= 0.18 && finalTime < 3.233))
     ? {
         speaker: flow.radio.speaker,
         text: flow.radio.text,

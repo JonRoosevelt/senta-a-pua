@@ -12,6 +12,7 @@ import {
 
 export interface PrologueRadioCue extends PrologueRadioLine, SpeechClock {
   remainingSec: number;
+  playing?: boolean;
 }
 
 export interface PrologueFlowState {
@@ -46,11 +47,8 @@ export interface PrologueFlowStepResult {
 
 function emptyCues(): Record<PrologueRadioId, boolean> {
   return {
-    pro_contact: false,
     pro_flak: false,
     pro_wing_flak: false,
-    pro_trucks: false,
-    pro_hangar_attack: false,
     pro_hit_blind: false,
   };
 }
@@ -127,8 +125,11 @@ export function prologuePhaseOrdinal(phase: ProloguePhase): number {
 
 function tickTimers(flow: PrologueFlowState, dt: number): void {
   if (flow.radio) {
-    if (!waitingForSpeech(flow.radio, dt)) flow.radio.remainingSec -= dt;
-    if (flow.radio.remainingSec <= 0) {
+    if (!waitingForSpeech(flow.radio, dt)) {
+      flow.radio.remainingSec -= dt;
+      if (flow.radio.playing) flow.radio.remainingSec = Math.max(0, flow.radio.remainingSec);
+    }
+    if (flow.radio.remainingSec <= 0 && !flow.radio.playing) {
       flow.radio = null;
       const next = flow.queuedRadio.shift();
       if (next) {
@@ -163,11 +164,10 @@ export function stepPrologueFlow(
     flow.phase = next;
     flow.stateTimerSec = 0;
     flow.queuedRadio.length = 0;
-    if (flow.radio === promotedRadio) flow.radio = null;
+    if (flow.radio?.waitSec || flow.radio === promotedRadio || next === 'DISABLE_SUPPORT' || next === 'HANGAR_ATTACK') flow.radio = null;
     if (next === 'BLAST') {
       flow.blastTriggered = true;
       flow.blastTimerSec = 0;
-      // Secondary detonation chatter cuts the previous radio traffic cleanly (Luz §4).
       clearPrologueRadio(flow);
     }
     const banner = PROLOGUE_BANNERS[next];
@@ -189,17 +189,17 @@ export function stepPrologueFlow(
       break;
     }
     case 'SUPPRESS_FLAK': {
+      if (inputs.flakDestroyed >= cfg.flakRequired) {
+        return enter(inputs.trucksDestroyed >= cfg.trucksRequired ? 'HANGAR_ATTACK' : 'DISABLE_SUPPORT');
+      }
       if (!flow.cuesPlayed.pro_wing_flak && flow.stateTimerSec >= cfg.wingFlakDelaySec) {
         playPrologueCueOnce(flow, 'pro_wing_flak');
-      }
-      if (inputs.flakDestroyed >= cfg.flakRequired) {
-        return enter('DISABLE_SUPPORT', PROLOGUE_RADIO_LINES.pro_trucks);
       }
       break;
     }
     case 'DISABLE_SUPPORT': {
       if (inputs.trucksDestroyed >= cfg.trucksRequired) {
-        return enter('HANGAR_ATTACK', PROLOGUE_RADIO_LINES.pro_hangar_attack);
+        return enter('HANGAR_ATTACK');
       }
       break;
     }
@@ -212,9 +212,14 @@ export function stepPrologueFlow(
       break;
     }
     case 'BLAST': {
-      flow.blastTimerSec += dt;
+      if (flow.radio) {
+        flow.blastTimerSec = Math.max(0, cfg.metalStrikeSec - Math.max(0, flow.radio.remainingSec));
+        break;
+      }
+      flow.blastTimerSec = previousRadio
+        ? cfg.metalStrikeSec + Math.max(0, -previousRadio.remainingSec)
+        : flow.blastTimerSec + dt;
       if (flow.blastTimerSec >= cfg.blastDurationSec) {
-        // The first flashback plate retains the active source after the mission queue closes.
         clearPrologueRadio(flow);
         const previous = flow.phase;
         flow.phase = 'FLASHBACK_LIFE';

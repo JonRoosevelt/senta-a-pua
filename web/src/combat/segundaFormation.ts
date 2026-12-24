@@ -1,5 +1,5 @@
 import { clamp, damp, DEG_TO_RAD, distVec3, wrapDegrees } from '../core/math.ts';
-import type { GameState } from '../core/state.ts';
+import type { GameState, PlayerState } from '../core/state.ts';
 import { WINGMEN_CONFIG, type WingmanDef } from './config.ts';
 import { FLIGHT_CONFIG } from '../flight/config.ts';
 import { PISA_RUNWAY, PISA_TAKEOFF } from '../mission/segundaRunway.ts';
@@ -21,14 +21,17 @@ export class SegundaFormation {
   private breakSec = 0;
   private awaitingJoin = false;
 
-  get isBreaking(): boolean {
-    return this.stops === 1 && this.breakSec < 2;
+  joelOnLeft(player: PlayerState): boolean {
+    const joel = this.wingmen[0]!;
+    const yaw = player.rotationDeg.y * DEG_TO_RAD;
+    return joel.active && (joel.pos.x - player.pos.x) * Math.cos(yaw) -
+      (joel.pos.z - player.pos.z) * Math.sin(yaw) < 0;
   }
 
-  reset(state: GameState, stops: number) {
+  reset(state: GameState, stops: number, joinedCalled = false) {
     this.stops = stops;
     this.breakSec = stops === 1 ? 2 : 0;
-    this.awaitingJoin = stops === 0;
+    this.awaitingJoin = stops === 0 && !joinedCalled;
     for (const w of this.wingmen) {
       Object.assign(w.slot, flight[w.index]!.slot);
       w.bankOffsetDeg = 0;

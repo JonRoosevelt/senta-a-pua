@@ -241,6 +241,8 @@ describe('Suffolk config & phase layout', () => {
     expect(Object.keys(SUFFOLK_RADIO_LINES).sort()).toEqual([
       'suf_bombing',
       'suf_clearance',
+      'suf_final',
+      'suf_go_around',
       'suf_gunnery',
       'suf_rings',
       'suf_takeoff',
@@ -736,12 +738,15 @@ describe('Suffolk landing checkpoint', () => {
     const { state, session } = enterFinal();
     const { flow } = session.suffolk;
     flushSuffolkRadio(session);
-    const line = SUFFOLK_RADIO_LINES.suf_clearance;
-    playSuffolkRadio(flow, line);
+    const line = SUFFOLK_RADIO_LINES.suf_final;
+    playSuffolkRadio(flow, SUFFOLK_RADIO_LINES.suf_clearance);
     const sound = new SoundEngine();
     sound.syncRadio(flow.radio);
     const gate = SUFFOLK_CONFIG.clearanceRing;
     place(state, gate.x, gate.y, gate.z);
+    session.step(FIXED_DT, input());
+    expect(flow.radio).toMatchObject(line);
+    sound.syncRadio(flow.radio);
     for (let i = 0; i < 1.2 / FIXED_DT; i++) session.step(FIXED_DT, input({ roll: 0.1 }));
     expect(flow.phase).toBe('FINAL');
     expect(flow.clearancePassed).toBe(true);
@@ -761,7 +766,7 @@ describe('Suffolk landing checkpoint', () => {
     expect(flow.radio?.remainingSec).toBe(line.durationSec);
   });
 
-  it('keeps the active clearance, powered climb and live controls across a fast gate', () => {
+  it('replaces gate instructions with final while preserving climb and live controls', () => {
     const { state, session } = enterFinal();
     const { player } = state;
     const { flow, runwaySpawnRevision } = session.suffolk;
@@ -786,8 +791,10 @@ describe('Suffolk landing checkpoint', () => {
     expect(player.ammo).toBe(player.maxAmmo - 10);
     expect(flow.elapsedSec).toBeCloseTo(elapsed + FIXED_DT);
     state.mission.touchAssist = true;
-    for (let tick = 1; tick * FIXED_DT < SUFFOLK_RADIO_LINES.suf_clearance.durationSec; tick++) {
-      expect(flow.radio).toBe(radio);
+    expect(flow.radio).not.toBe(radio);
+    expect(flow.radio?.text).toBe('Alinhe com a pista. Faça o pouso e pare.');
+    for (let tick = 1; tick * FIXED_DT < SUFFOLK_RADIO_LINES.suf_final.durationSec; tick++) {
+      expect(flow.radio?.id).toBe('suf_final');
       session.step(FIXED_DT, input());
     }
     expect(flow.landing.phase).toBe('final');
@@ -959,12 +966,14 @@ describe('Suffolk landing checkpoint', () => {
       player.throttle = 1;
       session.step(FIXED_DT, input());
       expect(session.suffolk.flow.landing).toEqual({ phase: 'go_around', circuitLeg: 0 });
+      expect(session.suffolk.flow.radio?.id).toBe('suf_go_around');
       for (const [leg, point] of SUFFOLK_RETURN.circuit.entries()) {
         place(state, point.x, point.y, point.z, { yaw: SUFFOLK_RETURN.runway.headingDeg });
         if (leg === SUFFOLK_RETURN.circuit.length - 1) player.throttle = SUFFOLK_RETURN.final.throttle;
         session.step(FIXED_DT, input());
       }
       expect(session.suffolk.flow.landing.phase).toBe('final');
+      expect(session.suffolk.flow.radio?.id).toBe('suf_final');
     }
     expect(player.health).toBe(health);
     expect(player.ammo).toBe(ammo);

@@ -22,6 +22,7 @@ import type { PrologueFlowState } from '../mission/prologueFlow.ts';
 import {
   bombReleaseCommand,
   bombReleaseReady,
+  formatDistance,
   shouldSuppressTargetLabel,
   targetLabelOverlapsTouchControls,
   waypointLabelOverlapsTouchChrome,
@@ -38,7 +39,7 @@ export interface PrologueHudExtras {
 }
 
 function lockLabel(lockedTargetId: string): string {
-  if (lockedTargetId.startsWith('flak:')) return 'FLAK';
+  if (lockedTargetId.startsWith('flak:')) return 'CANHÃO';
   if (lockedTargetId.startsWith('truck:')) return 'CAMINHÃO';
   return 'ALVO';
 }
@@ -76,35 +77,39 @@ export function buildPrologueHudOverlay(
   const objectives: HudObjectiveRow[] = [
     {
       id: 'prologue_approach',
-      label: 'Aproximação ao vale',
+      label: 'Siga a estrada até o pátio',
       done: approachDone,
       detail: '',
     },
     {
       id: 'prologue_flak',
-      label: 'Silenciar Flak do perímetro',
+      label: 'Canhões',
       done: flak >= PROLOGUE_CONFIG.flakRequired,
       detail: `${flak}/${PROLOGUE_CONFIG.flakRequired}`,
     },
     {
       id: 'prologue_trucks',
-      label: 'Desativar caminhões de apoio',
+      label: 'Caminhões',
       done: trucks >= PROLOGUE_CONFIG.trucksRequired,
       detail: `${trucks}/${PROLOGUE_CONFIG.trucksRequired}`,
     },
     {
       id: 'prologue_hangar',
-      label: 'Bombardear o depósito de munições',
+      label: 'Depósito do meio',
       done: hangar,
       detail: hangar ? '1/1' : '0/1',
     },
   ];
 
-  const task = {
-    APPROACH: { label: 'Seguir para o vale', detail: '' },
-    SUPPRESS_FLAK: { label: 'Silenciar baterias', detail: objectives[1]!.detail },
-    DISABLE_SUPPORT: { label: 'Desativar caminhões', detail: objectives[2]!.detail },
-    HANGAR_ATTACK: { label: 'Bombardear o depósito', detail: objectives[3]!.detail },
+  let compactReturn = false;
+  let task = {
+    APPROACH: { label: 'Siga a estrada até o pátio', detail: '' },
+    SUPPRESS_FLAK: {
+      label: 'Canhões',
+      detail: trucks ? `${objectives[1]!.detail} · Caminhões ${objectives[2]!.detail}` : objectives[1]!.detail,
+    },
+    DISABLE_SUPPORT: { label: 'Caminhões', detail: objectives[2]!.detail },
+    HANGAR_ATTACK: { label: 'Bombardeie o depósito do meio', detail: objectives[3]!.detail },
     BLAST: null,
     FLASHBACK_LIFE: null,
     DONE: null,
@@ -130,12 +135,12 @@ export function buildPrologueHudOverlay(
       onScreen: p.onScreen,
       angleRad: p.angleRad,
       distanceM: Math.hypot(dx, dy, dz),
-      label: 'VALE DE SUZZARA',
+      label: 'SUZZARA',
       bearingDeg: ((Math.atan2(dx, dz) * 180) / Math.PI + 360) % 360,
     };
   }
 
-  // Primary target marker: nearest live target for the active objective beat.
+  const flakMarkers: HudOverlayData['flakMarkers'] = [];
   let targetCenter: Vec3 | null = null;
   let targetLabel = '';
   let targetLocked = false;
@@ -143,10 +148,20 @@ export function buildPrologueHudOverlay(
     const aliveFlaks = combat.flaks.filter((f) => !f.destroyed);
     const aliveTrucks = combat.trucks.filter((t) => !t.destroyed);
     if (flow.phase === 'SUPPRESS_FLAK') {
-      const f = nearestOf(aliveFlaks, flakCenter, player.pos);
+      const f = aliveFlaks.find(gun => `flak:${gun.id}` === (combat.gunAim?.id ?? combat.lockedTargetId))
+        ?? nearestOf(aliveFlaks, flakCenter, player.pos);
+      for (const gun of aliveFlaks) {
+        if (gun === f) continue;
+        const center = flakCenter(gun);
+        const point = projectHudPoint(center, camera, width, height);
+        if (point.onScreen) flakMarkers.push({
+          ...point, id: `flak:${gun.id}`, label: 'CANHÃO', kind: 'flak', locked: false,
+          distanceM: Math.hypot(center.x - player.pos.x, center.y - player.pos.y, center.z - player.pos.z),
+        });
+      }
       if (f) {
         targetCenter = flakCenter(f);
-        targetLabel = 'FLAK';
+        targetLabel = 'CANHÃO';
         targetLocked = combat.lockedTargetId === `flak:${f.id}`;
       }
     } else if (flow.phase === 'DISABLE_SUPPORT') {
@@ -158,7 +173,7 @@ export function buildPrologueHudOverlay(
       }
     } else if (flow.phase === 'HANGAR_ATTACK' && !hangar) {
       targetCenter = hangarCenter(combat.hangar);
-      targetLabel = 'DEPÓSITO';
+      targetLabel = 'DEPÓSITO DO MEIO';
     }
   }
 
@@ -181,11 +196,12 @@ export function buildPrologueHudOverlay(
     };
   }
 
-  const gunSight = !player.isDead && !player.isOnGround && !state.mission.paused
+  const gunMode = flightPhase && flow.phase !== 'HANGAR_ATTACK' && !player.isOnGround;
+  const gunSight = gunMode && !player.isDead && !state.mission.paused
     ? projectGunSight(combat.gunAim, lockLabel, player, camera, width, height)
     : null;
   let aimLock: HudOverlayData['aimLock'] = null;
-  if (combat.lockedTargetId && combat.lockedTargetPos) {
+  if (gunMode && combat.lockedTargetId && combat.lockedTargetPos) {
     const p = projectHudPoint(combat.lockedTargetPos, camera, width, height);
     aimLock = {
       id: combat.lockedTargetId,
@@ -202,10 +218,32 @@ export function buildPrologueHudOverlay(
   let tip: ActiveMicroTip | null = null;
   let lesson: ActiveMicroTip | null = null;
   let criticalTip = false;
-  if (flow.phase === 'HANGAR_ATTACK' && !player.isDead && !player.isOnGround) {
+  if (flow.phase === 'HANGAR_ATTACK' && !hangar && !player.isDead && !player.isOnGround) {
     const activeBomb = combat.bombs.items.find((b) => b.active);
     const tooLow = player.altitudeAgl < PROLOGUE_CONFIG.minBombReleaseAgl;
-    const from = activeBomb ?? (combat.bombsRemaining > 0 ? bombReleaseState(player) : null);
+    const returning = !target?.onScreen;
+    if (activeBomb && target) {
+      if (target.y > height * 0.48) target = null;
+      else target.labelHidden = true;
+    }
+    if (returning && target) {
+      if (tooLow || activeBomb || !combat.bombsRemaining) target = null;
+      else if (state.mission.touchAssist) {
+        compactReturn = true;
+        task = {
+          label: target.x < width / 2 ? '◀ VOLTE AO PÁTIO' : 'VOLTE AO PÁTIO ▶',
+          detail: formatDistance(target.distanceM),
+        };
+        target = null;
+      } else {
+        const side = target.x < width / 2 ? -1 : 1;
+        target.x = width / 2 + side * (width / 2 - 112);
+        target.y = height * 0.35;
+        target.angleRad = side < 0 ? Math.PI : 0;
+        target.label = 'VOLTE AO PÁTIO';
+      }
+    }
+    const from = activeBomb ?? (!returning && combat.bombsRemaining > 0 ? bombReleaseState(player) : null);
     if (from) {
       const ttl = activeBomb?.ttl ?? BOMB_CONFIG.ttlSec;
       const impact = predictBallisticImpact(from.pos, from.vel, 0, ttl, prologueGroundHeight);
@@ -220,19 +258,19 @@ export function buildPrologueHudOverlay(
         onScreen: p.onScreen,
         angleRad: p.angleRad,
         onTarget,
-        releaseCommand: !tooLow && !combat.hangar.destroyed && !state.mission.paused
+        releaseCommand: !activeBomb && !combat.prevBomb && !tooLow && !state.mission.paused
           ? bombReleaseCommand('DEPÓSITO', extras.mode, extras.brand) : null,
         released: Boolean(activeBomb),
         timeSec: impact.timeSec,
         showImpactDiamond: true,
-        showInFlightLabel: Boolean(activeBomb && onTarget),
+        showInFlightLabel: Boolean(activeBomb),
       };
     }
-    if (!activeBomb && tooLow) {
-      tip = { id: 'takeoff', text: `SUBA A ${PROLOGUE_CONFIG.minBombReleaseAgl} M DO SOLO` };
+    if (tooLow) {
+      tip = { id: 'takeoff', text: `Suba! Mínimo de ${PROLOGUE_CONFIG.minBombReleaseAgl} m` };
       criticalTip = true;
-    } else if (!activeBomb && !combat.hangar.destroyed && !bombReleaseReady(bombSight)) {
-      lesson = { id: 'prologueDepot', text: 'Mire no depósito' };
+    } else if (!returning && !activeBomb && !bombReleaseReady(bombSight)) {
+      lesson = { id: 'prologueDepot', text: 'Mire no centro do telhado' };
     }
   }
   if (!criticalTip && flightPhase && !player.isDead && combat.notice && combat.timeSec < combat.notice.untilSec) {
@@ -266,7 +304,7 @@ export function buildPrologueHudOverlay(
     state: stateEnum,
     stateLabel: state.mission.stateLabel,
     speedMph: Math.round(hudSpeedMph(player.speed)),
-    altitudeM: Math.round(Math.max(0, player.altitudeAgl)),
+    altitudeM: Math.floor(Math.max(0, player.altitudeAgl)),
     throttle: player.throttle,
     ammo: player.ammo,
     maxAmmo: player.maxAmmo,
@@ -276,6 +314,7 @@ export function buildPrologueHudOverlay(
     maxHealth: player.maxHealth,
     radio,
     task,
+    compactReturn,
     objectives,
     primaryObjectives: objectives,
     secondaryGroups: [],
@@ -289,9 +328,10 @@ export function buildPrologueHudOverlay(
     returnHeadingDeg: 0,
     pilotLost: null,
     target,
-    flakMarkers: [],
+    flakMarkers,
     aimLock,
-    gunMode: flightPhase && flow.phase !== 'HANGAR_ATTACK' && !player.isOnGround,
+    gunMode,
+    pauseInstruction: combat.missReason,
     gunSight,
     spotter: null,
     waypoint,

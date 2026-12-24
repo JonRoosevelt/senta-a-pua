@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { AssetLoader, type AssetManifest, type LoadedAssetResult } from '../src/render/assetLoader.ts';
 import { createInitialGameState } from '../src/core/state.ts';
 import { ChaseCameraController } from '../src/render/camera.ts';
-import { SEGUNDA_TRAIN } from '../src/combat/segundaTrain.ts';
+import { SEGUNDA_TRAIN, segundaCarPoseAt } from '../src/combat/segundaTrain.ts';
 import { SegundaSession } from '../src/mission/segundaSession.ts';
 import { SegundaWorld } from '../src/world/segundaWorld.ts';
 
@@ -74,6 +74,7 @@ it('recognizes the west wagon on the recorded 640 × 320 level pass above the fl
     Object.assign(session.westTrain, { headS, speed, departed: true });
     state.player.pos = { x, y, z };
     state.player.rotationDeg = { x: pitch, y: yaw, z: bank };
+    controller.railSubject = segundaCarPoseAt(SEGUNDA_TRAIN.cars[3], headS, 0, 'west');
     controller.snapToPlayer(state.player);
     camera.updateMatrixWorld();
     world.sync(session, 1, camera.position);

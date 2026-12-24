@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 
-export function preparePiaveBatch(mesh: THREE.InstancedMesh, cellSize?: number) {
+export function preparePiaveBatch(mesh: THREE.InstancedMesh, partition?: number | ((index: number) => boolean)) {
+  const cellSize = typeof partition === 'number' ? partition : undefined;
+  const include = typeof partition === 'function' ? partition : undefined;
   mesh.updateWorldMatrix(true, false);
   if (!mesh.boundingSphere) mesh.computeBoundingSphere();
   if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
@@ -36,7 +38,7 @@ export function preparePiaveBatch(mesh: THREE.InstancedMesh, cellSize?: number) 
         color.toArray(colors, i * 3);
       }
     });
-    return { bounds, matrices, colors, count: indices.length, pass: -1 };
+    return { bounds, matrices, colors, index: indices[0]!, count: indices.length, pass: -1 };
   });
 
   // r174 keys uploads by object. The last shadow pass shares the next scene's frame ID.
@@ -62,9 +64,10 @@ export function preparePiaveBatch(mesh: THREE.InstancedMesh, cellSize?: number) 
     let changed = false;
     let inView = false;
     for (const block of blocks) {
-      const seen = view.intersectsBox(block.bounds);
+      const active = !include || include(block.index);
+      const seen = active && view.intersectsBox(block.bounds);
       inView ||= seen;
-      const pass = light?.intersectsBox(block.bounds) ? 2 : seen ? 1 : 0;
+      const pass = active && light?.intersectsBox(block.bounds) ? 2 : seen ? 1 : 0;
       if (pass !== block.pass) changed = true;
       block.pass = pass;
     }

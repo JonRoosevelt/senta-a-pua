@@ -291,6 +291,8 @@ it('opens the landing instructions and retries final through the pause screen', 
   state.player.isOnGround = false;
   session.step(FIXED_DT, createFlightInput());
   expect(session.suffolk.phase).toBe('FINAL');
+  expect(session.suffolk.flow.radio).toMatchObject(SUFFOLK_RADIO_LINES.suf_final);
+  for (let frame = 0; frame < 12; frame++) session.step(FIXED_DT, createFlightInput());
   expect(session.pause()).toBe(true);
   state.player.pos.x = 12;
 
@@ -299,7 +301,7 @@ it('opens the landing instructions and retries final through the pause screen', 
   const screens = new AppScreens(root, callbacks);
   const overlay = buildSuffolkHudOverlay(state, session.suffolk.combat, session.suffolk.flow,
     new THREE.PerspectiveCamera(), 640, 320, 0, true, { mode: 'touch' });
-  expect(overlay.radio).toMatchObject({ speaker: cue.speaker, text: cue.text });
+  expect(overlay.radio).toMatchObject({ speaker: 'Torre Suffolk', text: SUFFOLK_RADIO_LINES.suf_final.text });
   expect(overlay.waypoint?.label).toBe('APROXIMAÇÃO');
   screens.sync(state, null, true, null, null, { pauseDetails: { ...overlay, recentRadio: [] } });
   root.querySelector<HTMLButtonElement>('[data-action="pause-details"]')!.click();

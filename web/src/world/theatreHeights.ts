@@ -72,20 +72,20 @@ export interface TheatreAtmospherePreset {
 export const THEATRE_ATMOSPHERE: Readonly<Record<TheatreId, TheatreAtmospherePreset>> = {
   prologue: {
     id: 'prologue',
-    sunElevationDeg: 7.5,
+    sunElevationDeg: 34,
     sunAzimuthDeg: 342.0,
-    sunColor: 0xffc383,
-    sunIntensity: 3.3,
-    ambientSky: 0xbac7eb,
-    ambientGround: 0xa59a9e,
-    hemiIntensity: 2.05,
-    skyRimColor: 0xffdeb2,
-    rimIntensity: 0.85,
-    skyZenith: 0x2b2845,
-    skyMid: 0x693e52,
-    skyHorizon: 0xe79c60,
-    fogColor: 0x91869b,
-    mistColor: 0x9993a8,
+    sunColor: 0xffe0ad,
+    sunIntensity: 3.65,
+    ambientSky: 0xa8c6ff,
+    ambientGround: 0x998996,
+    hemiIntensity: 1.65,
+    skyRimColor: 0xffebce,
+    rimIntensity: 1.12,
+    skyZenith: 0x1756b5,
+    skyMid: 0x418ee6,
+    skyHorizon: 0xd3d9fc,
+    fogColor: 0x91acd2,
+    mistColor: 0x8384be,
     fogNear: 450,
     fogFar: 4200,
     mistStrength: 0.75,
@@ -100,12 +100,12 @@ export const THEATRE_ATMOSPHERE: Readonly<Record<TheatreId, TheatreAtmospherePre
     sunElevationDeg: 58.0,
     sunAzimuthDeg: 165.0,
     sunColor: 0xfff9ec,
-    sunIntensity: 2.95,
+    sunIntensity: 3.35,
     ambientSky: 0x7eb8e8,
     ambientGround: 0xc4b38a,
-    hemiIntensity: 0.92,
+    hemiIntensity: 0.86,
     skyRimColor: 0xd6eeff,
-    rimIntensity: 0.35,
+    rimIntensity: 0.6,
     skyZenith: 0x3a7ec2,
     skyMid: 0x6fb2df,
     skyHorizon: 0x9ed4ec,
@@ -122,15 +122,15 @@ export const THEATRE_ATMOSPHERE: Readonly<Record<TheatreId, TheatreAtmospherePre
   },
   segunda: {
     id: 'segunda',
-    sunElevationDeg: 13,
+    sunElevationDeg: 10.5,
     sunAzimuthDeg: 209,
-    sunColor: 0xfff0d0,
-    sunIntensity: 3.1,
-    ambientSky: 0xd4e1f4,
+    sunColor: 0xffe6bc,
+    sunIntensity: 4.6,
+    ambientSky: 0xcbdcf6,
     ambientGround: 0xab997b,
-    hemiIntensity: 2.45,
+    hemiIntensity: 1.8,
     skyRimColor: 0xd9e4f0,
-    rimIntensity: 0.38,
+    rimIntensity: 0.85,
     skyZenith: 0x698ac0,
     skyMid: 0x8ea9d0,
     skyHorizon: 0xb9b6b5,
@@ -150,12 +150,12 @@ export const THEATRE_ATMOSPHERE: Readonly<Record<TheatreId, TheatreAtmospherePre
     sunElevationDeg: 11.5,
     sunAzimuthDeg: 130.5,
     sunColor: 0xffe0a8,
-    sunIntensity: 2.85,
+    sunIntensity: 3.6,
     ambientSky: 0x7b8fa6,
     ambientGround: 0x8a724e,
-    hemiIntensity: 0.85,
+    hemiIntensity: 1.15,
     skyRimColor: 0xb8cae0,
-    rimIntensity: 0.45,
+    rimIntensity: 0.8,
     skyZenith: 0x6e96b8,
     skyMid: 0xb9c8d0,
     skyHorizon: 0xe5dbc6,
@@ -188,7 +188,7 @@ export const PROLOGUE_LAYOUT = {
   ammoDepotPositions: [
     { x: -95, z: 1890 },
     { x: 95, z: 1890 },
-    { x: 0, z: 1965 },
+    { x: 68, z: 1965 },
   ] as ReadonlyArray<Point2D>,
 } as const;
 
@@ -255,65 +255,53 @@ export function computeCombinedFogMistOpacity(
   return { linFog, vMist, combined };
 }
 
+export const PROLOGUE_TERRAIN_SIZE = 7200;
+export const PROLOGUE_TERRAIN_SEGMENTS = 128;
+const PROLOGUE_TERRAIN_STEP = PROLOGUE_TERRAIN_SIZE / PROLOGUE_TERRAIN_SEGMENTS;
+export const PROLOGUE_TERRAIN_Z_OFFSET = 1400;
+const PROLOGUE_TERRAIN_HALF = PROLOGUE_TERRAIN_SIZE * 0.5;
+
+function plainHeight(x: number, z: number): number {
+  // Extend the level pad to the surrounding grid vertices so edge triangles stay flat.
+  const dx = Math.max(0, Math.abs(x) - 225);
+  const dz = Math.max(0, 1625 - z, z - 2131.25);
+  const pad = smoothstep(Math.hypot(dx, dz), 0, 240);
+  const relief = 6 + 3.6 * Math.sin(x * 0.007 + 0.4) * Math.cos(z * 0.0048)
+    + 2.4 * Math.sin((x + z) * 0.0055);
+  return relief * pad;
+}
+
+function gridVertexY(ix: number, iz: number): number {
+  const vx = -PROLOGUE_TERRAIN_HALF + ix * PROLOGUE_TERRAIN_STEP;
+  const vz = -PROLOGUE_TERRAIN_HALF + PROLOGUE_TERRAIN_Z_OFFSET + iz * PROLOGUE_TERRAIN_STEP;
+  return plainHeight(vx, vz);
+}
+
 export function samplePrologueHeight(x: number, z: number): number {
-  const dxPad = Math.max(0, Math.abs(x) - 185);
-  const dzPad = z < 1650 ? 1650 - z : z > 2120 ? z - 2120 : 0;
-  const padMask = smoothstep(Math.hypot(dxPad, dzPad), 0, 240);
-  if (padMask <= 0) return 0;
-
-  const dxCorr = Math.max(0, Math.abs(x) - 140);
-  const dzCorr = z < -200 ? -200 - z : z > 1650 ? z - 1650 : 0;
-  const corridorFactor = 1 - smoothstep(Math.hypot(dxCorr, dzCorr), 0, 230);
-
-  const egressX =
-    (1 - smoothstep(x, -420, -185)) * smoothstep(x, -900, -620);
-  const egressZ = smoothstep(z, 1620, 1780) * (1 - smoothstep(z, 2600, 3200));
-  const egressFactor = egressX * egressZ;
-
-  const canyonSide = smoothstep(Math.abs(x), 170, 980);
-  const northBackdrop = smoothstep(z, 2100, 2950);
-  const outerRidge = smoothstep(Math.abs(x), 960, 2150);
-
-  const macroWave =
-    0.74 +
-    0.2 * Math.sin(x * 0.0022 + 0.5) * Math.cos(z * 0.0019 - 0.3) +
-    0.14 * Math.sin((x - z * 0.7) * 0.0028 + 1.1);
-  const midRidges =
-    Math.sin(x * 0.0044 - 0.4) * Math.cos(z * 0.0038 + 0.8) * 14 +
-    Math.cos((x + z) * 0.0034) * 9;
-
-  const rawFoothill =
-    canyonSide * (158 * macroWave + midRidges) +
-    northBackdrop * (128 * (0.8 + 0.2 * Math.cos(x * 0.0024 - 0.2)) + midRidges * 0.55) +
-    outerRidge * 72 * (0.78 + 0.22 * Math.sin(z * 0.0018 + 0.7));
-
-  // Subtle Apennine agricultural terracing while keeping every slope < 55 deg (normal.y > 0.55).
-  const clampedRaw = clamp(rawFoothill, 0, 230);
-  const terraceStep = 28;
-  const tPhase = clampedRaw / terraceStep;
-  const terraceIdx = Math.floor(tPhase);
-  const tFrac = tPhase - terraceIdx;
-  const terraced = (terraceIdx + smoothstep(tFrac, 0.18, 0.82)) * terraceStep;
-  const foothillH = lerp(clampedRaw, terraced, 0.26);
-
-  const approachFloor =
-    6.5 +
-    Math.sin(x * 0.007 + 0.4) * Math.cos(z * 0.0048) * 4.2 +
-    Math.sin((x + z) * 0.0055) * 2.8;
-  const egressFloor =
-    12.0 +
-    Math.sin(x * 0.0042 - 0.3) * Math.cos(z * 0.0036 + 0.6) * 7.5 +
-    Math.sin((x - z) * 0.005) * 4.5;
-
-  let h = foothillH;
-  if (corridorFactor > 0) {
-    h = lerp(h, clamp(approachFloor, 0, 16), corridorFactor);
+  const fx = (x + PROLOGUE_TERRAIN_HALF) / PROLOGUE_TERRAIN_STEP;
+  const fz = (z + PROLOGUE_TERRAIN_HALF - PROLOGUE_TERRAIN_Z_OFFSET) / PROLOGUE_TERRAIN_STEP;
+  if (
+    fx < 0 ||
+    fx >= PROLOGUE_TERRAIN_SEGMENTS ||
+    fz < 0 ||
+    fz >= PROLOGUE_TERRAIN_SEGMENTS
+  ) {
+    return plainHeight(x, z);
   }
-  if (egressFactor > 0) {
-    h = lerp(h, clamp(egressFloor, 0, 28), egressFactor);
-  }
+  const ix = Math.floor(fx);
+  const iz = Math.floor(fz);
+  const u = fx - ix;
+  const v = fz - iz;
 
-  return clamp(h * padMask, 0, 230);
+  const hA = gridVertexY(ix, iz);
+  const hB = gridVertexY(ix, iz + 1);
+  const hC = gridVertexY(ix + 1, iz + 1);
+  const hD = gridVertexY(ix + 1, iz);
+
+  if (u + v <= 1) {
+    return hA + u * (hD - hA) + v * (hB - hA);
+  }
+  return hC + (1 - u) * (hB - hC) + (1 - v) * (hD - hC);
 }
 
 export function shoreX(z: number): number {

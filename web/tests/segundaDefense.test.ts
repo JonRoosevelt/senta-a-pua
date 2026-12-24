@@ -7,7 +7,7 @@ import { spawnBullet } from '../src/combat/weapons.ts';
 import { FIXED_DT } from '../src/core/clock.ts';
 import { createFlightInput } from '../src/core/input.ts';
 import { createInitialGameState } from '../src/core/state.ts';
-import { SegundaSession } from '../src/mission/segundaSession.ts';
+import { SEGUNDA_CONFIG, SegundaSession } from '../src/mission/segundaSession.ts';
 import { createMissionSession } from '../src/mission/session.ts';
 
 function defensePass(id: SegundaDefenseId, dodge = false, crossingActive = true) {
@@ -43,6 +43,38 @@ function defensePass(id: SegundaDefenseId, dodge = false, crossingActive = true)
 }
 
 describe('Segunda defenses', () => {
+  it('guides the break south of a live crossing gun, then back to the east gate', () => {
+    const state = createInitialGameState();
+    const session = new SegundaSession();
+    session.start(state, true);
+    const { player } = state;
+    Object.assign(session.train, { engineHealth: 0, speed: 0, restTimeSec: TRAIN.restBeforeClearanceSec });
+    session.westTrain.engineHealth = 0;
+    player.pos = { ...session.defenses!.baseAt('wagon', session.westTrain.headS, 0).pos, y: 100 };
+    const { base, range } = CFG.crossing;
+    const { exit, crossingBypass } = SEGUNDA_CONFIG;
+    const turnX = base.x - crossingBypass.turnBefore;
+    const bypass = session.getGuidance(player)!.pos;
+    expect(session.requiredStops).toBe(1);
+    expect(bypass.x).toBeGreaterThan(turnX);
+    expect(bypass.z).toBeGreaterThan(base.z + range);
+    Object.assign(session.westTrain, { speed: 0, restTimeSec: TRAIN.restBeforeClearanceSec });
+    session.step(state, createFlightInput(), FIXED_DT);
+    expect(session.getGuidance(player)?.pos).toEqual(bypass);
+    const turnZ = player.pos.z + (bypass.z - player.pos.z) * (turnX - player.pos.x) / (bypass.x - player.pos.x);
+    player.pos.x = turnX;
+    player.pos.z = turnZ;
+    const gate = session.getGuidance(player)!.pos;
+    expect(gate).toMatchObject({ x: exit.x, z: exit.z });
+    const dx = gate.x - turnX;
+    const dz = gate.z - turnZ;
+    const clearance = Math.abs(dx * (base.z - turnZ) - dz * (base.x - turnX)) / Math.hypot(dx, dz);
+    expect(clearance).toBeGreaterThan(range);
+    player.pos.x = turnX - 1;
+    session.defenses!.damage('crossing', CFG.health);
+    expect(session.getGuidance(player)?.pos).toEqual(gate);
+  });
+
   it('keeps a sortie undefended when assets become ready after launch', () => {
     let ready = false;
     const state = createInitialGameState();

@@ -61,10 +61,15 @@ export function runwayReturnTask(runway: FlightRunway, { phase, circuitLeg }: Re
   const limits = FLIGHT_CONFIG.runway;
   if (player.speed > limits.maxTouchdownSpeed) return 'Reduza a potência';
   if (player.speed < FLIGHT_CONFIG.liftFullSpeed + 2) return 'Aumente um pouco a potência';
-  if (Math.abs(player.rotationDeg.z) > limits.maxBankDeg || Math.abs(player.pos.x - runway.center.x) > 8 ||
-      Math.abs(wrapDegrees(player.rotationDeg.y - runway.headingDeg)) > limits.maxHeadingErrorDeg) {
+  if (!alignedWithRunway(runway, player)) {
     return 'Nivele as asas e alinhe com a pista';
   }
   if (player.altitudeAgl < 5) return 'Levante o nariz suavemente para tocar';
   return 'Desça de leve. Mantenha cerca de 300 MPH';
+}
+
+export function alignedWithRunway(runway: FlightRunway, player: PlayerState): boolean {
+  const limits = FLIGHT_CONFIG.runway;
+  return Math.abs(player.rotationDeg.z) <= limits.maxBankDeg && Math.abs(player.pos.x - runway.center.x) <= 8 &&
+    Math.abs(wrapDegrees(player.rotationDeg.y - runway.headingDeg)) <= limits.maxHeadingErrorDeg;
 }

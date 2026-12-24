@@ -1,4 +1,6 @@
 import * as fs from 'node:fs';
+import { SPRINT2_RADIO_DURATIONS, SPRINT2_RADIO_MANIFEST } from '../src/audio/sprint2AudioManifest.ts';
+import { PROLOGUE_RADIO_LINES } from '../src/mission/prologueConfig.ts';
 import { describe, expect, it } from 'vitest';
 import { createInitialGameState } from '../src/core/state.ts';
 import {
@@ -416,6 +418,11 @@ describe('Sprint 2 staged assets', () => {
       expect(firstPartitionBytes, name).toBeGreaterThan(0);
       expect(10 + firstPartitionBytes, name).toBeLessThan(frameBytes);
     }
+    const hit = SPRINT2_RADIO_MANIFEST.pro_hit_blind;
+    expect(hit).toBe('/audio/suzzara/pro_hit_blind.mp3');
+    expect(fs.statSync(new URL(`../public${hit}`, import.meta.url)).size).toBe(30_764);
+    expect(SPRINT2_RADIO_DURATIONS.pro_hit_blind).toBe(1.203);
+    expect(PROLOGUE_RADIO_LINES.pro_hit_blind).toMatchObject({ durationSec: 1.203, text: 'Impacto direto!' });
     const audio: Array<[string, string]> = [
       ...['prologue_brief_01', 'prologue_brief_02', 'prologue_brief_03', 'suffolk_brief_01', 'suffolk_brief_02', 'suffolk_brief_03'].map(
         (n): [string, string] => [`audio/briefing/${n}.mp3`, n],

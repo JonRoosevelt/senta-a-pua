@@ -163,3 +163,43 @@ describe('Prologue combat systems (guns, bombs, flak)', () => {
     expect(totalDamage).toBeLessThanOrEqual(PROLOGUE_CONFIG.flakMaxDamage * 4);
   });
 });
+
+it.each([false, true])('credits only impacts inside the depot radius with assist %s', assist => {
+  const radius = assist ? PROLOGUE_CONFIG.hangarTouchBombRadius : PROLOGUE_CONFIG.hangarBombRadius;
+  for (const offset of [-0.1, 0.1]) {
+    const combat = createPrologueCombatState();
+    const state = createInitialGameState();
+    const bomb = combat.bombs.items[0]!;
+    combat.bombTouchAssist = assist;
+    bomb.active = true;
+    bomb.ttl = 1;
+    Object.assign(bomb.pos, { ...combat.hangar.pos, x: combat.hangar.pos.x + radius + offset, y: 0.001 });
+    bomb.vel.y = -10;
+    stepPrologueCombat(state, combat, { bomb: false, fire: false }, FIXED_DT,
+      createRng(1), { onPlayerDamage: () => {} }, !assist, 'HANGAR_ATTACK');
+    expect(combat.hangar.destroyed).toBe(offset < 0);
+    expect(combat.missReason).toBe(offset < 0 ? '' : 'Fora do eixo. Realinhe.');
+  }
+});
+
+it('counts collateral once without depot credit or protected exit', () => {
+  const state = createInitialGameState();
+  const session = createMissionSession(state, { saveManager: new SaveManager(new MemoryStorage()) });
+  session.newCampaign();
+  session.launchMission();
+  const { combat, flow } = session.prologue;
+  flow.phase = 'HANGAR_ATTACK';
+  const truck = combat.trucks[2]!;
+  const bomb = combat.bombs.items[0]!;
+  bomb.active = true;
+  bomb.ttl = 1;
+  Object.assign(bomb.pos, { ...truck.pos, y: 0.001 });
+  Object.assign(bomb.vel, { y: -10, z: -60 });
+  session.step(FIXED_DT, createFlightInput());
+  expect(truck.destroyed).toBe(true);
+  expect(combat.stats.bombsHit).toBe(1);
+  expect(combat.hangar.destroyed).toBe(false);
+  expect(state.mission.objectives.progress.prologue_hangar).toBe(0);
+  expect(flow.phase).toBe('HANGAR_ATTACK');
+  expect(combat.missReason).toBe('Curta. Solte mais tarde.');
+});

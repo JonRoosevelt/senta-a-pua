@@ -16,7 +16,8 @@ function cadets() {
   const end = vi.fn();
   const memory = new SegundaMemoryFlight(end);
   memory.startDeck();
-  memory.startCadets();
+  memory.startCadets(0);
+  fly(memory, FLIGHT.revealSec);
   return { memory, end };
 }
 
@@ -73,6 +74,43 @@ describe('Second Pass friendship memory', () => {
     expect(end).toHaveBeenCalledExactlyOnceWith('complete');
   });
 
+  it.each([-1, 1] as const)('waits for neutral before accepting a fresh yaw of %s', side => {
+    const { memory } = cadets();
+    fly(memory, FLIGHT.timeoutSec + FLIGHT.settleSec);
+    memory.allowPass();
+    const held = { ...idle, roll: -side, yaw: -side };
+    for (let i = 0; i < FLIGHT.timeoutSec / FIXED_DT && memory.phase === 'pass'; i++) fly(memory, FIXED_DT);
+    expect(memory.phase).toBe('choose');
+    memory.planes.ramos.rotationDeg.z = 4;
+    fly(memory, FLIGHT.timeoutSec + 1, held);
+    expect(memory.phase).toBe('choose');
+    expect(memory.hint('keyboard')).toContain('Centralize');
+    fly(memory, FIXED_DT);
+    memory.setSuspended(true);
+    memory.setSuspended(false);
+    fly(memory, 0.25, held);
+    expect(memory.phase).toBe('choose');
+    fly(memory, FIXED_DT);
+    fly(memory, FIXED_DT, { ...idle, yaw: side });
+    expect(memory.phase).toBe('follow');
+  });
+
+  it.each([-1, 1] as const)('lets the pilot explicitly choose %s with help', side => {
+    const { memory } = cadets();
+    fly(memory, FLIGHT.timeoutSec + FLIGHT.settleSec);
+    memory.planes.ramos.rotationDeg.z = 30;
+    memory.allowPass();
+    expect(memory.hint('touch')).toBe('Nivele as asas.');
+    expect(memory.phase).toBe('alongside');
+    memory.planes.ramos.rotationDeg.z = 0;
+    fly(memory, FLIGHT.timeoutSec + FLIGHT.assistSec);
+    expect(memory.assist).toBe('choose');
+    memory.assistTurn(side);
+    fly(memory, 0.15);
+    expect(memory.phase).toBe('follow');
+    expect(memory.planes.ramos.rotationDeg.z * side).toBeLessThan(0);
+  });
+
   it('recovers separation gradually, protects the ground and leaves pitch under pilot control', () => {
     const { memory } = cadets();
     const { ramos, peixoto } = memory.planes;
@@ -105,7 +143,8 @@ describe('Second Pass friendship memory', () => {
     fly(memory, FLIGHT.timeoutSec + 1);
     expect(memory.phase).toBe('choose');
     fly(memory, FLIGHT.timeoutSec + FLIGHT.followHoldSec + 1, { ...idle, fire: true, bomb: true });
-    expect(memory.phase).toBe('closing');
+    expect(memory.phase).toBe('choose');
+    expect(memory.assist).toBe('choose');
     for (const angle of Object.values(memory.planes.ramos.rotationDeg)) expect(angle).toBeCloseTo(0);
     expect(memory.throttle).toBe(FLIGHT.cruise);
     expect(memory.planes.ramos.ammo).toBe(before.ramos.ammo);
@@ -119,7 +158,7 @@ describe('Second Pass friendship memory', () => {
     const held = { ...idle, pitch: -1, throttleDelta: -1, roll: 1, lookYaw: 1 };
     for (let i = 0; i < 4200 && memory.phase !== 'closing'; i++) {
       memory.allowPass();
-      memory.step(FIXED_DT, idle);
+      memory.step(FIXED_DT, memory.assist === 'choose' ? { ...idle, roll: 1 } : idle);
     }
     const { ramos } = memory.planes;
     Object.assign(ramos, { speed: 0, throttle: 0, lookYawDeg: 60 });

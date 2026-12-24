@@ -145,6 +145,30 @@ function settleCrash(session: MissionSession): void {
 }
 
 describe('December campaign entry and replay', () => {
+  it.each([false, true])('discloses the actual retry on loss with second stop credited=%s', credited => {
+    const session = createMissionSession(createInitialGameState(), { getSegundaLaunchStatus: () => 'ready' });
+    session.newGame('segunda');
+    session.launchMission();
+    flyPisaDeparture(session);
+    confirmCargo(session, 'opening');
+    confirmStop(session, 'train');
+    confirmCargo(session, 'west');
+    session.segunda.westTrain.engineHealth = 0;
+    session.step(FIXED_DT, idle);
+    expect(session.segunda.breakingEast).toBe(true);
+    expect(session.segunda.requiredStops).toBe(1);
+    expect(session.segunda.defenses?.wagon.disabled).toBe(false);
+    if (credited) confirmStop(session, 'westTrain');
+    session.killPlayer();
+    settleCrash(session);
+    const ui = mountScreens(session);
+    expect(ui.root.querySelector('[data-role="debrief-result"]')?.textContent)
+      .toContain(credited ? 'saída a leste · 2 trens parados' : 'trem freando · 1 trem parado');
+    ui.click('retry');
+    expect(session.segunda.requiredStops).toBe(credited ? 2 : 1);
+    expect(session.segunda.phase).toBe(credited ? 'departure' : 'braking');
+  });
+
   it('resumes unrecognized approaches from either search checkpoint without revealing the target', () => {
     const state = createInitialGameState();
     const session = createMissionSession(state, { getSegundaLaunchStatus: () => 'ready' });
@@ -226,7 +250,10 @@ describe('December campaign entry and replay', () => {
     expect(save.load()?.deaths_at_checkpoint).toBe(1);
 
     const ui = mountScreens(session);
-    expect(ui.root.querySelector('[data-role="debrief-result"]')?.textContent).toBe(label);
+    const result = ui.root.querySelector('[data-role="debrief-result"]')?.textContent;
+    expect(result).toContain(label);
+    expect(result).toContain('Retomada');
+    if (cause === 'flak') expect(result).toContain('canhão do vagão');
     ui.click('retry');
     expect(state.mission.screen).toBe('mission');
     expect(player.health).toBe(player.maxHealth);
@@ -270,7 +297,7 @@ describe('December campaign entry and replay', () => {
     const map = ui.root.querySelector<HTMLImageElement>('[data-role="segunda-map"]');
     expect(map?.hidden).toBe(false);
     expect(map?.alt).toContain('trilhos dos dois lados do canal');
-    expect(ui.root.querySelector('[data-role="pilot-line"]')?.textContent).toBe('Tenente Ramos · Pilotos restantes na campanha: 4');
+    expect(ui.root.querySelector('[data-role="pilot-line"]')?.textContent).toBe('Pilotos restantes: 4');
     expect(ui.callbacks.onPlayBriefingAudio).toHaveBeenCalledTimes(2);
     expect(ui.callbacks.onStopBriefingAudio).toHaveBeenCalledTimes(1);
     expect(save.load()).toMatchObject({
@@ -323,7 +350,7 @@ describe('December campaign entry and replay', () => {
     expect(session.segunda.phase).toBe('braking');
     session.pause();
     ui.render();
-    expect(ui.root.querySelector('[data-role="pause-instruction"]')?.textContent).toBe('Aguarde a parada da locomotiva.');
+    expect(ui.root.querySelector('[data-role="pause-instruction"]')?.textContent).toBe('Locomotiva atingida. Cesse fogo.');
     ui.click('resume');
     confirmStop(session, 'train');
     const wreckStation = session.segunda.train.headS;
@@ -348,6 +375,7 @@ describe('December campaign entry and replay', () => {
     expect(session.segundaDebrief).toMatchObject({ outcome: 'escaped', stops: 1 });
     expect(ui.root.querySelector('[data-role="debrief-table"]')?.textContent).toContain('1/2');
     expect(ui.root.querySelector('[data-role="debrief-result"]')?.textContent).toContain('O trem escapou');
+    expect(ui.root.querySelector('[data-role="debrief-result"]')?.textContent).toContain('ataque · 1 trem parado');
     expect(ui.button('retry').textContent).toBe('TENTAR DE NOVO');
     expect(ui.root.querySelector<HTMLImageElement>('[data-role="segunda-diary"]')?.hidden).toBe(true);
     expect(save.load()).toMatchObject({ checkpoint_id: 'segunda_retry', deaths_at_checkpoint: 0 });
@@ -415,7 +443,8 @@ describe('December campaign entry and replay', () => {
     );
     expect(SEGUNDA_BRIEFING_SLIDES[1]?.captions).toEqual([
       { startSec: 0, endSec: 6, text: 'Faça o reconhecimento entre Ostiglia e Verona.\nHá trilhos dos dois lados do canal.' },
-      { startSec: 6, endSec: 12.5, text: 'Interrompa o transporte militar inimigo e volte a Pisa.' },
+      { startSec: 6, endSec: 8.765, text: 'Confirme a carga militar antes de atirar.' },
+      { startSec: 8.765, endSec: 12.024, text: 'Pare os trens militares que encontrar e volte a Pisa.' },
     ]);
     for (const [index, slide] of SEGUNDA_BRIEFING_SLIDES.entries()) {
       expect(ui.callbacks.onPlayBriefingAudio).toHaveBeenLastCalledWith(
@@ -543,7 +572,15 @@ describe('December campaign entry and replay', () => {
       elapsed = time;
       expect(caption?.textContent).toBe(cue.text);
     }
-    expect(finished.root.querySelector<HTMLImageElement>('[data-role="segunda-diary"]')?.hidden).toBe(false);
+    const diary = finished.root.querySelector<HTMLImageElement>('[data-role="segunda-diary"]')!;
+    expect(diary.hidden).toBe(false);
+    expect(diary.src).not.toContain('#summary');
+    finished.screens.tickBriefing(SEGUNDA_DIARY.durationSec);
+    expect(diary.src).toContain('#summary');
+    expect(finished.button('diary-retry-audio').hidden).toBe(false);
+    finished.click('diary-retry-audio');
+    expect(diary.src).not.toContain('#summary');
+    expect(caption?.textContent).toBe(SEGUNDA_DIARY.captions[0].text);
     expect(finished.root.querySelector('[data-role="debrief-table"]')?.textContent)
       .toContain(`${resumed.segundaDebrief?.integrityPct}%`);
     expect(finished.root.querySelector('[data-role="debrief-table"]')?.textContent).toContain('2/2');
@@ -556,12 +593,12 @@ describe('December campaign entry and replay', () => {
     });
 
     finished.screens.tickBriefing(SEGUNDA_DIARY.durationSec);
-    expect(finished.callbacks.onStopBriefingAudio).toHaveBeenCalledOnce();
+    expect(finished.callbacks.onStopBriefingAudio).toHaveBeenCalledTimes(2);
     finished.click('menu');
-    expect(finished.callbacks.onStopBriefingAudio).toHaveBeenCalledTimes(1);
+    expect(finished.callbacks.onStopBriefingAudio).toHaveBeenCalledTimes(2);
     expect(caption?.textContent).toBe('');
     finished.click('continue');
-    expect(finished.callbacks.onPlayBriefingAudio).toHaveBeenCalledTimes(1);
+    expect(finished.callbacks.onPlayBriefingAudio).toHaveBeenCalledTimes(2);
 
     let status: SegundaLaunchStatus = 'failed';
     const reloaded = createMissionSession(createInitialGameState(), { saveManager: save, getSegundaLaunchStatus: () => status });

@@ -104,6 +104,19 @@ it('flies two powered missed approaches with no rail fire, pose reset or mission
   expect(state.mission.score).toBe(0);
 });
 
+it('clears the alignment call on touchdown even while audio is loading', () => {
+  const state = createInitialGameState();
+  const session = new SegundaSession();
+  session.start(state, false, null, 'final');
+  session.step(state, idle, FIXED_DT);
+  expect(session.radio?.key).toBe('aligned');
+  session.radio!.waitSec = 2;
+  state.player.pos = { ...PISA_RUNWAY.center, y: PISA_TAKEOFF.pos.y + 0.01 };
+  session.step(state, idle, FIXED_DT);
+  expect(session.phase).toBe('rollout');
+  expect(session.radio).toBeNull();
+});
+
 it.each(['clearance', 'final'] as const)('finishes active Pisa %s speech on rollout', key => {
   const state = createInitialGameState();
   const session = new SegundaSession();

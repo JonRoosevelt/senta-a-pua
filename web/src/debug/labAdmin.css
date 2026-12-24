@@ -1,0 +1,50 @@
+.sap-admin-root a.sap-admin-btn {
+  display: flex;
+  min-height: 40px;
+  box-sizing: border-box;
+  margin: 10px 0;
+  color: #ffe19a;
+  text-decoration: none;
+  touch-action: manipulation;
+}
+
+.sap-admin-card {
+  box-sizing: border-box;
+  max-height: 100%;
+  overflow-y: auto;
+  touch-action: pan-y;
+}
+
+@media (max-height: 420px) {
+  .sap-admin-backdrop {
+    padding: max(6px, env(safe-area-inset-top)) 12px max(6px, env(safe-area-inset-bottom));
+  }
+
+  .sap-admin-card {
+    padding: 14px 18px;
+  }
+
+  .sap-admin-title {
+    margin-bottom: 8px;
+    font-size: 17px;
+  }
+
+  .sap-admin-footer {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    padding: 6px 12px;
+  }
+
+  .sap-admin-footer > :is(div, button:last-child) {
+    grid-column: 1 / -1;
+  }
+
+  .sap-admin-drawer {
+    padding-right: env(safe-area-inset-right);
+    overflow-y: auto;
+  }
+
+  .sap-admin-body {
+    min-height: 70px;
+  }
+}

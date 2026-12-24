@@ -1,8 +1,9 @@
+// @vitest-environment happy-dom
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { FIXED_DT } from '../src/core/clock.ts';
 import { createRng } from '../src/core/rng.ts';
-import { createInitialGameState, type GameState } from '../src/core/state.ts';
+import { buildWorldRenderState, createInitialGameState, type GameState } from '../src/core/state.ts';
 import { createMissionFlowState } from '../src/mission/missionFlow.ts';
 import {
   createPrologueCombatState,
@@ -13,18 +14,20 @@ import {
   truckCenter,
 } from '../src/mission/prologueCombat.ts';
 import { createPrologueFlowState } from '../src/mission/prologueFlow.ts';
-import { PROLOGUE_CONFIG } from '../src/mission/prologueConfig.ts';
+import { PROLOGUE_CONFIG, PROLOGUE_RADIO_LINES } from '../src/mission/prologueConfig.ts';
 import { createMissionSession } from '../src/mission/session.ts';
 import { predictBallisticImpact } from '../src/combat/weapons.ts';
 import {
   bombReleaseReady,
   bombSightLabelText,
   buildHudOverlay,
+  formatDistance,
   targetLabelOverlapsTouchControls,
   touchControlRects,
   labelRectsOverlap,
   targetLabelRect,
 } from '../src/ui/hudData.ts';
+import { HudShell } from '../src/ui/hud.ts';
 import { buildPrologueHudOverlay } from '../src/ui/prologueHud.ts';
 
 function airState(x: number, y: number, z: number, yaw = 180): GameState {
@@ -74,13 +77,13 @@ describe('Wave 19C Prologue HUD parity (target, aim lock, bomb sight, waypoint)'
     const overlay = buildPrologueHudOverlay(state, combat, flow, camera, 1280, 720, 0, false);
     expect(overlay.target).toBeNull();
     expect(overlay.waypoint).not.toBeNull();
-    expect(overlay.task).toEqual({ label: 'Seguir para o vale', detail: '' });
-    expect(overlay.waypoint!.label).toBe('VALE DE SUZZARA');
+    expect(overlay.task).toEqual({ label: 'Siga a estrada até o pátio', detail: '' });
+    expect(overlay.waypoint!.label).toBe('SUZZARA');
     expect(overlay.waypoint!.onScreen).toBe(true);
     expect(overlay.waypoint!.distanceM).toBeGreaterThan(600);
   });
 
-  it('marks the nearest Flak with a FLAK target label and aim lock during SUPPRESS_FLAK', () => {
+  it('marks the nearest gun with a CANHÃO target label and aim lock during SUPPRESS_FLAK', () => {
     const state = airState(-20, 160, 1450);
     state.mission.stateLabel = 'Silenciar Flak';
     const combat = createPrologueCombatState();
@@ -93,12 +96,12 @@ describe('Wave 19C Prologue HUD parity (target, aim lock, bomb sight, waypoint)'
     combat.fireCooldownSec = 0.05;
     const overlay = buildPrologueHudOverlay(state, combat, flow, camera, 1280, 720, 0, false);
     expect(overlay.target).not.toBeNull();
-    expect(overlay.task).toEqual({ label: 'Silenciar baterias', detail: '0/2' });
-    expect(overlay.target!.label).toBe('FLAK');
+    expect(overlay.task).toEqual({ label: 'Canhões', detail: '0/2' });
+    expect(overlay.target!.label).toBe('CANHÃO');
     expect(overlay.target!.onScreen).toBe(true);
     expect(overlay.target!.locked).toBe(true);
     expect(overlay.aimLock).not.toBeNull();
-    expect(overlay.aimLock!.label).toBe('FLAK');
+    expect(overlay.aimLock!.label).toBe('CANHÃO');
     expect(overlay.aimLock!.onScreen).toBe(true);
     expect(overlay.aimLock!.firing).toBe(true);
     expect(overlay.bombSight).toBeNull();
@@ -115,7 +118,7 @@ describe('Wave 19C Prologue HUD parity (target, aim lock, bomb sight, waypoint)'
     state.mission.stateLabel = 'Desativar Apoio';
     const truckCam = cameraLookingAt({ x: 0, y: 95, z: 1630 }, truck);
     const truckOverlay = buildPrologueHudOverlay(state, combat, flow, truckCam, 1280, 720, 0, false);
-    expect(truckOverlay.task).toEqual({ label: 'Desativar caminhões', detail: '0/2' });
+    expect(truckOverlay.task).toEqual({ label: 'Caminhões', detail: '0/2' });
     expect(truckOverlay.target?.label).toBe('CAMINHÃO');
     expect(truckOverlay.aimLock).toBeNull();
 
@@ -124,8 +127,8 @@ describe('Wave 19C Prologue HUD parity (target, aim lock, bomb sight, waypoint)'
     state.mission.stateLabel = 'Ataque ao Depósito';
     const hangarCam = cameraLookingAt({ x: 0, y: 150, z: 1650 }, hangar);
     const hangarOverlay = buildPrologueHudOverlay(state, combat, flow, hangarCam, 1280, 720, 0, false);
-    expect(hangarOverlay.task).toEqual({ label: 'Bombardear o depósito', detail: '0/1' });
-    expect(hangarOverlay.target?.label).toBe('DEPÓSITO');
+    expect(hangarOverlay.task).toEqual({ label: 'Bombardeie o depósito do meio', detail: '0/1' });
+    expect(hangarOverlay.target?.label).toBe('DEPÓSITO DO MEIO');
     expect(hangarOverlay.target?.onScreen).toBe(true);
   });
 
@@ -153,7 +156,7 @@ describe('Wave 19C Prologue HUD parity (target, aim lock, bomb sight, waypoint)'
     expect(overlay.bombSight!.onTarget).toBe(true);
     expect(overlay.bombSight!.released).toBe(false);
     expect(bombReleaseReady(overlay.bombSight)).toBe(true);
-    expect(overlay.target?.label).toBe('DEPÓSITO');
+    expect(overlay.target?.label).toBe('DEPÓSITO DO MEIO');
     // Bomb sight label near target center suppresses duplicate target label.
     expect(overlay.target?.labelHidden).toBe(true);
 
@@ -164,7 +167,7 @@ describe('Wave 19C Prologue HUD parity (target, aim lock, bomb sight, waypoint)'
     const blocked = build();
     expect(blocked.bombSight?.onTarget).toBe(true);
     expect(bombReleaseReady(blocked.bombSight)).toBe(false);
-    expect(blocked.tip?.text).toContain('SUBA');
+    expect(blocked.tip?.text).toContain('Suba!');
     state.player.altitudeAgl = PROLOGUE_CONFIG.minBombReleaseAgl;
     expect(bombReleaseReady(build().bombSight)).toBe(true);
     stepPrologueCombat(state, combat, { fire: false, bomb: true }, FIXED_DT, createRng(1),
@@ -288,5 +291,182 @@ describe('Wave 19C carried P2: mobile ATTACK_TARGET label vs throttle (844x390)'
     expect(labelRectsOverlap(rect, cluster, 10)).toBe(true);
     expect(targetLabelOverlapsTouchControls(targetMarker, 844, 390)).toBe(true);
     void state;
+  });
+});
+
+describe('Suzzara recovery', () => {
+  it.each([0, 1])('keeps gun %i in the sight after the other gun falls', index => {
+    const combat = createPrologueCombatState();
+    combat.flaks[1 - index]!.destroyed = true;
+    const gun = flakCenter(combat.flaks[index]!);
+    const state = airState(gun.x, 70, gun.z - 600);
+    state.player.rotationDeg.x = Math.atan2(gun.y - state.player.pos.y, 600) * 180 / Math.PI;
+    const flow = createPrologueFlowState();
+    flow.phase = 'SUPPRESS_FLAK';
+    const camera = cameraLookingAt(state.player.pos, gun);
+    stepPrologueCombat(state, combat, { fire: true, bomb: false }, FIXED_DT, createRng(1),
+      { onPlayerDamage: () => {} }, false, flow.phase);
+    const hud = buildPrologueHudOverlay(state, combat, flow, camera, 640, 320, 0);
+    expect(hud.aimLock?.id).toBe(`flak:${combat.flaks[index]!.id}`);
+    expect(hud.gunSight?.id).toBe(hud.aimLock?.id);
+    expect(hud.target?.locked).toBe(true);
+    expect(hud.task?.detail).toBe('1/2');
+
+    const truck = truckCenter(combat.trucks[index]!);
+    state.player.pos.x = truck.x;
+    state.player.rotationDeg.x = Math.atan2(truck.y - state.player.pos.y, truck.z - state.player.pos.z) * 180 / Math.PI;
+    combat.trucks[2]!.destroyed = true;
+    stepPrologueCombat(state, combat, { fire: false, bomb: false }, FIXED_DT, createRng(1),
+      { onPlayerDamage: () => {} }, false, flow.phase);
+    const offAxis = buildPrologueHudOverlay(state, combat, flow, camera, 640, 320, 0);
+    expect(offAxis.gunSight?.id).toBe(hud.aimLock?.id);
+    expect(offAxis.aimLock).toBeNull();
+    expect(offAxis.task?.detail).toBe('1/2 · Caminhões 1/2');
+  });
+
+  it.each([
+    { width: 640, height: 320, touch: true },
+    { width: 699, height: 320, touch: true },
+    { width: 700, height: 320, touch: true },
+    { width: 844, height: 390, touch: true },
+    { width: 1280, height: 720, touch: false },
+  ].flatMap(view => [-1, 1].map(side => ({ ...view, side }))))(
+    'shows one return order at $width x $height on side $side until the roof returns',
+    ({ width, height, touch, side }) => {
+      const combat = createPrologueCombatState();
+      combat.bombsRemaining = 1;
+      const flow = createPrologueFlowState();
+      flow.phase = 'HANGAR_ATTACK';
+      const roof = hangarCenter(combat.hangar);
+      const min = PROLOGUE_CONFIG.minBombReleaseAgl;
+      const state = airState(roof.x + side * 100, min, roof.z + 480);
+      state.mission.touchAssist = touch;
+      const pos = state.player.pos;
+      const camera = cameraLookingAt(pos, { ...pos, z: pos.z + 1 });
+      camera.aspect = width / height;
+      camera.updateProjectionMatrix();
+      const hud = () => buildPrologueHudOverlay(state, combat, flow, camera, width, height, 0);
+      state.player.altitudeAgl = min - 1;
+      const normalTask = { label: 'Bombardeie o depósito do meio', detail: '0/1' };
+      expect(hud()).toMatchObject({
+        target: null, task: normalTask, tip: { text: `Suba! Mínimo de ${min} m` },
+      });
+      state.player.altitudeAgl = min;
+      combat.bombsRemaining = 0;
+      expect(hud()).toMatchObject({ target: null, task: normalTask });
+      combat.bombsRemaining = 1;
+      const bomb = combat.bombs.items[0]!;
+      bomb.active = true;
+      expect(hud()).toMatchObject({ target: null, task: normalTask });
+      bomb.active = false;
+      const root = document.createElement('div');
+      const shell = new HudShell(root);
+      const panel = root.querySelector<HTMLElement>('.hud-state')!;
+      panel.getBoundingClientRect = () => new DOMRect(44, 52, 248, 31);
+      const radio = root.querySelector<HTMLElement>('.hud-radio')!;
+      radio.getBoundingClientRect = () => touch && root.classList.contains('is-depot-run')
+        ? new DOMRect(300, 40, width - 476, 39)
+        : new DOMRect(width / 2 - 141, 10, 282, 69);
+      combat.flaks[0]!.pendingBurst = { pos: roof, atSec: 1 };
+      for (const range of [480, 517, 780, 1050]) {
+        pos.z = roof.z + range;
+        camera.position.z = pos.z;
+        const overlay = hud();
+        const { target, bombSight } = overlay;
+        expect(bombSight).toBeNull();
+        if (touch) {
+          expect(target).toBeNull();
+          expect(overlay.tip?.text).toBe('FLAK · MUDE O RUMO');
+          overlay.radio = { speaker: 'Ala', text: 'Atenção!', durationSec: 2, remainingSec: 1 };
+          shell.update(buildWorldRenderState(state, 1), overlay, 'touch');
+          expect(shell.taskVisible).toBe(true);
+          expect(panel.classList.contains('is-returning')).toBe(true);
+          expect(panel.querySelector('.hud-objective-label')?.textContent)
+            .toBe(side < 0 ? '◀ VOLTE AO PÁTIO' : 'VOLTE AO PÁTIO ▶');
+          expect(panel.querySelector('.hud-objective-detail')?.textContent)
+            .toBe(formatDistance(Math.hypot(100, pos.y - roof.y, range)));
+          expect(root.querySelector('.hud-target.is-visible')).toBeNull();
+          expect(root.querySelector('.hud-radio.is-visible')).not.toBeNull();
+          continue;
+        }
+        expect(overlay.task).toEqual(normalTask);
+        expect(target).toMatchObject({ onScreen: false, label: 'VOLTE AO PÁTIO', angleRad: side < 0 ? Math.PI : 0 });
+        const { x, y } = target!;
+        expect(x).toBe(side < 0 ? 112 : width - 112);
+        expect(y).toBe(height * 0.35);
+        expect(target!.distanceM).toBeCloseTo(Math.hypot(100, pos.y - roof.y, range));
+        expect(target!.labelHidden).toBe(false);
+        expect(labelRectsOverlap(targetLabelRect(target!), radio.getBoundingClientRect())).toBe(false);
+      }
+      camera.lookAt(roof.x, roof.y, roof.z);
+      const line = PROLOGUE_RADIO_LINES.pro_wing_flak;
+      flow.radio = { ...line, remainingSec: line.durationSec };
+      const acquired = hud();
+      expect(acquired.target?.onScreen).toBe(true);
+      expect(acquired.bombSight?.released).toBe(false);
+      expect(acquired.task).toEqual(normalTask);
+      document.body.classList.toggle('is-touch', touch);
+      try {
+        shell.update(buildWorldRenderState(state, 1), acquired, touch ? 'touch' : 'keyboard');
+        expect(shell.taskVisible).toBe(true);
+        expect(root.querySelector('.hud-radio.is-visible')?.textContent).toContain(line.text);
+        expect(root.querySelector('.hud-tip.is-visible')?.textContent).toBe('FLAK · MUDE O RUMO');
+        const timer = root.querySelector<HTMLElement>('.hud-bombsight.is-visible .hud-bombsight-label')!;
+        expect(timer.textContent).toContain('IMPACTO');
+        expect(timer.style.translate.includes('safe-area-inset-right')).toBe(touch);
+        acquired.radio = null;
+        shell.update(buildWorldRenderState(state, 1), acquired, touch ? 'touch' : 'keyboard');
+        expect(timer.style.translate.includes('safe-area-inset-left')).toBe(touch);
+        expect(timer.style.translate).not.toContain('safe-area-inset-right');
+      } finally {
+        document.body.classList.remove('is-touch');
+      }
+      expect(panel.classList.contains('is-returning')).toBe(false);
+      expect(panel.querySelector('.hud-objective-label')?.textContent).toBe(normalTask.label);
+    },
+  );
+
+  it('requires a fresh press, keeps a falling miss visible and delays the turn until clear', () => {
+    const combat = createPrologueCombatState();
+    const flow = createPrologueFlowState();
+    flow.phase = 'HANGAR_ATTACK';
+    const roof = hangarCenter(combat.hangar);
+    const min = PROLOGUE_CONFIG.minBombReleaseAgl;
+    const state = airState(0, min, roof.z - 100);
+    const camera = cameraLookingAt(state.player.pos, roof);
+    const hud = () => buildPrologueHudOverlay(state, combat, flow, camera, 640, 320, 0);
+    const rng = createRng(1);
+    const step = (bomb: boolean) => stepPrologueCombat(state, combat, { fire: false, bomb },
+      FIXED_DT, rng, { onPlayerDamage: () => {} }, false, flow.phase);
+    state.player.altitudeAgl = min - 0.01;
+    expect(hud().altitudeM).toBe(min - 1);
+    step(true);
+    state.player.altitudeAgl = min;
+    step(true);
+    expect(combat.stats.bombsDropped).toBe(0);
+    expect(hud().bombSight?.releaseCommand).toBeNull();
+    step(false);
+    step(true);
+    state.player.altitudeAgl = min - 1;
+    camera.lookAt(0, min, roof.z - 500);
+    step(false);
+    step(true);
+    expect(combat.stats.bombsDropped).toBe(1);
+    expect(hud().bombSight?.onTarget).toBe(false);
+    expect(bombSightLabelText(hud().bombSight!)).toBe('EM VOO');
+    expect(hud().tip?.text).toContain('Suba!');
+    expect(hud().target).toBeNull();
+    for (let i = 0; i < 8 / FIXED_DT; i++) step(false);
+    expect(hud().target).toBeNull();
+    state.player.altitudeAgl = min;
+    expect(hud().tip?.text).toBe('Longa. Solte mais cedo.');
+    expect(hud().target?.onScreen).toBe(false);
+    expect(hud().bombSight).toBeNull();
+    for (let i = 0; i < 4 / FIXED_DT; i++) step(false);
+    state.mission.paused = true;
+    expect(hud().pauseInstruction).toBe('Longa. Solte mais cedo.');
+    state.mission.paused = false;
+    camera.lookAt(roof.x, roof.y, roof.z);
+    expect(hud().bombSight?.released).toBe(false);
   });
 });

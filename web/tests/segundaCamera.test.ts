@@ -86,6 +86,7 @@ it.each([
   const regular = new ChaseCameraController(width / height);
   controller.setSegundaFraming(true);
   controller.railView = 'braking';
+  controller.railSubject = segundaRailPoseAt(station);
   settle(regular, player);
   settle(controller, player);
   const { camera } = controller;
@@ -151,6 +152,7 @@ it.each([[640, 320], [844, 390]] as const)('frames a level west look at %i × %i
   const { camera } = controller;
   const player = createInitialGameState().player;
   const rail = segundaCarPoseAt(SEGUNDA_TRAIN.cars[3], SEGUNDA_WEST_TRAIN.searchHoldS, 0, 'west');
+  controller.railSubject = rail;
   const mount = new Vector3(rail.x, rail.y + 6.8, rail.z);
   const end = mount.clone().add(new Vector3(0, 0, 2.09));
   player.rotationDeg = { x: 0, y: 90, z: 0 };
@@ -184,4 +186,44 @@ it.each([[640, 320], [844, 390]] as const)('frames a level west look at %i × %i
   const aim = new Vector3().copy(defaultConvergencePoint(player)).project(camera);
   const baseline = new Vector3().copy(defaultConvergencePoint(player)).project(regular.camera);
   expect(Math.hypot((aim.x - baseline.x) * width, (aim.y - baseline.y) * height) / 2).toBeLessThan(1);
+});
+
+it.each(['opening', 'west', 'braking'] as const)('uses ordinary chase outside a close %s look', view => {
+  const player = createInitialGameState().player;
+  player.speed = 60;
+  player.isOnGround = false;
+  player.rotationDeg = { x: 0, y: 0, z: 0 };
+  const regular = new ChaseCameraController(2);
+  const rail = new ChaseCameraController(2);
+  rail.setSegundaFraming(true);
+  rail.railView = view;
+  for (const [x, z, pitch] of [[0, -1800, 0], [0, 100, 0], [300, -100, 0], [0, -300, -18]] as const) {
+    player.rotationDeg.x = pitch;
+    rail.railSubject = new Vector3(x, -100, z).add(player.pos);
+    settle(regular, player);
+    settle(rail, player);
+    expect(rail.camera.matrixWorld.elements).toEqual(regular.camera.matrixWorld.elements);
+    expect(rail.camera.projectionMatrix.elements).toEqual(regular.camera.projectionMatrix.elements);
+  }
+});
+
+it.each([[640, 320], [1280, 720]])('matches the first airborne frame to moving chase at %i × %i', (width, height) => {
+  const player = createInitialGameState().player;
+  player.speed = 60;
+  player.isOnGround = false;
+  player.rotationDeg = { x: 0, y: 0, z: 0 };
+  const regular = new ChaseCameraController(width / height);
+  settle(regular, player);
+  const controller = new ChaseCameraController(width / height);
+  controller.setSegundaFraming(true);
+  controller.railView = 'opening';
+  controller.railSubject = new Vector3(0, -100, -1100).add(player.pos);
+  controller.snapToPlayer(player);
+  controller.camera.updateMatrixWorld();
+  for (const z of [0, 5.26]) {
+    const point = new Vector3(0, 0, z).add(player.pos);
+    const y = (1 - point.clone().project(controller.camera).y) * height / 2;
+    expect(y).toBeCloseTo((1 - point.project(regular.camera).y) * height / 2);
+    expect(y).toBeLessThan(height - 40);
+  }
 });

@@ -442,12 +442,9 @@ export function persistChapterBoundary(
     health: WORLD_CONFIG.mission.maxHealth,
   };
   const ok = saveManager.saveSnapshot(snapshot);
-  if (!ok) {
-    setChapter(state, prevChapter);
-    return false;
-  }
+  if (!ok) setChapter(state, prevChapter);
   recordWrite(state, saveManager, ok, savedAt);
-  return true;
+  return ok;
 }
 
 /** Piave victory uses its v1 completion format until the player advances. */

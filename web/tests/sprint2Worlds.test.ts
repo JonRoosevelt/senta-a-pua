@@ -12,7 +12,7 @@ import {
 } from '../src/world/airfieldFlags.ts';
 import { CANOPY_OIL_DURATION_SEC, CanopyOilVfx } from '../src/world/canopyOilVfx.ts';
 import { ChaseCameraController } from '../src/render/camera.ts';
-import { createPrologueWorld, samplePrologueVisualY } from '../src/world/prologueWorld.ts';
+import { createPrologueWorld } from '../src/world/prologueWorld.ts';
 import { createSuffolkWorld, sampleSuffolkVisualY } from '../src/world/suffolkWorld.ts';
 import {
   computeCombinedFogMistOpacity,
@@ -127,12 +127,13 @@ describe('Sprint 2 — 3-theatre worlds, atmosphere curves, procedural invariant
     ] as const) {
       expect(samplePrologueHeight(x, z)).toBe(0);
     }
-    // Prologue approach corridor gentle 0..16 m; flanking Apennine ridges rise strongly up to 230 m.
-    expect(samplePrologueHeight(0, 600)).toBeLessThanOrEqual(16);
-    expect(samplePrologueHeight(-70, 1100)).toBeLessThanOrEqual(16);
-    expect(samplePrologueHeight(-360, 2000)).toBeLessThanOrEqual(28);
-    expect(samplePrologueHeight(900, 1850)).toBeGreaterThan(85);
-    expect(samplePrologueHeight(-1400, 1200)).toBeLessThanOrEqual(230);
+    const plain = [];
+    for (let x = -1800; x <= 1800; x += 90) {
+      for (let z = 200; z <= 3200; z += 50) plain.push(samplePrologueHeight(x, z));
+    }
+    expect(Math.min(...plain)).toBeGreaterThanOrEqual(0);
+    expect(Math.max(...plain)).toBeLessThanOrEqual(12);
+    expect(Math.max(...plain)).toBeGreaterThan(10);
 
     // Suffolk flat airfield pad & firing/bombing range, clean beach shelf dropping to -3 m ocean.
     expect(sampleSuffolkHeight(0, -420)).toBe(0);
@@ -173,25 +174,68 @@ describe('Sprint 2 — 3-theatre worlds, atmosphere curves, procedural invariant
     assertAllTrianglesFaceUp(pro.terrainMesh, 'prologue_terrain', 0.5);
     assertAllTrianglesFaceUp(pro.roadMesh, 'prologue_road', 0.5);
 
+    const terrain = pro.terrainMesh.geometry;
+    const face = new THREE.Triangle();
+    const center = new THREE.Vector3();
+    for (let i = 0; i < terrain.index!.count; i += 291) {
+      face.setFromAttributeAndIndices(terrain.attributes.position!,
+        terrain.index!.getX(i), terrain.index!.getX(i + 1), terrain.index!.getX(i + 2),
+      );
+      face.getMidpoint(center);
+      expect(samplePrologueHeight(center.x, center.z)).toBeCloseTo(center.y, 5);
+    }
+
     const roadPos = pro.roadMesh.geometry.attributes.position!;
     for (let i = 0; i < roadPos.count; i += 1) {
       const x = roadPos.getX(i);
       const y = roadPos.getY(i);
       const z = roadPos.getZ(i);
-      expect(y, `prologue road vert #${i}`).toBeGreaterThanOrEqual(samplePrologueVisualY(x, z));
+      expect(y, `prologue road vert #${i}`).toBeGreaterThanOrEqual(samplePrologueHeight(x, z));
     }
 
-    expect(pro.ecologicalCounts.ridgePines).toBeGreaterThan(0);
-    expect(pro.ecologicalCounts.foothillPines).toBeGreaterThan(0);
-    expect(pro.ecologicalCounts.compoundEdgePines).toBeGreaterThan(0);
+    expect(pro.ecologicalCounts.pitPoplars).toBe(3);
+    expect(pro.ecologicalCounts.bankTrees).toBeGreaterThan(0);
+    expect(pro.ecologicalCounts.orchardTrees).toBeGreaterThan(0);
+    const rows = pro.group.getObjectByName('prologue_field_rows') as THREE.InstancedMesh;
+    expect(rows.count).toBe(pro.ecologicalCounts.fieldTrees);
+    expect(rows.castShadow).toBe(false);
+    const matrix = new THREE.Matrix4();
+    for (let i = 0; i < rows.count; i++) {
+      rows.getMatrixAt(i, matrix);
+      const { x, y, z } = new THREE.Vector3().setFromMatrixPosition(matrix);
+      expect(y + 0.2).toBeCloseTo(samplePrologueHeight(x, z), 3);
+      if (z > 1600 && z < 2050) expect(Math.abs(x)).toBeGreaterThan(165);
+    }
     expect(pro.ecologicalCounts.totalTrees).toBeGreaterThanOrEqual(500);
     expect(pro.ecologicalCounts.roadSegments).toBeGreaterThan(20);
-    expect(pro.ecologicalCounts.hamletHouses).toBe(16);
-    expect(pro.ecologicalCounts.slopeFarmhouses).toBe(6);
+    expect(pro.ecologicalCounts.hamletHouses).toBe(20);
+    expect(pro.ecologicalCounts.slopeFarmhouses).toBe(10);
 
     expect(pro.isBlastTriggered()).toBe(false);
+    const wall = pro.group.getObjectByName('prologue_compound_wall')!;
+    const fork = new THREE.Raycaster(new THREE.Vector3(-120, 2, 1849), new THREE.Vector3(-1, 0, 0), 0, 40);
+    expect(fork.intersectObject(wall)).toHaveLength(0);
+    fork.ray.origin.z = 1878;
+    expect(fork.intersectObject(wall).length).toBeGreaterThan(0);
+    const hangar = pro.group.getObjectByName('prologue_munitions_hangar')!;
+    const size = new THREE.Box3().setFromObject(hangar).getSize(new THREE.Vector3());
+    expect(Math.hypot(size.x, size.z) / 2).toBeLessThan(22);
+    expect(size.y).toBeLessThan(size.x / 2);
+    expect(PROLOGUE_LAYOUT.ammoDepotPositions.every(p => Math.abs(p.x) > size.x / 2)).toBe(true);
+    const visible = (id: string) => pro.group.getObjectByName(id)?.visible;
+    expect(pro.group.children.filter(child => /^pro_flak_.*_intact$/.test(child.name))).toHaveLength(2);
+    for (const { id } of PROLOGUE_LAYOUT.flakPositions) {
+      expect(pro.setTargetDestroyed(id)).toBe(true);
+      expect(visible(id + '_intact')).toBe(false);
+      expect(visible(id + '_wrecked')).toBe(true);
+      pro.resetBlast();
+      expect(visible(id + '_intact')).toBe(true);
+      expect(visible(id + '_wrecked')).toBe(false);
+    }
     expect(pro.setTargetDestroyed('pro_truck_1', true)).toBe(true);
     expect(pro.isTargetDestroyed('pro_truck_1')).toBe(true);
+    expect(visible('pro_truck_1_wrecked')).toBe(true);
+    expect(visible('pro_truck_2_wrecked')).toBe(false);
     pro.triggerMunitionsHangarBlast();
     expect(pro.isBlastTriggered()).toBe(true);
     expect(pro.isTargetDestroyed('munitions_hangar')).toBe(true);
@@ -318,12 +362,16 @@ describe('Sprint 2 — 3-theatre worlds, atmosphere curves, procedural invariant
       parseGlbTriangleCount('hangar01.glb') * 1 +
       parseGlbTriangleCount('ammo_depot.glb') * 3 +
       parseGlbTriangleCount('bunker.glb') * 3 +
-      parseGlbTriangleCount('flak88.glb') * 3 +
+      parseGlbTriangleCount('flak88.glb') * PROLOGUE_LAYOUT.flakPositions.length +
+      parseGlbTriangleCount('wave25/broadleaf.glb') * pro.ecologicalCounts.orchardTrees +
+      parseGlbTriangleCount('wave25/poplar.glb') * (pro.ecologicalCounts.bankTrees + pro.ecologicalCounts.pitPoplars) +
+      parseGlbTriangleCount('wave25/low-shrub.glb') * 226 +
+      parseGlbTriangleCount('wave25/turf-revetment.glb') * 4 +
       parseGlbTriangleCount('barrel01.glb') * 12 +
       parseGlbTriangleCount('boxes01.glb') * 10 +
-      parseGlbTriangleCount('barricade01.glb') * 8 +
-      parseGlbTriangleCount('house01.glb') * 16 +
-      parseGlbTriangleCount('farmhouse.glb') * 6;
+      parseGlbTriangleCount('barricade01.glb') * 7 +
+      parseGlbTriangleCount('house01.glb') * pro.ecologicalCounts.hamletHouses +
+      parseGlbTriangleCount('farmhouse.glb') * pro.ecologicalCounts.slopeFarmhouses;
 
     const suffolkGlbTris =
       p47Tris * 2 +

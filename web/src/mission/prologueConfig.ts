@@ -1,3 +1,5 @@
+import { CAST, type Speaker } from '../audio/characters.ts';
+import { SPRINT2_RADIO_DURATIONS } from '../audio/sprint2AudioManifest.ts';
 import { PROLOGUE_LAYOUT } from '../world/theatreHeights.ts';
 import type { MissionState } from './states.ts';
 
@@ -62,20 +64,18 @@ export const PROLOGUE_CONFIG = {
   wingFlakDelaySec: 1.8,
   blastDurationSec: 2.15,
   oilCanopyHitDelaySec: 0.12,
+  metalStrikeSec: SPRINT2_RADIO_DURATIONS.pro_hit_blind,
   bannerDefaultSec: 3.6,
   // Flashback is a pure cutscene handoff: leaving it (natural end or skip) lands on Suffolk briefing.
   flashbackDestination: 'suffolk',
 } as const;
 
 export type PrologueRadioId =
-  | 'pro_contact'
   | 'pro_flak'
   | 'pro_wing_flak'
-  | 'pro_trucks'
-  | 'pro_hangar_attack'
   | 'pro_hit_blind';
 
-export type PrologueRadioSpeaker = 'Controle' | 'Líder' | 'Ala 2';
+export type PrologueRadioSpeaker = Speaker<'control' | 'leader' | 'wing2'>;
 
 export interface PrologueRadioLine {
   id: PrologueRadioId;
@@ -85,52 +85,33 @@ export interface PrologueRadioLine {
   priority?: boolean;
 }
 
-// Lines and durations match the recorded Sprint 2 radio MP3s (ship/MANIFEST.json).
 export const PROLOGUE_RADIO_LINES: Readonly<Record<PrologueRadioId, PrologueRadioLine>> = {
-  pro_contact: {
-    id: 'pro_contact',
-    speaker: 'Controle',
-    text: 'Amarelo, Controle. Frente de Pádua confirmada. Depósitos de Suzzara à frente.',
-    durationSec: 5.418,
-  },
   pro_flak: {
     id: 'pro_flak',
-    speaker: 'Líder',
+    speaker: CAST.leader.name,
     text: 'Atenção, ala! Antiaérea no perímetro. Vamos abrir caminho!',
     durationSec: 3.903,
   },
   pro_wing_flak: {
     id: 'pro_wing_flak',
-    speaker: 'Ala 2',
+    speaker: CAST.wing2.name,
     text: 'Visual na bateria! Entrando pela direita, líder!',
     durationSec: 4.182,
   },
-  pro_trucks: {
-    id: 'pro_trucks',
-    speaker: 'Controle',
-    text: 'Baterias silenciadas! Eliminem os caminhões no pátio para liberar o ataque ao hangar.',
-    durationSec: 5.696,
-  },
-  pro_hangar_attack: {
-    id: 'pro_hangar_attack',
-    speaker: 'Líder',
-    text: 'Pátio limpo! Hangar principal à vista. Mergulhando para soltar as bombas!',
-    durationSec: 4.693,
-  },
   pro_hit_blind: {
     id: 'pro_hit_blind',
-    speaker: 'Líder',
-    text: 'Impacto direto! Explosão secundária, fumaça e óleo cobriram o canopy! Perdi a visão, pensei ter chegado minha hora!',
-    durationSec: 7.445,
+    speaker: CAST.leader.name,
+    text: 'Impacto direto!',
+    durationSec: SPRINT2_RADIO_DURATIONS.pro_hit_blind,
     priority: true,
   },
 };
 
 export const PROLOGUE_BANNERS: Readonly<Record<ProloguePhase, { title: string; text: string }>> = {
-  APPROACH: { title: 'PRÓLOGO', text: 'Aproximação ao depósito de Suzzara' },
-  SUPPRESS_FLAK: { title: 'OBJETIVO', text: 'Silencie a Flak e varie o rumo' },
-  DISABLE_SUPPORT: { title: 'OBJETIVO', text: 'Desative os caminhões de apoio (0/2)' },
-  HANGAR_ATTACK: { title: 'OBJETIVO', text: 'Alinhe o impacto com o hangar' },
+  APPROACH: { title: 'PRÓLOGO', text: 'Siga a estrada até o pátio' },
+  SUPPRESS_FLAK: { title: 'OBJETIVO', text: 'Canhões' },
+  DISABLE_SUPPORT: { title: 'OBJETIVO', text: 'Caminhões' },
+  HANGAR_ATTACK: { title: 'OBJETIVO', text: 'Bombardeie o depósito do meio' },
   BLAST: { title: 'IMPACTO', text: 'Depósito neutralizado' },
   FLASHBACK_LIFE: { title: 'A VIDA NUM INSTANTE', text: '' },
   DONE: { title: 'SUFFOLK FIELD', text: 'Treinamento' },

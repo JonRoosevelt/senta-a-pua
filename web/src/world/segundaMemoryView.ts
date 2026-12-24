@@ -3,7 +3,7 @@ import { ChaseCameraController } from '../render/camera.ts';
 import type { SegundaMemoryFlight } from '../mission/segundaMemoryFlight.ts';
 import { brazilLandscape } from './segundaBrazil.ts';
 
-export const APPROACH_SECONDS = 4;
+export const WING_DIP_SEC = 3.1;
 export interface MemoryFrame {
   width: number;
   height: number;
@@ -38,6 +38,9 @@ export class SegundaMemoryView {
   private readonly focus = new THREE.Vector3();
   private readonly chaseRotation = new THREE.Quaternion();
   private lastFlightTime = 0;
+  private leadView = 0;
+  private followBack = 0;
+  private readonly trainerCorners: THREE.Vector3[] = [];
   private readonly camera = new THREE.PerspectiveCamera(42, 1, 0.1, 9500);
   private readonly brazil = new THREE.Scene();
   private readonly ground: ReturnType<typeof brazilLandscape>;
@@ -68,6 +71,13 @@ export class SegundaMemoryView {
     this.startGap = THREE.MathUtils.clamp(-delta.x / span, 2, 4);
     this.startTrail = THREE.MathUtils.clamp(delta.z / span, 1.6, 3);
     this.italy.add(player.clone(), joel.clone());
+    const bounds = new THREE.Box3().setFromObject(trainer);
+    if (!bounds.isEmpty()) {
+      const { min, max } = bounds;
+      for (const x of [min.x, max.x]) for (const y of [min.y, max.y]) for (const z of [min.z, max.z]) {
+        this.trainerCorners.push(new THREE.Vector3(x, y, z));
+      }
+    }
     this.cadets.add(trainer.clone(), trainer.clone());
     this.brazil.background = new THREE.Color(0xf8e3b8);
     this.brazil.fog = new THREE.Fog(0x91aa87, 420, 2058);
@@ -83,7 +93,7 @@ export class SegundaMemoryView {
     if (phase === 'approach' || phase === 'italy') {
       const returning = phase === 'italy';
       const t = THREE.MathUtils.smoothstep(phaseSeconds, 0, returning ? 1.4 : 2.6);
-      const dip = Math.sin(Math.PI * THREE.MathUtils.smoothstep(phaseSeconds, 3.1, APPROACH_SECONDS));
+      const dip = Math.sin(Math.PI * THREE.MathUtils.smoothstep(phaseSeconds, WING_DIP_SEC, WING_DIP_SEC + 0.9));
       const gap = THREE.MathUtils.lerp(returning ? 1.6 : this.startGap, 1.6, t);
       const lead = (returning ? 0.3 : this.startTrail) * (1 - t);
       this.italy.position.set(0, 0, -phaseSeconds * 38).applyAxisAngle(THREE.Object3D.DEFAULT_UP, this.heading)
@@ -113,9 +123,33 @@ export class SegundaMemoryView {
       trainer.getObjectByName('propeller')!.rotation.z = pose.propAngle;
     }
     this.chase.updateProjection(frame.width, frame.height);
-    this.chase.update(ramos, elapsedSeconds - this.lastFlightTime);
+    const dt = elapsedSeconds - this.lastFlightTime;
+    this.chase.update(ramos, dt);
     this.lastFlightTime = elapsedSeconds;
     const camera = this.chase.camera;
+    const showLead = phase === 'pass' || phase === 'choose';
+    this.leadView = THREE.MathUtils.damp(this.leadView, showLead ? 1 : 0, 5, dt);
+    if (this.leadView > 0.001) {
+      camera.translateX(-4 * this.leadView);
+      camera.translateZ(4 * this.leadView);
+    }
+    if (phase === 'follow') {
+      camera.updateMatrixWorld();
+      const projection = camera.projectionMatrix.elements;
+      let back = 0;
+      for (const trainer of this.cadets.children) {
+        trainer.updateMatrix();
+        // Fit the rotated trainer bounds inside 90% of the frustum, including the nearer tail.
+        for (const corner of this.trainerCorners) {
+          const point = this.focus.copy(corner).applyMatrix4(trainer.matrix).applyMatrix4(camera.matrixWorldInverse);
+          back = Math.max(back, point.z + Math.max(
+            Math.abs(point.x) * projection[0]!, Math.abs(point.y) * projection[5]!,
+          ) / 0.9);
+        }
+      }
+      this.followBack = Math.max(back, THREE.MathUtils.damp(this.followBack, back, 5, dt));
+    }
+    if (phase === 'follow' || phase === 'closing') camera.translateZ(this.followBack);
     if (phase === 'closing') {
       const brake = THREE.MathUtils.smoothstep(phaseSeconds, 0, 1.6);
       this.stopped.addScaledVector(this.focus.subVectors(camera.position, this.lastChase), 1 - brake);

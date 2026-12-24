@@ -12,7 +12,7 @@ import { RAD_TO_DEG } from '../src/core/math.ts';
 import { buildWorldRenderState, createInitialGameState } from '../src/core/state.ts';
 import { FLIGHT_CONFIG } from '../src/flight/config.ts';
 import { MISSION_FLOW_CONFIG } from '../src/mission/missionFlow.ts';
-import { SegundaSession } from '../src/mission/segundaSession.ts';
+import { SEGUNDA_CONFIG, SegundaSession } from '../src/mission/segundaSession.ts';
 import { createMissionSession } from '../src/mission/session.ts';
 import { HudShell } from '../src/ui/hud.ts';
 import { formatDistance, touchControlRects } from '../src/ui/hudData.ts';
@@ -148,11 +148,21 @@ it('replaces the December train marker with its lead circle and moves turn and e
   expect(marker.classList.contains('is-visible')).toBe(false);
   expect(sight.matches('.is-visible.is-aligned')).toBe(true);
   expect(sight.textContent).toBe('LOCOMOTIVA');
+  session.gunAim.id = 'wagon_gun';
+  const threat = render();
+  expect(threat.gunSight?.label).toContain('OPCIONAL');
+  expect(threat.task?.label).toBe('Pare a locomotiva');
+  expect(threat.replaceTaskWithRadio).toBe(false);
+  expect(marker.classList.contains('is-visible')).toBe(true);
 
   state.player.rotationDeg.y = 180;
   session.suppressHeldInput();
   const recover = render();
   expect(recover.task?.label).toBe('Volte pela curva');
+  const agl = state.player.altitudeAgl;
+  state.player.altitudeAgl = 39;
+  expect(render().task?.label).toBe('Puxe para cima');
+  state.player.altitudeAgl = agl;
   expect(recover.waypoint?.onScreen).toBe(false);
   expect(recover.aimLock).toBeNull();
   expect(sight.classList.contains('is-visible')).toBe(false);
@@ -178,7 +188,7 @@ it('replaces the December train marker with its lead circle and moves turn and e
   expect(turn.waypoint!.bearingDeg).toBeGreaterThan(180);
   expect(turn.waypoint!.bearingDeg).toBeLessThan(360);
   expect(turn.primaryObjectives[0]).toMatchObject({ done: false, detail: '1/2' });
-  expect(turn.radio).toBeNull();
+  expect(turn.radio?.text).toBe(SEGUNDA_RADIO.stop.text);
 
   state.player.rotationDeg.y += 180;
   const westRecover = render();
@@ -196,10 +206,6 @@ it('replaces the December train marker with its lead circle and moves turn and e
   const task = root.querySelector<HTMLElement>('.hud-state')!;
   const caption = root.querySelector('.hud-radio-text');
   expect(session.radio?.key).toBe('stop');
-  expect(render().radio).toBeNull();
-  for (let elapsed = 0; elapsed <= stop.captionStartSec; elapsed += FIXED_DT) {
-    session.step(state, idle, FIXED_DT);
-  }
   expect(render().radio?.text).toBe(stop.text);
   expect(caption?.textContent).toBe(stop.text);
   expect(task.style.visibility).toBe('');
@@ -212,11 +218,15 @@ it('replaces the December train marker with its lead circle and moves turn and e
   expect(render().radio?.text).toBe(stop.text);
 
   session.westTrain.engineHealth = 0;
-  session.gunAim = null;
+  session.gunAim = { id: 'wagon_gun', pos: westEngine, aligned: true, errorDeg: 0, timeSec: 1 };
   const braking = render();
   expect(braking.gunMode).toBe(false);
   expect(braking.waypoint).not.toBeNull();
-  expect(braking.task?.label).toBe('Aguarde a parada');
+  expect(braking.task).toEqual({ label: 'Saia a leste a 75 m ou mais', detail: 'Trem freando' });
+  expect(braking.waypoint?.label).toBe('SAÍDA LESTE');
+  expect(braking.gunSight).toBeNull();
+  expect(braking.aimLock).toBeNull();
+  expect(braking.replaceTaskWithRadio).toBe(false);
   expect(braking.primaryObjectives[0]?.detail).toBe('1/2');
   session.westTrain.speed = 0;
   session.westTrain.restTimeSec = SEGUNDA_TRAIN.restBeforeClearanceSec;
@@ -229,8 +239,13 @@ it('replaces the December train marker with its lead circle and moves turn and e
   expect(projectedExit.x).toBeGreaterThan(throttleZone.left);
   expect(projectedExit.y).toBeGreaterThan(throttleZone.top);
 
+  const { minAgl } = SEGUNDA_CONFIG.exit;
+  state.player.altitudeAgl = minAgl - 0.01;
+  expect(render()).toMatchObject({ altitudeM: minAgl - 1, task: { label: 'Puxe para cima' } });
+  state.player.altitudeAgl = minAgl;
   const departure = render();
-  expect(departure.radio?.text).toBe(stop.text);
+  expect(departure.altitudeM).toBe(minAgl);
+  expect(departure.radio?.text).toBe(SEGUNDA_RADIO.stop_east.text);
   expect(task.style.visibility).toBe('');
   expect(departure.primaryObjectives[0]).toMatchObject({ done: true, detail: '2/2' });
   expect(departure.task?.label).toBe('Saia a leste a 75 m ou mais');
@@ -250,6 +265,38 @@ it('replaces the December train marker with its lead circle and moves turn and e
   expect(root.querySelector('.hud-warning--stall.is-visible')).not.toBeNull();
   expect(render().radio).toBeNull();
   expect(root.querySelector('.hud-radio.is-visible')).toBeNull();
+  state.player.speed = approachSpeed;
+  session.step(state, idle, FIXED_DT);
+  expect(render().radio?.text).toBe(SEGUNDA_RADIO.stop_east.text);
+  expect(session.radio?.audio.offsetSec).toBeGreaterThan(0);
+});
+
+it('orders an immediate eastern break and calls for heading changes only under fire above the climb floor', () => {
+  const state = createInitialGameState();
+  const session = new SegundaSession();
+  session.start(state, true);
+  const camera = new PerspectiveCamera();
+  const task = (height: number) => {
+    state.player.altitudeAgl = height;
+    return buildSegundaHudOverlay(state, session, camera, 640, 320, true, 'touch', 'generic').task;
+  };
+  Object.assign(session.train, { engineHealth: 0, speed: 0, restTimeSec: SEGUNDA_TRAIN.restBeforeClearanceSec });
+  session.westTrain.engineHealth = 0;
+  const { wagon, crossing } = session.defenses!;
+  state.player.pos.x = session.defenses!.baseAt('wagon', session.westTrain.headS, 0).pos.x;
+  wagon.engaged = true;
+  expect(task(39)).toEqual({ label: 'Puxe para cima e saia a leste', detail: 'Trem freando' });
+  expect(task(40)).toEqual({ label: 'Saia a leste a 75 m ou mais', detail: 'Varie o rumo' });
+  Object.assign(session.westTrain, { speed: 0, restTimeSec: SEGUNDA_TRAIN.restBeforeClearanceSec });
+  session.step(state, createFlightInput(), FIXED_DT);
+  wagon.engaged = false;
+  crossing.engaged = true;
+  expect(task(39)?.label).toBe('Puxe para cima');
+  expect(task(SEGUNDA_CONFIG.exit.minAgl)?.detail).toBe('Varie o rumo');
+  crossing.engaged = false;
+  expect(task(SEGUNDA_CONFIG.exit.minAgl)?.detail).toBe('Contorne pelo sul');
+  state.player.pos.x = SEGUNDA_CONFIG.exit.x - SEGUNDA_CONFIG.exit.recoveryDistance;
+  expect(task(SEGUNDA_CONFIG.exit.minAgl)?.detail).toBe('2 trens parados');
 });
 
 it('holds west recovery through recorded shallow reversals and releases on alignment', () => {
@@ -311,7 +358,7 @@ it('holds west recovery through recorded shallow reversals and releases on align
   player.speed = speed;
   expect(render().task?.label).toBe(recovery);
   session.westTrain.engineHealth = 0;
-  expect(tick(88.10).task?.label).toBe('Aguarde a parada');
+  expect(tick(88.10).task?.label).toBe('Saia a leste a 75 m ou mais');
 
   session.start(state, false, retry);
   expect(tick(90.5).task?.label).toBe(recovery);
@@ -330,7 +377,7 @@ it.each(['train', 'westTrain', 'both'] as const)('counts true rest once with %s 
   const tick = () => {
     session.step(state, input, FIXED_DT);
     expect(session.radio?.key).not.toBe('break');
-    if (session.radio?.key === 'stop') calls.add(session.radio);
+    if (session.radio?.key.startsWith('stop')) calls.add(session.radio);
   };
   const settle = (train: typeof session.train) => {
     Object.assign(train, { engineHealth: 0, speed: 0, restTimeSec: SEGUNDA_TRAIN.restBeforeClearanceSec - 1.5 * FIXED_DT });
@@ -367,8 +414,7 @@ it.each(['train', 'westTrain', 'both'] as const)('counts true rest once with %s 
   }
   expect(session.requiredStops).toBe(2);
   expect(view(true).task?.detail).toBe('2 trens parados');
-  for (let t = 0; t < SEGUNDA_RADIO.stop.captionStartSec; t += FIXED_DT) tick();
-  expect(view(true).radio?.text).toBe(SEGUNDA_RADIO.stop.text);
+  expect(view(true).radio?.text).toBe(SEGUNDA_RADIO.stop_east.text);
   expect(view(false).radio).toEqual(view(true).radio);
   finishCall();
   expect(calls.size).toBe(first === 'both' ? 1 : 2);
@@ -389,7 +435,22 @@ it.each(['keyboard', 'gamepad', 'touch'] as const)('shows fixed sight without a 
     hud.update(buildWorldRenderState(state, 1), overlay, mode);
     return root.classList.contains('has-gun-sight');
   };
+  session.start(state, true, null, 'takeoff');
+  expect(session.fireAvailable).toBe(false);
+  session.phase = 'climb';
+  const ahead = session.getGuidance(state.player)!.pos;
+  camera.position.set(ahead.x, ahead.y, ahead.z + 300);
+  camera.lookAt(ahead.x, ahead.y, ahead.z);
+  const marker = buildSegundaHudOverlay(state, session, camera, 844, 390, false, mode, 'generic').waypoint!;
+  expect(marker.onScreen).toBe(true);
+  expect(marker.y).toBeLessThan(390 / 2 - 40);
+  state.player.altitudeAgl = 79;
+  expect(session.getPisaTask(state.player)).toContain('80 m');
+  state.player.altitudeAgl = 80;
+  expect(session.getPisaTask(state.player)).toContain('formação');
+  expect(session.getGuidance(state.player)).toBeNull();
   session.start(state, true, null, 'search');
+  expect(session.fireAvailable).toBe(false);
   expect(visible()).toBe(false);
   session.start(state);
   expect(visible()).toBe(true);

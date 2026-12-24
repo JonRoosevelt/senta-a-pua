@@ -26,9 +26,9 @@ describe('Wave 13 atmosphere, grounds, lowland streams & tree proportions', () =
   it('uses synced 12 Nov 1944 08:30 CET solar angles and tightened Po Valley morning fog', () => {
     expect(LIGHTING_CONFIG.sunElevationDeg).toBe(11.5);
     expect(LIGHTING_CONFIG.sunAzimuthDeg).toBe(130.5);
-    expect(LIGHTING_CONFIG.sunIntensity).toBe(2.85);
-    expect(LIGHTING_CONFIG.hemiIntensity).toBe(0.85);
-    expect(LIGHTING_CONFIG.rimIntensity).toBe(0.45);
+    expect(LIGHTING_CONFIG.sunIntensity).toBe(3.6);
+    expect(LIGHTING_CONFIG.hemiIntensity).toBe(1.15);
+    expect(LIGHTING_CONFIG.rimIntensity).toBe(0.8);
     expect(LIGHTING_CONFIG.shadowFrustumHalf).toBe(115);
 
     const [sx, sy, sz] = getSunDirectionTuple();

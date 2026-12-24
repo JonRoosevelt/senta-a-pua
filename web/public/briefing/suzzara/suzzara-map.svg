@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720">
+  <defs>
+    <pattern id="furrows" width="13" height="11" patternUnits="userSpaceOnUse" patternTransform="rotate(18)">
+      <path d="M2 0v11" stroke="#847446" stroke-width="2" opacity=".21"/>
+    </pattern>
+    <pattern id="paper" width="79" height="53" patternUnits="userSpaceOnUse">
+      <path d="M1 22l13 -1m18 18h4m-9 -32h7m22 22h3m12 18h6" stroke="#926b38" opacity=".13"/>
+    </pattern>
+    <g id="farm" transform="scale(.49)" fill="#915538" stroke="#fff4d9" stroke-width="3">
+      <path d="M-19 -12h22V1h-22zM7 -10h12v22H7zM-14 5H1v8h-15z"/>
+    </g>
+    <g id="pit">
+      <circle r="49" fill="#fff5d8" stroke="#773625" stroke-width="5"/>
+      <circle r="40" fill="#ae4c31" stroke="#ae4c31" stroke-width="6" stroke-dasharray="14 5"/>
+      <path d="M-21 -20L21 22M21 -20L-21 22" stroke="#fff1d2" stroke-width="8"/>
+      <circle r="14" fill="#fff1d2"/>
+      <path d="M0 0v34" stroke="#fff1d2" stroke-width="11"/>
+    </g>
+    <g id="lorry">
+      <path d="M-32 -19h13v38h-13zM16 -19h12v38H16z" fill="#302c24"/>
+      <path d="M-39 -14H9v28h-48zM13 -14h18l7 6V8l-7 6H13z" fill="#2f4037"/>
+      <path d="M20 -10v20M-32 0H2" stroke="#eed9ab" stroke-width="4"/>
+    </g>
+    <g id="shed" stroke="#958465" stroke-width="3">
+      <path fill="#c6b691" d="M-34 -15h68v30h-68z"/>
+      <path fill="none" d="M-34 -15l12 15 -12 15M34 -15L22 0l12 15M-22 0h44"/>
+    </g>
+  </defs>
+  <rect width="1280" height="720" fill="#f3e7c9"/>
+  <g id="parcels" stroke="#ada982" stroke-width="2">
+    <path fill="#e1d3a6" d="M19 19h338v682H19zM400 19h861v682H400z"/>
+    <path fill="#c6c79c" d="M19 19h129v99H19zM19 189h338v76H19zM19 400h198l-14 86H19zM203 486h154v114H183zM400 19h328v164H400zM400 396h246v179H400zM1080 465h181v236h-181zM1056 19h205v87l-205 131z"/>
+    <path fill="url(#furrows)" d="M19 118h111v71H19zM251 265h106v135H251zM19 486h108v215H19zM400 183h250v213H400zM400 575h188v126H400zM1100 253h161v173h-161z"/>
+    <path fill="none" d="M19 318h338M19 600h338M252 19v170M85 265v135M288 400v86M400 291h195M1113 350h148M1198 465v236M470 19v164M483 396v179"/>
+  </g>
+  <path fill="url(#paper)" d="M0 0h1280v720H0z"/>
+  <g id="approach">
+    <path d="M130.8 564.4V190.4" stroke="#45707a" stroke-width="9"/>
+    <path d="M121 553V449M121 421V205" stroke="#687450" stroke-width="5" stroke-dasharray="6 10"/>
+    <path id="culvert" d="M109 429h44v16h-44z" fill="#fff4d9" stroke="#544832" stroke-width="4"/>
+    <path id="road" d="M213.3 626L207.36 582 197.24 535.8 202.08 487.4 193.28 439 181.84 399.4 182.5 385.1 189.98 366.4 188 355.4V312.5L214.4 312.5 233.1 309.2 256.2 296 283.7 269.6 313.4 232.2" fill="none" stroke="#fff9e3" stroke-width="11" stroke-linejoin="round"/>
+    <use href="#farm" transform="translate(167.76 400.5)"/>
+    <use href="#farm" transform="translate(217.48 401.6)"/>
+    <path d="M188 670V551M188 239V73" stroke="#344d43" stroke-dasharray="14 9" stroke-width="6"/>
+    <path d="M175 560l13 -30 13 30 -13 -6zM175 83l13 -30 13 30 -13 -6z" fill="#344d43"/>
+    <path d="M156.32 272.24h63.36v73.92h-63.36z" fill="#f4e3ba" stroke="#514b37" stroke-width="5"/>
+    <path d="M188 350v-39h32" fill="none" stroke="#fffdf0" stroke-width="8"/>
+    <path d="M178 296h20v10h-20z" fill="#37463b"/>
+    <g fill="#a4432a"><circle cx="163.8" cy="337.8" r="6"/><circle cx="212.2" cy="337.8" r="6"/></g>
+    <path d="M220 272L355 149M220 346L355 530" fill="none" stroke="#655d46" stroke-width="3" stroke-dasharray="10 7"/>
+  </g>
+  <g id="yard">
+    <path d="M595 40H1113V644H595z" fill="#ead6ad"/>
+    <path d="M854 701V369H638M854 369h216l153 -27 38 -22" fill="none" stroke="#fff6dc" stroke-width="36" stroke-linejoin="round"/>
+    <path d="M814.4 644.4H594.8V39.6h518.4V338.4M1113.2 385.2V644.4H893.6" fill="none" stroke="#73674e" stroke-width="8"/>
+    <path d="M595 40h518M595 644h219M894 644h219" stroke="#443f32" stroke-width="13" stroke-dasharray="8 56"/>
+    <g id="poplars" fill="#4a6043" stroke="#f4e8c9" stroke-width="3">
+      <path d="M508 633v-26M541 622v-34M570 630v-26" stroke="#534b32" stroke-width="6"/>
+      <ellipse cx="508.4" cy="601" rx="13" ry="36"/>
+      <ellipse cx="540.8" cy="586" rx="15" ry="46"/>
+      <ellipse cx="569.6" cy="596" rx="12" ry="37"/>
+    </g>
+    <path id="orchard" d="M1140 558h72M1140 585h72M1140 612h72" stroke="#536944" stroke-width="17" stroke-linecap="round" stroke-dasharray="1 22.4"/>
+    <use href="#shed" x="683" y="288"/>
+    <use href="#shed" x="1025" y="288"/>
+    <use href="#shed" x="731.6" y="153"/>
+    <g id="store" transform="translate(854 288)">
+      <path d="M-56 -28H56v56H-56z" fill="#4d5b48" stroke="#fff6dc" stroke-width="8"/>
+      <path d="M-56 0H56v28H-56z" fill="#374338"/>
+      <path d="M-56 0H56" stroke="#eedbb1" stroke-width="4"/>
+      <path d="M-20 13h40v19h-40z" fill="#211e17" stroke="#eedbb1" stroke-width="3"/>
+    </g>
+    <use id="pro_truck_1" href="#lorry" x="983.6" y="387"/>
+    <use id="pro_truck_2" href="#lorry" x="720.8" y="405"/>
+    <use id="pro_truck_3" href="#lorry" x="929.6" y="207"/>
+    <use id="pro_flak_e" href="#pit" x="656" y="576"/>
+    <use id="pro_flak_w" href="#pit" x="1052" y="576"/>
+  </g>
+  <path d="M12 12h352v696H12zM393 12h875v696H393z" fill="none" stroke="#65593e" stroke-width="3"/>
+</svg>

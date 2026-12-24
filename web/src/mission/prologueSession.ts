@@ -33,7 +33,6 @@ import {
 import {
   PROLOGUE_BANNERS,
   PROLOGUE_CONFIG,
-  PROLOGUE_RADIO_LINES,
   PROLOGUE_STATE_BY_PHASE,
   type ProloguePhase,
 } from './prologueConfig.ts';
@@ -41,7 +40,6 @@ import {
   clearPrologueRadio,
   completePrologueFlashback,
   createPrologueFlowState,
-  playPrologueRadio,
   resetPrologueFlowState,
   showPrologueBanner,
   stepPrologueFlow,
@@ -145,7 +143,6 @@ export class PrologueRuntime {
     return true;
   }
 
-  /** One-shot: true when the canopy oil strike cue (t = 0.12 s) is reached. */
   consumeOilStrike(): boolean {
     if (!this.oilStrikePending) return false;
     this.oilStrikePending = false;
@@ -240,7 +237,6 @@ export class PrologueRuntime {
     this.applyState(state, 'APPROACH');
     const banner = PROLOGUE_BANNERS.APPROACH;
     showPrologueBanner(this.flow, banner.title, banner.text);
-    playPrologueRadio(this.flow, PROLOGUE_RADIO_LINES.pro_contact);
     this.flushRadioEvent();
 
     if (m.campaignStarted && options.writeSave !== false && !snapshot) {
@@ -341,8 +337,12 @@ export class PrologueRuntime {
     const banner = PROLOGUE_BANNERS.APPROACH;
     showPrologueBanner(this.flow, 'CHECKPOINT', banner.text);
     initObjectives(state);
-    state.mission.score = this.approachScore;
+    this.restoreApproachScore(state);
     this.flushRadioEvent();
+  }
+
+  restoreApproachScore(state: GameState): void {
+    state.mission.score = this.approachScore;
   }
 
   private recordDestroyed(combat: PrologueCombatState, state: GameState): void {
@@ -443,7 +443,7 @@ export class PrologueRuntime {
       if (
         !this.oilStrikeFired &&
         this.flow.phase === 'BLAST' &&
-        this.flow.blastTimerSec >= PROLOGUE_CONFIG.oilCanopyHitDelaySec
+        !this.flow.radio
       ) {
         this.oilStrikeFired = true;
         this.oilStrikePending = true;

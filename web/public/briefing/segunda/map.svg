@@ -1,6 +1,6 @@
 <svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="594" height="594" viewBox="0 0 594 594" lang="pt-BR" role="img" aria-labelledby="title desc">
 <title id="title">Ferrovia de Ostiglia a Verona</title>
-<desc id="desc">Setor entre Ostiglia e Verona. Há trilhos dos dois lados do canal.</desc>
+<desc id="desc">Há trilhos dos dois lados do canal. Entre pelo sudeste. A casa da eclusa fica na margem oeste do canal. Procure canhões no vagão.</desc>
 <defs>
 <linearGradient id="paper" x2=".6" y2="1"><stop stop-color="#fff3cd"/><stop offset="1" stop-color="#d4bb87"/></linearGradient>
 <pattern id="grain" width="53" height="47" patternUnits="userSpaceOnUse"><path d="M1 6h12m14 7h3M10 30h5m5 7h25M38 2h10M6 22h2" stroke="#674622" opacity=".09"/></pattern>
@@ -27,7 +27,26 @@
 <g fill="none" stroke="#373d35"><use xlink:href="#rail" stroke-width="26" stroke-dasharray="5 9"/><use xlink:href="#rail" stroke-width="16"/><use xlink:href="#rail" stroke="#ebdbac" stroke-width="8"/></g>
 
 <path d="M311 -20Q248 119 310 258T302 478Q286 548 326 614" fill="none" stroke="#7399a0" stroke-width="9"/>
-<text x="218" y="299" fill="#284c55">Canal</text>
+<g fill="#234f51">
+<g transform="translate(-3 -12)">
+<text x="205" y="163" style="font:bold 27px Arial">Eclusa</text>
+<path d="M249 196h32v29h-32z" fill="#fff5ce" stroke="#483e31" stroke-width="3"/>
+<path d="M242 201l7-13h6v-8h21v8h6l6 13zM260 210h9v15h-9z"/>
+<path d="M283 202h25m-24 10h26" stroke="#483e31" stroke-width="5"/>
+</g>
+<text transform="translate(296 271) rotate(74)" style="font:bold 27px Arial">Canal</text>
+</g>
+<g transform="translate(25 27)">
+<rect width="214" height="106" rx="4" fill="#fff0c8" stroke="#735334" stroke-width="3"/>
+<g fill="#343f37">
+<path d="M23 45l117-20 47 16-117 21zM23 49l47 18 117-21v10L70 78 23 60z"/>
+<path d="M81 43V27l27-7 20 8v14l-25 6z"/>
+<path d="M98 31L43 12m69 17L59 9" fill="none" stroke="#343f37" stroke-width="6"/>
+</g>
+<text x="107" y="99" text-anchor="middle" style="font:bold 24px Arial">Canhões no vagão</text>
+</g>
+<path d="M523 506l-33-83m-10 34 10-34 31 18" stroke="#91341e" fill="none" stroke-width="10"/>
+<text x="402" y="553" fill="#802e19" style="font:bold 34px Arial">Entrada</text>
 <text x="53" y="553">Ostiglia</text>
 <text x="431" y="73">Verona</text>
 <rect width="594" height="594" fill="url(#grain)"/>

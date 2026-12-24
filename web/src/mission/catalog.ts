@@ -62,41 +62,41 @@ export const MISSIONS: ReadonlyArray<MissionDef> = [
   {
     id: MISSION_ID_PROLOGUE,
     title: 'Prólogo: O Depósito de Suzzara',
-    subtitle: 'Março de 1945 — Frente ao norte de Pádua',
+    subtitle: '4 de março de 1945 · Suzzara',
     briefing:
-      'Esquadrilha Amarela sobre a frente ao norte de Pádua. Depósitos camuflados de munição em Suzzara.\n\nSilencie a antiaérea do perímetro, desative os caminhões de apoio no pátio e bombardeie o hangar fortificado no centro do complexo. Saída rasa pelo vale a oeste.\n\nSenta a Pua!',
+      'Siga a estrada até o pátio. Primeiro, acerte os dois canhões. Depois, dois caminhões. Guarde as bombas pro depósito do meio.',
     objectives: [
       {
         id: 'prologue_approach',
-        label: 'Aproximação ao vale de Suzzara',
+        label: 'Siga a estrada até o pátio',
         type: 'prologue_approach',
         target: 1,
       },
       {
         id: 'prologue_flak',
-        label: 'Silenciar Flak do perímetro',
+        label: 'Canhões',
         type: 'prologue_flak',
         target: 2,
       },
       {
         id: 'prologue_trucks',
-        label: 'Desativar caminhões de apoio',
+        label: 'Caminhões',
         type: 'prologue_trucks',
         target: 2,
       },
       {
         id: 'prologue_hangar',
-        label: 'Bombardear o depósito de munições',
+        label: 'Depósito do meio',
         type: 'prologue_hangar',
         target: 1,
       },
     ],
     designObjectives: {
       primary: [
-        'Aproximar-se do vale',
-        'Silenciar a Flak do perímetro',
-        'Desativar os caminhões de apoio',
-        'Bombardear o depósito de munições',
+        'Siga a estrada até o pátio',
+        'Canhões',
+        'Caminhões',
+        'Depósito do meio',
       ],
       secondary: ['Destruir o terceiro caminhão', 'Concluir rapidamente'],
       optional: ['Sofrer poucos danos'],
@@ -110,7 +110,7 @@ export const MISSIONS: ReadonlyArray<MissionDef> = [
     title: 'Treinamento: Suffolk Field',
     subtitle: 'Agosto de 1944 — Long Island, Nova York',
     briefing:
-      'Suffolk County Army Air Field, Westhampton Beach, Long Island. Nova inspeção médica, vacinas e apresentação ao 1º Grupo de Caça.\n\nPoucos P-47 disponíveis: uma hora no Thunderbolt para reconhecer potência, atitude e recuperação. Depois, portões costeiros, faixa de tiro e círculo de bombardeio.\n\nPrepare-se para seguir com o Grupo.',
+      'Suffolk County Army Air Field, Westhampton Beach, Long Island. Nova inspeção médica, vacinas e apresentação ao 1º Grupo de Caça.\n\nPoucos P-47 disponíveis: uma hora no Thunderbolt para reconhecer potência, atitude e recuperação. Depois, portões costeiros, faixa de tiro e círculo de bombardeio.\n\nPasse pelo último portão. Pouse e pare na pista.',
     objectives: [
       { id: 'suffolk_takeoff', label: 'Decolar da pista', type: 'suffolk_takeoff', target: 1 },
       { id: 'suffolk_rings', label: 'Passar pelos quatro portões costeiros', type: 'suffolk_rings', target: 4 },
@@ -164,7 +164,7 @@ export const MISSIONS: ReadonlyArray<MissionDef> = [
     id: MISSION_ID_SEGUNDA,
     title: 'Missão 2: A Segunda Passagem',
     subtitle: '10 de dezembro de 1944 · Pisa, Itália',
-    briefing: 'Reconheça a ferrovia entre Ostiglia e Verona. Interrompa o transporte militar inimigo e volte a Pisa.',
+    briefing: 'Reconheça a ferrovia entre Ostiglia e Verona. Confirme a carga militar antes de atirar. Pare os trens militares que encontrar e volte a Pisa.',
     objectives: [
       { id: SEGUNDA_EXIT_OBJECTIVE, label: 'Reconhecer o setor e voltar a Pisa', type: SEGUNDA_EXIT_OBJECTIVE, target: 1 },
     ],

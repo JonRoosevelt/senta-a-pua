@@ -83,7 +83,7 @@ import {
 } from './catalog.ts';
 import { getChapterCheckpointById } from './chapterCheckpoints.ts';
 import type { SegundaTrainId } from '../combat/segundaTrain.ts';
-import { SegundaSession, type SegundaLossCause } from './segundaSession.ts';
+import { SegundaSession, stopped, type SegundaLossCause } from './segundaSession.ts';
 import { getChapter, setChapter } from './chapter.ts';
 import { CheckpointRegistry, getPhaseRespawn, type CheckpointDef } from './checkpoints.ts';
 import type { Sprint2SfxKey } from '../audio/sprint2AudioManifest.ts';
@@ -176,6 +176,9 @@ export interface SegundaDebriefView {
   lossCause?: SegundaLossCause;
   pilotLost?: boolean;
   retrySearch?: boolean;
+  retryStops?: number;
+  retryBraking?: boolean;
+  wagonActive?: boolean;
 }
 
 const SEGUNDA_TAKEOFF = getChapterCheckpointById('segunda_takeoff')!;
@@ -195,7 +198,7 @@ export interface MissionSessionOptions {
   storage?: StorageAdapter;
   previewMissions?: boolean;
   getSegundaLaunchStatus?: () => SegundaLaunchStatus;
-  onSegundaOutboundMemory?: (resume: () => void) => void;
+  onSegundaOutboundMemory?: (resume: (joinedCalled?: boolean) => void) => void;
 }
 
 interface ApplyCheckpointOptions {
@@ -355,6 +358,7 @@ export class MissionSession {
 
   restartMissionFromOutOfOrdnance(): boolean {
     if (this.state.mission.screen !== 'out_of_ordnance') return false;
+    if (getChapter(this.state) === MISSION_ID_PROLOGUE) this.prologue.restoreApproachScore(this.state);
     clearPendingCheckpoint(this.state);
     this.launchMission();
     return true;
@@ -731,7 +735,7 @@ export class MissionSession {
     return this.getSegundaLaunchStatus?.() ?? 'unconfigured';
   }
 
-  private beginSegundaFlight(
+  beginSegundaFlight(
     retry: SegundaRetry | null,
     status = this.segundaLaunchStatus,
     def = getChapterCheckpointById(this.state.mission.checkpointId) ?? SEGUNDA_TAKEOFF,
@@ -773,6 +777,9 @@ export class MissionSession {
   }
 
   private showSegundaDebrief(outcome: SegundaDebriefView['outcome'], stops: number | null, health: number): void {
+    const retry = this.segundaRetry;
+    const retryStops = retry ? Number(stopped(retry.opening)) + Number(stopped(retry.west)) : 0;
+    const next = retry && (stopped(retry.opening) ? retry.west : retry.opening);
     this.segundaDebrief = {
       outcome,
       stopped: outcome === 'complete',
@@ -781,8 +788,10 @@ export class MissionSession {
       integrityPct: Math.round(health / this.state.player.maxHealth * 100),
       lossCause: outcome === 'crashed' ? this.segunda.fatalImpact?.cause : undefined,
       pilotLost: outcome === 'crashed' && this.segundaPilotLost,
-      retrySearch: !this.segunda.atPisa && (!this.segunda.train.identified ||
-        (this.segunda.requiredStops === 1 && !this.segunda.westTrain.identified)),
+      retrySearch: next?.identified === false,
+      retryStops,
+      retryBraking: next?.engineHealth === 0 && !stopped(next),
+      wagonActive: this.segunda.westTrain.identified && this.segunda.defenses?.wagon.disabled === false,
     };
     this.state.mission.screen = 'debrief';
     this.suppressHeldInput();

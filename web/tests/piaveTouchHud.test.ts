@@ -63,12 +63,12 @@ it('shows one speaker label during recon and after the camera returns', () => {
   expect(root.querySelector('.hud-radio.is-visible')).toBeNull();
   expect(root.classList.contains('has-gun-sight')).toBe(false);
   expect(root.querySelector('.hud-spotter-subtitle')?.textContent)
-    .toBe('[Ala 2] Torres Flak nas margens! Derrube as defesas antes da ponte.');
+    .toBe('[Ala 2] Antiaérea nas margens. De olho na ponte!');
   update(false);
   expect(root.classList.contains('has-gun-sight')).toBe(true);
   expect(root.querySelector('.hud-radio-tag')?.textContent).toBe('[Ala 2]');
   expect(root.querySelector('.hud-radio-text')?.textContent)
-    .toBe('Torres Flak nas margens! Derrube as defesas antes da ponte.');
+    .toBe('Antiaérea nas margens. De olho na ponte!');
 });
 
 it('points down above the recon footer and restores the projected box when the caption shrinks', () => {

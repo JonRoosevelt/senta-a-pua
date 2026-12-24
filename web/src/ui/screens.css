@@ -287,6 +287,25 @@
 
 /* ---------- Briefing Cutscene & Compact Card (Wave 5) ---------- */
 
+.briefing-save-warning {
+  background: #291b10;
+  color: #ffda87;
+  padding: 6px 12px;
+  font: bold 14px/1.3 sans-serif;
+  text-align: center;
+}
+
+.briefing-cutscene > .briefing-save-warning {
+  position: absolute;
+  z-index: 5;
+  top: calc(56px + env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 90%;
+  pointer-events: none;
+}
+
 .screen--briefing.is-cutscene {
   padding: 0;
   overflow: hidden;
@@ -373,6 +392,12 @@
   margin-top: 3px;
 }
 
+@media (orientation: landscape) and (max-height: 360px) {
+  [data-slide-id="prologue_brief_03"] .cutscene-tactical-key h2 {
+    display: none;
+  }
+}
+
 @media (max-width: 600px) {
   .briefing-cutscene.is-tactical-plate:not([hidden]) {
     display: flex;
@@ -429,6 +454,101 @@
   transition: opacity 0.5s ease-in-out;
   will-change: transform, opacity;
   transform: scale(var(--kb-from-scale, 1)) translate3d(var(--kb-from-x, 0%), var(--kb-from-y, 0%), 0);
+}
+
+[data-slide-id^="intro_"] .cutscene-plate,
+[data-slide-id^="prologue_brief_"] .cutscene-plate,
+[data-slide-id="suffolk_brief_01"] .cutscene-plate {
+  transition: none;
+}
+
+.suzzara-summary {
+  position: relative;
+  aspect-ratio: 16 / 9;
+}
+
+.suzzara-summary img {
+  display: block;
+  width: 100%;
+}
+
+.suzzara-highlights {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.suzzara-highlights :is(circle, ellipse) {
+  vector-effect: non-scaling-stroke;
+}
+
+.briefing-cutscene[data-target=""] .suzzara-highlights {
+  display: none;
+}
+
+.cutscene-art .suzzara-highlights g g {
+  opacity: 0;
+  transition: opacity 240ms ease-out;
+}
+
+[data-target="guns"] .suzzara-highlights g.guns,
+[data-target="trucks"] .suzzara-highlights g.trucks,
+[data-target="roof"] .suzzara-highlights g.roof {
+  opacity: 1;
+}
+
+[data-slide-id^="prologue_brief_"] .cutscene-vignette {
+  display: none;
+}
+
+.flashback-cutscene[data-slide="0"] .cutscene-caption:not(:empty)::before {
+  content: 'Ramos · ';
+  color: #ffda81;
+}
+
+.flashback-cutscene.is-inspection[data-slide="0"] .cutscene-caption::before {
+  color: #802e1e;
+}
+
+.diary-credit {
+  font-size: clamp(11px, 1.3vw, 15px);
+  color: #fff6dc;
+  background: #101821df;
+  padding: 3px 6px;
+}
+
+.flashback-cutscene.is-horizon .cutscene-plate.is-active {
+  animation: none;
+  transform: none;
+}
+
+.flashback-cutscene.is-horizon .cutscene-art::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: white;
+  pointer-events: none;
+  animation: horizon-reveal 360ms ease-out forwards;
+}
+
+@keyframes horizon-reveal {
+  to { opacity: 0; }
+}
+
+.flashback-cutscene.is-inspection .cutscene-caption {
+  background: #fff1cf;
+  color: #362311;
+  padding: 8px 12px;
+  border-left: 4px solid #802e1e;
+  text-shadow: none;
+  max-width: 32ch;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cutscene-art .suzzara-highlights g g { transition: none; }
+  .flashback-cutscene.is-horizon .cutscene-art::after { display: none; }
 }
 
 .cutscene-plate.is-active {
@@ -546,6 +666,11 @@
 .cutscene-ctrl-btn:focus-visible {
   background: rgba(230, 222, 200, 0.18);
   outline: none;
+}
+
+.cutscene-ctrl-btn.is-gamepad-focus {
+  outline: 2px solid #fff6dc;
+  outline-offset: 2px;
 }
 
 .cutscene-ctrl-btn--audio {
@@ -1672,11 +1797,14 @@
 .flashback-chapter {
   position: static;
   margin-left: 2px;
+  width: fit-content;
+  padding: 2px 4px;
+  background: rgba(15, 20, 24, 0.85);
   font-family: var(--font-display, 'Arial Narrow', sans-serif);
   font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.26em;
-  color: #e0b020;
+  color: #ffda70;
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.85);
   pointer-events: none;
   white-space: nowrap;
@@ -1780,7 +1908,7 @@
   }
 
   .flashback-chapter {
-    font-size: 10px;
+    font-size: 11px;
     letter-spacing: 0.18em;
   }
 
@@ -1950,6 +2078,39 @@
   min-width: 0;
 }
 
+.briefing-column {
+  display: contents;
+}
+
+@media (orientation: landscape) {
+  .briefing-card {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr);
+    max-height: 100%;
+  }
+
+  .briefing-column {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    max-height: 100%;
+  }
+
+  .briefing-column .illustrated-card-copy {
+    position: relative;
+    display: block;
+    overflow-y: auto;
+  }
+
+  .briefing-btn-row {
+    flex-shrink: 0;
+  }
+
+  .briefing-card .illustrated-card-art {
+    max-height: 100%;
+  }
+}
+
 .illustrated-card-art {
   display: block;
   width: 100%;
@@ -1972,11 +2133,15 @@
 
 .segunda-diary-panel [data-action="diary-retry-audio"] {
   position: absolute;
-  bottom: calc(var(--diary-caption-height) + 10px);
+  bottom: 0;
   left: 50%;
   transform: translateX(-50%);
   background: #101820;
   white-space: nowrap;
+}
+
+.segunda-diary-panel:has(.segunda-diary-caption:not(:empty)) [data-action="diary-retry-audio"] {
+  bottom: calc(var(--diary-caption-height) + 10px);
 }
 
 .segunda-diary-panel .illustrated-card-art {
@@ -2037,10 +2202,6 @@
   display: block;
   overflow: visible;
   white-space: pre-line;
-}
-
-.screen--segunda .is-muted .cutscene-ctrl-btn--audio {
-  display: none;
 }
 
 .screen--segunda [data-slide-id="segunda-map"] {

@@ -128,6 +128,7 @@ export function createPaintedSky(): THREE.ShaderMaterial {
     toneMapped: false,
     uniforms: {
       panorama: { value: null },
+      afternoon: { value: false },
       azimuth: { value: 0 },
       pole: { value: new THREE.Color() },
       haze: { value: new THREE.Color() },
@@ -141,6 +142,7 @@ export function createPaintedSky(): THREE.ShaderMaterial {
     `,
     fragmentShader: `
       uniform sampler2D panorama;
+      uniform bool afternoon;
       uniform float azimuth;
       uniform vec3 pole;
       uniform vec3 haze;
@@ -150,6 +152,7 @@ export function createPaintedSky(): THREE.ShaderMaterial {
         float longitude = abs(dir.y) > 0.99999 ? 0.0 : atan(dir.x, dir.z);
         float u = 0.5 + (azimuth - longitude) / 6.2831853;
         float v = asin(clamp(dir.y, 0.0, 1.0)) / 1.5707963;
+        if (afternoon) v = 3.2 * v / (1.0 + 2.2 * v);
         // Longitude jumps by a full turn at -Z. Wrap its derivatives before mip selection.
         vec2 uvSky = vec2(u, v);
         vec2 dx = dFdx(uvSky);
@@ -157,6 +160,14 @@ export function createPaintedSky(): THREE.ShaderMaterial {
         dx.x -= floor(dx.x + 0.5);
         dy.x -= floor(dy.x + 0.5);
         vec3 color = textureGrad(panorama, uvSky, dx, dy).rgb;
+        if (afternoon) {
+          float cloud = smoothstep(0.13, 0.49, color.r);
+          float highlight = smoothstep(0.49, 0.93, color.r);
+          vec3 blue = color * vec3(0.2, 0.5, 0.85);
+          vec3 shade = color * vec3(0.59, 0.54, 0.84);
+          color = mix(blue, mix(shade, color * vec3(1.22, 0.98, 0.78), highlight), cloud);
+          color = mix(haze, color, smoothstep(0.0, 0.045, dir.y));
+        }
         color = mix(color, pole, smoothstep(0.97778, 1.0, v));
         gl_FragColor = vec4(mix(haze, color, smoothstep(-0.06, 0.0, dir.y)), 1.0);
         #include <colorspace_fragment>

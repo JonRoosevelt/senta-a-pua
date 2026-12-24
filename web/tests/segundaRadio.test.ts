@@ -90,6 +90,9 @@ it('keeps the runway call through early liftoff and issues a fresh call on repla
 it.each([
   ['runway', 'delayed'],
   ['spot_opening', 'delayed'],
+  ['aligned', 'canceled'],
+  ['east', 'delayed'],
+  ['break', 'canceled'],
   ['final', 'on time'],
   ['final', 'delayed'],
   ['final', 'replaced'],
@@ -97,6 +100,8 @@ it.each([
   ['final', 'failed'],
   ['stop', 'on time'],
   ['stop', 'delayed'],
+  ['stop_east', 'replaced'],
+  ['hit', 'replaced'],
   ['clearance', 'on time'],
   ['clearance', 'delayed'],
   ['search_hint', 'on time'],
@@ -168,16 +173,20 @@ it('queues the wingman follow-up behind Controle and restores a one-stop retry s
     expect(session.radio).toBe(firstCall);
   }
   session.step(state, input, FIXED_DT);
-  expect(session.radio).toMatchObject({ key: 'break', speaker: 'Joel' });
+  expect(session.radio).toMatchObject({ key: 'break', speaker: 'Joel', remainingSec: 2.66 });
+  const covering = session.radio;
+  for (let frame = 0; frame < Math.floor(SEGUNDA_RADIO.break.durationSec / FIXED_DT); frame++) {
+    session.step(state, input, FIXED_DT);
+    expect(session.radio).toBe(covering);
+  }
 
   const retry = session.captureRetry();
-  const canal = session.radio;
   for (let frame = 0; frame <= Math.ceil(SEGUNDA_LOOK_SEC / FIXED_DT); frame++) {
     session.observeCargo('west', true, frame * FIXED_DT);
     session.step(state, input, FIXED_DT);
   }
   expect(session.westTrain.identified).toBe(true);
-  expect(session.radio).toBe(canal);
+  expect(session.radio?.key).toBe('spot_west');
   session.crash(state, 'ground');
   expect(session.radio).toBeNull();
   session.start(state, false, retry);
@@ -186,7 +195,7 @@ it('queues the wingman follow-up behind Controle and restores a one-stop retry s
   expect(session.radio).toBeNull();
 });
 
-it('finishes the first stop across rapid western recognition and skips the canal call', () => {
+it('drops the obsolete canal order on western recognition', () => {
   const state = createInitialGameState();
   const session = new SegundaSession();
   const input = createFlightInput();
@@ -202,8 +211,7 @@ it('finishes the first stop across rapid western recognition and skips the canal
     session.step(state, input, FIXED_DT);
   }
   expect(session.westTrain.identified).toBe(true);
-  expect(session.radio).toBe(first);
-  for (let t = 0; t < SEGUNDA_RADIO.stop.durationSec; t += FIXED_DT) session.step(state, input, FIXED_DT);
+  expect(session.radio).not.toBe(first);
   expect(session.radio?.key).toBe('spot_west');
 });
 

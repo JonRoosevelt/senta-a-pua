@@ -1,3 +1,4 @@
+import { LAB_URL } from '../debug/gate.ts';
 import {
   TUNING_SPEC,
   mergeLiveTuning,
@@ -39,6 +40,16 @@ function el<K extends keyof HTMLElementTagNameMap>(
   if (className) node.className = className;
   if (text !== undefined) node.textContent = text;
   return node;
+}
+
+function appendGymLink(parent: HTMLElement): void {
+  if (!LAB_URL) return;
+  const link = el('a', 'sap-admin-btn', 'Gameplay Gym ↗');
+  link.href = LAB_URL;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  link.title = 'Abrir em nova aba';
+  parent.append(link);
 }
 
 function decimalsForStep(step: number): number {
@@ -196,14 +207,16 @@ class AdminTuningPanel {
     });
 
     form.append(label, input, error, submit);
-    card.append(close, eyebrow, title);
+    card.append(close, eyebrow);
+    appendGymLink(card);
+    card.append(title);
     if (!configured) {
       card.append(el('div', 'sap-admin-notice', 'Admin não configurado neste ambiente.'));
     }
     card.append(form);
     backdrop.append(card);
     this.root.append(backdrop);
-    requestAnimationFrame(() => input.focus());
+    if (!LAB_URL) requestAnimationFrame(() => input.focus());
   }
 
   private async submitLogin(
@@ -275,6 +288,7 @@ class AdminTuningPanel {
     header.append(headings, collapse);
 
     const body = el('div', 'sap-admin-body');
+    appendGymLink(body);
     for (const group of GROUP_ORDER) {
       const fields = TUNING_SPEC.filter((field) => field.group === group);
       if (fields.length === 0) continue;
@@ -520,6 +534,7 @@ export function mountAdminTuning(): void {
   const controller = getLiveTuningController();
   if (!controller) return;
   mounted = true;
+  if (LAB_URL) void import('../debug/labAdmin.css');
   const root = el('div', 'sap-admin-root');
   document.body.appendChild(root);
   const panel = new AdminTuningPanel(root, controller);

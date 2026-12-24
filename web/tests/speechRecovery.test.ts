@@ -8,10 +8,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it.each(['blocked', 'error', 'stalled'] as const)('retries %s narration from zero and fences stale events', async reason => {
+it.each(['blocked', 'error', 'stalled', 'unmute'] as const)('retries %s narration from zero and fences stale events', async reason => {
   vi.useFakeTimers();
   const play = vi.fn().mockResolvedValue(undefined);
-  if (reason === 'blocked') play.mockRejectedValueOnce(new DOMException('Denied', 'NotAllowedError'));
+  if (reason === 'blocked' || reason === 'unmute') play.mockRejectedValueOnce(new DOMException('Denied', 'NotAllowedError'));
   if (reason === 'stalled') play.mockReturnValueOnce(new Promise(() => {}));
   const media: Media[] = [];
   class Media {
@@ -28,7 +28,8 @@ it.each(['blocked', 'error', 'stalled'] as const)('retries %s narration from zer
   const onBlocked = vi.fn();
   const onEnded = vi.fn();
   const onPlaying = vi.fn();
-  sound.playVoiceover('/diary.mp3', { onBlocked, onEnded });
+  if (reason === 'unmute') sound.toggleMute();
+  sound.playVoiceover('/diary.mp3', { onBlocked, onEnded, onPlaying: reason === 'unmute' ? onPlaying : undefined });
   const first = media[0]!;
   const staleError = first.onerror!;
   const staleEnd = first.onended!;
@@ -39,7 +40,8 @@ it.each(['blocked', 'error', 'stalled'] as const)('retries %s narration from zer
     vi.advanceTimersByTime(SPEECH_WAIT_SEC * 1000);
   }
   expect(onBlocked).toHaveBeenCalledOnce();
-  sound.retryVoiceover({ onPlaying });
+  if (reason === 'unmute') sound.toggleMute();
+  else sound.retryVoiceover({ onPlaying });
   await Promise.resolve();
   staleError();
   staleEnd();
@@ -86,4 +88,27 @@ it.each(['fetch', 'decode', 'timeout', 'mute', 'warning'] as const)('releases pe
     advancePiaveRadio(flow, 0.1);
     expect(cue.remainingSec).toBeLessThan(cue.durationSec);
   }
+});
+
+it('holds the commander at the same playback position while paused and resumes muted', async () => {
+  vi.useFakeTimers();
+  const play = vi.fn().mockResolvedValue(undefined);
+  const pause = vi.fn();
+  const media = { currentTime: 3.867, play, pause, muted: false, setAttribute: vi.fn() };
+  vi.stubGlobal('Audio', class { constructor() { return media; } });
+  const sound = new SoundEngine();
+  const onBlocked = vi.fn();
+  sound.playVoiceover('/audio/briefing/prologue_brief_02.mp3', { onBlocked });
+  await Promise.resolve();
+  sound.setPaused(true);
+  expect(pause).toHaveBeenCalledOnce();
+  vi.advanceTimersByTime(SPEECH_WAIT_SEC * 2000);
+  expect(onBlocked).not.toHaveBeenCalled();
+  sound.toggleMute();
+  sound.setPaused(false);
+  await Promise.resolve();
+  expect(media.muted).toBe(true);
+  expect(play).toHaveBeenCalledTimes(2);
+  expect(sound.getVoiceoverTimeSec()).toBe(3.867);
+  sound.stopVoiceover();
 });

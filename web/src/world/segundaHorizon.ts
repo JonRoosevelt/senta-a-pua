@@ -92,3 +92,15 @@ export function applyDecemberMist(material: THREE.MeshStandardMaterial) {
       `);
   };
 }
+
+export function shadeDecemberAsset(mesh: THREE.InstancedMesh) {
+  if (!(mesh.material instanceof THREE.MeshStandardMaterial)) return;
+  const local = mesh.material.clone();
+  // Cloning preserves flags but drops the other chapter's shader hook.
+  delete local.userData.valleyMistPatched;
+  if (mesh.name.startsWith('winter_')) local.color.multiplyScalar(0.78);
+  local.roughness = Math.max(0.82, local.roughness);
+  local.metalness = Math.min(0.08, local.metalness);
+  applyDecemberMist(local);
+  mesh.material = local;
+}

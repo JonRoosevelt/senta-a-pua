@@ -1,12 +1,14 @@
+import { CAST } from '../audio/characters.ts';
 import { waitingForSpeech, type SpeechClock } from '../audio/radioQueue.ts';
 import type { Object3D, Scene, WebGLRenderer } from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MEMORY_LINES, SEGUNDA_MEMORY_MASTERS, type MemoryCue, type MemoryMasters } from '../audio/segundaAudio.ts';
 import { FixedTimestepClock } from '../core/clock.ts';
+import { createFlightInput } from '../core/input.ts';
 import type { ControllerBrand, GamepadUiActions, InputMode, InputSource } from '../core/input.ts';
 import { CADET_FLIGHT, SegundaMemoryFlight, type MemoryPhase } from '../mission/segundaMemoryFlight.ts';
 import { TouchControls } from '../platform/touchControls.ts';
-import { APPROACH_SECONDS, SegundaMemoryView } from '../world/segundaMemoryView.ts';
+import { WING_DIP_SEC, SegundaMemoryView } from '../world/segundaMemoryView.ts';
 import { resolvePublicUrl } from './screens.ts';
 
 export interface MemoryPlayback {
@@ -19,8 +21,23 @@ export interface MemoryPlayback {
   phaseSeconds?: number;
 }
 
-const boardingCaptions = MEMORY_LINES.boarding[0].split(/(?<=\.) /);
-const boardingPauseSec = 2.88;
+const idle = createFlightInput();
+const captionCuts: Partial<Record<MemoryCue, number[]>> = {
+  wing: [3.205],
+  field: [2.361],
+  boarding: [2.352, 5.197],
+  lead: [1.422],
+};
+
+function caption(cue: MemoryCue, seconds: number) {
+  const line = MEMORY_LINES[cue][0];
+  const cuts = captionCuts[cue];
+  if (!cuts) return line;
+  const prefix = `${CAST.ramos.name}: `;
+  const sentences = line.slice(prefix.length).split(cue === 'wing' ? /(?<=,) / : /(?<=\.) /);
+  const index = cuts.filter(start => seconds >= start).length;
+  return prefix + sentences[index];
+}
 
 function label(node: HTMLElement, value: string) {
   if (node.textContent !== value) node.textContent = value;
@@ -58,7 +75,12 @@ export class SegundaMemory {
   private cue: MemoryCue | null = null;
   private cueSeconds = 0;
   private speech: SpeechClock = {};
+  private cuePublished = false;
   private fade = 0.45;
+  private joelOnLeft!: () => boolean;
+  private joinedCalled = false;
+  private greeted = false;
+  private deckCut = 0;
 
   constructor(parent: HTMLElement, private readonly keyboard: InputSource,
     private readonly reset: () => void, private readonly playback?: (state: MemoryPlayback | null) => void,
@@ -67,7 +89,7 @@ export class SegundaMemory {
     this.root.hidden = true;
     this.root.setAttribute('role', 'dialog');
     this.root.setAttribute('aria-modal', 'true');
-    this.root.setAttribute('aria-label', 'Ramos e Peixoto');
+    this.root.setAttribute('aria-label', `${CAST.ramos.name} e ${CAST.peixoto.name}`);
     this.title.className = 'memory-place';
     this.heading.className = 'segunda-memory-heading';
     this.caption.className = 'segunda-memory-caption';
@@ -120,8 +142,7 @@ export class SegundaMemory {
   get onDeck() { return this.flight?.phase === 'deck'; }
   get speed() { return this.flight && (this.flight.canSteer || this.flight.phase === 'closing') ? this.flight.planes.ramos.speed : undefined; }
   get power() {
-    return this.flight && this.flight.phase !== 'italy' && this.flight.phase !== 'approach'
-      ? this.flight.throttle : undefined;
+    return this.speed === undefined ? undefined : this.flight?.throttle;
   }
 
   prepare() {
@@ -130,7 +151,9 @@ export class SegundaMemory {
       ...['boarding', 'wake'].map(async name => {
         const image = new Image();
         image.className = 'segunda-memory-plate';
-        image.alt = name === 'boarding' ? 'Peixoto embarca com a mochila.' : 'Os meninos observam a esteira do navio.';
+        image.alt = name === 'boarding'
+          ? 'À esquerda, Ramos oferece um lugar no banco a Peixoto, que embarca em Maceió com a pasta de couro.'
+          : 'Ramos à esquerda e Peixoto à direita observam a esteira do navio e o porto de Maceió ao longe.';
         image.src = resolvePublicUrl('/briefing/segunda/' + name + '.webp');
         await image.decode();
         return image;
@@ -142,16 +165,18 @@ export class SegundaMemory {
     return this.loading;
   }
 
-  start(scene: Scene, onEnd: () => void) {
+  start(scene: Scene, onEnd: (joinedCalled: boolean) => void, joelOnLeft = () => false) {
     if (!this.trainer || this.active) return false;
     try {
       this.view = new SegundaMemoryView(scene, this.trainer);
     } catch {
       return false;
     }
+    this.joelOnLeft = joelOnLeft;
+    this.joinedCalled = this.greeted = false;
     this.flight = new SegundaMemoryFlight(() => {
       this.cancel();
-      onEnd();
+      onEnd(this.joinedCalled);
     });
     this.reset();
     this.clock.reset();
@@ -198,12 +223,14 @@ export class SegundaMemory {
   }
 
   private publish() {
+    this.cuePublished = true;
     if (this.flight) this.playback?.({ cue: this.cue, clock: this.speech, seconds: this.cueSeconds,
       phase: this.flight.phase, phaseSeconds: this.phaseSeconds, paused: this.paused, fadeSeconds: this.fade });
   }
 
   private say(cue: MemoryCue | null) {
     this.cue = cue;
+    this.cuePublished = false;
     this.speech = {};
     this.cueSeconds = 0;
   }
@@ -213,39 +240,52 @@ export class SegundaMemory {
   }
 
   private get closingFadeTime() {
-    return Math.min(this.phaseSeconds - CADET_FLIGHT.closingSec, this.cueSeconds - CADET_FLIGHT.quietSec);
+    return this.phaseSeconds - CADET_FLIGHT.closingSec;
   }
 
   private step(dt: number, touchAssist: boolean, invertPitch: boolean) {
     const flight = this.flight;
     if (!flight || flight.paused) return;
     const before = flight.phase;
-    flight.step(dt, (this.touch ?? this.keyboard).sample(dt), touchAssist, invertPitch);
+    const steering = flight.canSteer;
+    // BrowserInput also polls the pad for pause and skip during the film.
+    const input = (this.touch ?? this.keyboard).sample(dt);
+    flight.step(dt, steering ? input : idle, touchAssist, invertPitch, this.cue === 'reply');
+    if (!steering && flight.canSteer) this.reset();
     this.elapsed += dt;
     this.phaseSeconds += dt;
-    if (!waitingForSpeech(this.speech, dt)) this.cueSeconds += dt;
+    // A render frame can contain several physics ticks before the audio callback.
+    if ((!this.cue || this.cuePublished) && !waitingForSpeech(this.speech, dt)) this.cueSeconds += dt;
     if (this.cue && this.cueSeconds + 1e-9 >= this.cueDuration(this.cue)) {
       switch (this.cue) {
-        case 'lead': this.say('reply'); break;
-        case 'reply': this.say(null); flight.allowPass(); break;
+        case 'wing': this.say('field'); break;
+        case 'field':
+          this.deckCut = this.phaseSeconds;
+          flight.startDeck();
+          this.say(null);
+          break;
+        case 'boarding': this.say('friendship'); break;
+        case 'lead': this.say(null); flight.allowPass(); break;
         case 'joel': this.say('italy'); break;
         default: this.say(null);
       }
     }
-    if (flight.phase === 'approach' && this.phaseSeconds >= APPROACH_SECONDS) {
-      flight.startDeck();
-      this.say(null);
-    } else if (flight.phase === 'deck' && this.phaseSeconds >= 0.7 && this.phaseSeconds - dt < 0.7) {
+    if (flight.phase === 'approach' && !this.cue && this.phaseSeconds + 1e-9 >= WING_DIP_SEC) {
+      this.say('wing');
+    } else if (flight.phase === 'deck' && before === 'deck' && this.phaseSeconds >= 0.7 && this.phaseSeconds - dt < 0.7) {
       this.say('boarding');
-    } else if (flight.phase === 'deck' && !this.cue && this.cueSeconds + 1e-9 >= 2) {
-      flight.startCadets();
+    } else if (flight.phase === 'deck' && !this.cue && this.cueSeconds + 1e-9 >= CADET_FLIGHT.quietSec) {
+      flight.startCadets(this.fade);
       this.cadetsStartedAt = this.elapsed;
+    } else if (flight.joiningPeixoto && !this.greeted) {
+      this.greeted = true;
       this.say('join');
     } else if (flight.settled && !this.cue) this.say('lead');
-    else if (flight.phase === 'closing' && before !== 'closing') this.say('laugh');
-    else if (flight.phase === 'closing' && !this.cue && this.closingFadeTime + 1e-9 >= this.fade) {
+    else if (flight.phase === 'choose' && before !== 'choose') this.say('reply');
+    else if (before === 'closing' && this.closingFadeTime + 1e-9 >= this.fade) {
       flight.startItalyReturn();
-      this.say('joel');
+      this.joinedCalled = this.joelOnLeft();
+      this.say(this.joinedCalled ? 'joel' : null);
     } else if (flight.phase === 'italy' && !this.cue && this.cueSeconds + 1e-9 >= 0.8) flight.complete();
     if (before !== flight.phase) this.phaseSeconds = 0;
   }
@@ -259,7 +299,7 @@ export class SegundaMemory {
   private paint(mode: InputMode, brand: ControllerBrand) {
     const flight = this.flight!;
     const { phase, assist } = flight;
-    if (mode === 'touch' && !this.touch) {
+    if (flight.canSteer && mode === 'touch' && !this.touch) {
       this.touch = new TouchControls(this.root, {
         base: this.keyboard, getThrottle: () => flight.throttle,
         cadet: true, allowTakeoffThrottlePreset: () => false,
@@ -270,32 +310,33 @@ export class SegundaMemory {
     this.left.hidden = this.right.hidden = assist !== 'choose';
     if ([this.help, this.left, this.right].some(b => b.hidden && document.activeElement === b)) this.pause.focus();
     label(this.pause, 'Pausar');
-    label(this.hint, flight.hint(mode, brand));
+    label(this.hint, this.cue === 'reply' ? '' : flight.hint(mode, brand));
     const cadetSeconds = this.elapsed - this.cadetsStartedAt;
     const place = this.onDeck && this.phaseSeconds < 3 ? 'Maceió · Brasil'
       : phase === 'italy' && this.phaseSeconds < 3 ? 'Itália · Dezembro de 1944'
-      : (phase === 'join' || phase === 'alongside') && cadetSeconds < 6
-        ? cadetSeconds < 3 ? 'Campo dos Afonsos · Rio de Janeiro' : 'Voo e falas imaginados' : '';
+      : (phase === 'join' || phase === 'alongside') && cadetSeconds < 3
+        ? 'Campo dos Afonsos · Rio de Janeiro' : '';
     label(this.title, place);
-    const placeTime = this.onDeck || phase === 'italy' ? this.phaseSeconds : cadetSeconds % 3;
+    const placeTime = this.onDeck || phase === 'italy' ? this.phaseSeconds : Math.min(3, cadetSeconds);
     this.title.style.opacity = String(Math.min(1, placeTime / this.fade, (3 - placeTime) / this.fade));
     this.publish();
     const line = this.cue && !this.speech.waitSec ? MEMORY_LINES[this.cue][0] : '';
     label(this.transcript, line);
-    label(this.caption, line && this.cue === 'boarding'
-      ? 'Ramos: ' + boardingCaptions[this.cueSeconds < boardingPauseSec ? 0 : 1]
-      : line);
+    label(this.caption, this.cue && line ? caption(this.cue, this.cueSeconds) : '');
     const time = this.phaseSeconds;
     const opacity = (seconds: number) => String(Math.max(0, Math.min(1, seconds / this.fade)));
-    const deck = this.onDeck ? 1 : phase === 'join' ? 1 - time / this.fade : 0;
+    const deck = this.onDeck ? 1 : phase === 'join' && time + 1e-9 < this.fade ? 1 - time / this.fade : 0;
     this.plates[0]!.style.opacity = opacity((this.onDeck ? 1 : 0) * time);
-    this.plates[1]!.style.opacity = this.onDeck ? opacity(time - 3.2) : String(Math.max(0, deck));
-    const leaving = phase === 'italy' && !this.cue;
+    const wake = this.cue === 'friendship' ? this.cueSeconds : !this.cue && time > 0.7 ? this.fade : 0;
+    this.plates[1]!.style.opacity = this.onDeck ? opacity(wake) : String(Math.max(0, deck));
+    this.plates[0]!.hidden = !this.onDeck || wake >= this.fade;
+    this.plates[1]!.hidden = this.onDeck ? wake <= 0 : deck <= 0;
+    const leaving = phase === 'italy' && !this.cue && this.cueSeconds >= 0.8 - this.fade;
     this.veil.classList.toggle('is-dark', phase === 'approach' || leaving);
     this.veil.style.opacity = phase === 'approach' ? opacity(this.fade - Math.abs(time - this.fade))
       : phase === 'closing' && !this.cue ? opacity(this.closingFadeTime)
       : leaving ? opacity(this.cueSeconds - (0.8 - this.fade))
-      : phase === 'italy' ? opacity(this.fade - time) : '0';
+      : phase === 'italy' ? opacity(this.fade - (this.cue === 'joel' ? this.cueSeconds : time)) : '0';
   }
 
   render(renderer: WebGLRenderer) {
@@ -313,7 +354,7 @@ export class SegundaMemory {
       bottom: Math.min(height * 0.35, 64 + inset(style.paddingBottom)),
     };
     if (this.onDeck && this.phaseSeconds < this.fade) {
-      this.view.render(renderer, { phase: 'approach', planes: this.flight.planes }, frame, APPROACH_SECONDS, this.elapsed);
+      this.view.render(renderer, { phase: 'approach', planes: this.flight.planes }, frame, this.deckCut, this.elapsed);
     } else {
       this.view.render(renderer, this.flight, frame, this.phaseSeconds, this.elapsed);
     }

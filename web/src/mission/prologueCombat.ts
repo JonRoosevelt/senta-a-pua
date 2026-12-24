@@ -87,6 +87,7 @@ export interface PrologueCombatState {
   fireCooldownSec: number;
   prevBomb: boolean;
   bombTouchAssist: boolean;
+  missReason: string;
   notice: { text: string; untilSec: number } | null;
   lockedTargetId: string;
   lockedTargetPos: Vec3 | null;
@@ -146,6 +147,7 @@ export function createPrologueCombatState(): PrologueCombatState {
     fireCooldownSec: 0,
     prevBomb: false,
     bombTouchAssist: false,
+    missReason: '',
     notice: null,
     lockedTargetId: '',
     lockedTargetPos: null,
@@ -173,6 +175,7 @@ export function resetPrologueCombatState(combat: PrologueCombatState): void {
   clearPrologueProjectiles(combat);
   combat.bombsRemaining = BOMB_CONFIG.count;
   combat.notice = null;
+  combat.missReason = '';
   combat.hitMarkerSec = 0;
   combat.explosions = [];
   combat.events = [];
@@ -231,6 +234,7 @@ export function getPrologueAimCandidates(combat: PrologueCombatState): AimCandid
   for (const flak of combat.flaks) {
     if (!flak.destroyed) out.push({ id: `flak:${flak.id}`, pos: flakCenter(flak) });
   }
+  if (out.length) return out;
   for (const truck of combat.trucks) {
     if (!truck.destroyed) out.push({ id: `truck:${truck.id}`, pos: truckCenter(truck) });
   }
@@ -262,6 +266,11 @@ export function damagePrologueFlak(
   if (flak.destroyed || !(amount > 0)) return false;
   flak.health = Math.max(0, flak.health - amount);
   if (flak.health > 0) return false;
+  if (combat.gunAim?.id === `flak:${flak.id}`) {
+    combat.gunAim = null;
+    combat.lockedTargetId = '';
+    combat.lockedTargetPos = null;
+  }
   flak.destroyed = true;
   flak.destroyedAtSec = combat.timeSec;
   pushPrologueExplosion(combat, 'flak_hit', flakCenter(flak), 'bomb', playerPos);
@@ -334,6 +343,11 @@ function showStrikeNotice(combat: PrologueCombatState, text: string): void {
   combat.notice = { text, untilSec: combat.timeSec + 3 };
 }
 
+function recordMiss(combat: PrologueCombatState, reason: string): void {
+  combat.missReason = reason;
+  showStrikeNotice(combat, reason);
+}
+
 function detonatePrologueBomb(
   combat: PrologueCombatState,
   pos: Vec3,
@@ -353,9 +367,9 @@ function detonatePrologueBomb(
   const dz = pos.z - combat.hangar.pos.z;
   const along = dx * velocity.x + dz * velocity.z;
   const across = dx * velocity.z - dz * velocity.x;
-  if (Math.abs(across) >= Math.abs(along)) showStrikeNotice(combat, 'FORA DO EIXO · REALINHE');
-  else if (along < 0) showStrikeNotice(combat, 'CURTA · SOLTE MAIS TARDE');
-  else showStrikeNotice(combat, 'LONGA · SOLTE MAIS CEDO');
+  if (Math.abs(across) >= Math.abs(along)) recordMiss(combat, 'Fora do eixo. Realinhe.');
+  else if (along < 0) recordMiss(combat, 'Curta. Solte mais tarde.');
+  else recordMiss(combat, 'Longa. Solte mais cedo.');
 }
 
 export interface PrologueCombatCallbacks {
@@ -401,16 +415,14 @@ export function stepPrologueCombat(
     combat.gunAim = null;
   }
 
-  if (input.bomb && !combat.prevBomb && canFire) {
+  if (player.altitudeAgl < PROLOGUE_CONFIG.minBombReleaseAgl && combat.missReason && combat.notice) {
+    combat.notice.untilSec += dt;
+  }
+  if (input.bomb && !combat.prevBomb && canFire && !combat.bombs.items.some((bomb) => bomb.active)) {
     if (phase !== 'HANGAR_ATTACK') {
-      showStrikeNotice(combat, 'GUARDE AS BOMBAS PARA O HANGAR');
-    } else if (combat.bombs.items.some((bomb) => bomb.active)) {
-      showStrikeNotice(combat, 'AGUARDE O IMPACTO');
-    } else if (combat.bombsRemaining === 0) {
-      showStrikeNotice(combat, 'SEM BOMBAS');
-    } else if (player.altitudeAgl < PROLOGUE_CONFIG.minBombReleaseAgl) {
-      showStrikeNotice(combat, `SUBA A ${PROLOGUE_CONFIG.minBombReleaseAgl} M DO SOLO`);
-    } else {
+      showStrikeNotice(combat, 'Guarde as bombas pro depósito do meio.');
+    } else if (combat.bombsRemaining > 0 && player.altitudeAgl >= PROLOGUE_CONFIG.minBombReleaseAgl) {
+      combat.missReason = '';
       spawnBomb(combat.bombs, player);
       combat.bombTouchAssist = touchAssist;
       combat.notice = null;
@@ -484,7 +496,7 @@ function stepPrologueBombs(combat: PrologueCombatState, dt: number, playerPos: V
       if (combat.hangar.destroyed) return true;
       const floor = prologueGroundHeight(p1.x, p1.z);
       if (p1.y > floor) {
-        if (bomb.ttl <= 0) showStrikeNotice(combat, 'SEM IMPACTO · FAÇA OUTRA PASSAGEM');
+        if (bomb.ttl <= 0) recordMiss(combat, 'Sem impacto. Faça outra passagem.');
         return false;
       }
       const t = p0.y > p1.y ? Math.max(0, Math.min(1, (p0.y - floor) / (p0.y - p1.y))) : 1;

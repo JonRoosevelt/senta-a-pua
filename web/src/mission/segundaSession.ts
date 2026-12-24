@@ -3,7 +3,7 @@ import { SEGUNDA_RADIO, type SegundaRadioCue, type SegundaRadioKey } from '../au
 import { WEAPONS_CONFIG } from '../combat/config.ts';
 import { SEGUNDA_DEFENSE, SegundaDefenses, type SegundaDefenseId } from '../combat/segundaDefense.ts';
 import { SegundaFormation } from '../combat/segundaFormation.ts';
-import { SEGUNDA_RAIL } from '../combat/segundaRail.ts';
+import { SEGUNDA_RAIL, segundaCanalX } from '../combat/segundaRail.ts';
 import {
   SEGUNDA_TRAIN,
   SEGUNDA_WEST_TRAIN,
@@ -28,12 +28,12 @@ import type { FlightInput } from '../core/input.ts';
 import { addVec3, DEG_TO_RAD, lerp, RAD_TO_DEG, wrapDegrees } from '../core/math.ts';
 import { createRng } from '../core/rng.ts';
 import { snapshotPlayerPrevious, type GameState, type PlayerState, type Vec3 } from '../core/state.ts';
-import { FLIGHT_CONFIG } from '../flight/config.ts';
+import { FLIGHT_CONFIG, hudSpeedMph } from '../flight/config.ts';
 import { stepPlayerFlight, type FlightStepResult } from '../flight/flightModel.ts';
 import { usableRounds } from '../combat/ordnance.ts';
 import type { SegundaRetry } from '../save/saveSchema.ts';
 import { MISSION_ID_SEGUNDA } from './catalog.ts';
-import { runwayReturnTask, stepRunwayReturn, type RunwayReturnPhase } from './runwayReturn.ts';
+import { alignedWithRunway, runwayReturnTask, stepRunwayReturn, type RunwayReturnPhase } from './runwayReturn.ts';
 import { PISA_BASE, PISA_CIRCUIT, PISA_CLIMB_AGL, PISA_FINAL, PISA_RUNWAY, PISA_TAKEOFF } from './segundaRunway.ts';
 
 export const SEGUNDA_CONFIG = {
@@ -41,6 +41,7 @@ export const SEGUNDA_CONFIG = {
   approach: { pos: { x: -125, y: 100, z: 1130 }, speed: 60, throttle: 0.86 },
   searchPos: { x: 115, y: 100, z: 1130 },
   retryPos: { x: -125, y: 100, z: 110 },
+  crossingBypass: { southMargin: 400, turnBefore: 250 },
   exit: { x: 1250, z: -250, halfWidth: 450, minAgl: 75, recoveryDistance: 250 },
 } as const;
 
@@ -48,6 +49,7 @@ export const SEGUNDA_COPY = {
   search: 'Siga a ferrovia',
   searchWest: 'Cruze o canal a oeste',
   searchNear: 'Mantenha a carga à vista',
+  reacquire: 'Procure a fumaça de novo',
   intercept: 'Pare a locomotiva',
   recover: 'Volte pela curva',
   departure: 'Saia a leste a 75 m ou mais',
@@ -60,13 +62,14 @@ const GUNS = WEAPONS_CONFIG;
 const GROUND_Y = SEGUNDA_RAIL.groundY;
 export const SEGUNDA_LOOK_SEC = 0.65;
 const MAX_LOOK_GAP_SEC = 0.1;
+const LOSS_DELAY_SEC = 0.2;
+const LOSS_HOLD_SEC = 1;
 const SEARCH_HINT_SEC = 10;
 const SEARCH_HINT_TAIL_SEC = 0.4;
 const SEARCH_SECTORS = {
   opening: { x: -350, z: 100, halfWidth: 650, halfLength: 1150 },
   west: { x: -2800, z: -650, halfWidth: 600, halfLength: 850 },
 } as const;
-const WEST_OF_CANAL_X = -1300;
 const WEST_RECOVERY_DEAD_BAND = Math.sin(2.5 * DEG_TO_RAD);
 
 type SegundaResult = 'complete' | 'escaped' | 'empty' | 'crashed';
@@ -112,7 +115,7 @@ function spawnTrain(id: SegundaTrainId, identified = false) {
 type Train = ReturnType<typeof spawnTrain>;
 type TrainContact = NonNullable<ReturnType<typeof sweepSegundaTrain>> & { train: Train };
 
-function stopped(train: Train): boolean {
+export function stopped(train: SegundaRetry['opening']): boolean {
   return train.engineHealth === 0 && train.speed === 0 && train.restTimeSec >= TRAIN.restBeforeClearanceSec;
 }
 
@@ -158,6 +161,7 @@ export class SegundaSession {
   radio: SegundaRadioCue | null = null;
   private readonly pendingRadio = new Set<SegundaRadioKey>();
   private confirmedStops = 0;
+  private interrupted: SegundaRadioCue | null = null;
   stopDetailSec = 0;
   private crossingCalled = false;
   gunAim: GunAim | null = null;
@@ -170,49 +174,89 @@ export class SegundaSession {
   revision = 0;
   private escortRollSec = -1;
   private memoryReady = false;
+  private joinedCalled = false;
   private circuitLeg = 0;
   private finalCallPending = false;
   private memorySeen = false;
   private previousLookSec: number | null = null;
   private lookSec = 0;
   private searchSec = 0;
+  private lossPendingSec = 0;
+  private pendingFromLoss = false;
+  private lostLookSec = 0;
+  private failedLook = false;
+
+  get brakingTrain(): SegundaTrainId | null {
+    if (this.train.engineHealth === 0 && !stopped(this.train)) return 'opening';
+    if (this.westTrain.engineHealth === 0 && !stopped(this.westTrain)) return 'west';
+    return null;
+  }
 
   get searchTarget(): SegundaTrainId | null {
     if (this.phase !== 'search' || this.atPisa || !this.defenses) return null;
     return stopped(this.train) ? 'west' : 'opening';
   }
 
+  private searchApproach(player: PlayerState): number {
+    const target = this.searchTarget;
+    if (!target) return 0;
+    const sector = SEARCH_SECTORS[target];
+    const forward = playerForward(player);
+    return (sector.x - player.pos.x) * forward.x + (sector.z - player.pos.z) * forward.z;
+  }
+
   getSearchCue(player: PlayerState): { label: string; detail: string } | null {
     const target = this.searchTarget;
     if (!target) return null;
+    if (this.lostLookSec > 0 || (this.lossPendingSec > 0 && this.pendingFromLoss)) {
+      return { label: 'Perdeu de vista', detail: 'Procure a fumaça' };
+    }
+    if (this.previousLookSec !== null || this.lossPendingSec > 0) {
+      return { label: 'Carga à vista', detail: 'Mantenha o olhar' };
+    }
     const sector = SEARCH_SECTORS[target];
     const dx = sector.x - player.pos.x;
     const dz = sector.z - player.pos.z;
     if (Math.abs(dz) <= sector.halfLength) {
-      if (target === 'west' && player.pos.x >= WEST_OF_CANAL_X) {
+      if (target === 'west' && player.pos.x >= segundaCanalX(player.pos.z)) {
         return { label: SEGUNDA_COPY.searchWest, detail: '' };
       }
       if (Math.abs(dx) <= sector.halfWidth) {
+        if (this.failedLook) return { label: SEGUNDA_COPY.reacquire, detail: '' };
         const label = target === 'opening' && player.pos.z > SEGUNDA_CONFIG.searchPos.z / 2
           ? SEGUNDA_COPY.search : SEGUNDA_COPY.searchNear;
         return { label, detail: '' };
       }
     }
     const bearing = (Math.round(Math.atan2(dx, -dz) * RAD_TO_DEG) + 360) % 360;
-    return { label: 'Volte ao setor', detail: `Rumo ${String(bearing).padStart(3, '0')}°` };
+    const closing = this.searchApproach(player) > 0;
+    const label = closing ? 'Siga até o setor' : 'Volte ao setor';
+    return { label, detail: `Rumo ${String(bearing).padStart(3, '0')}°` };
   }
 
   clearLook(): void {
+    this.lossPendingSec = this.lostLookSec = 0;
+    this.failedLook = false;
     this.previousLookSec = null;
     this.lookSec = 0;
   }
 
   observeCargo(id: SegundaTrainId, visible: boolean, simSec: number): void {
-    if (!visible || id !== this.searchTarget) {
+    if (id !== this.searchTarget) {
       this.clearLook();
       return;
     }
+    if (!visible) {
+      if (this.previousLookSec !== null) {
+        this.pendingFromLoss = this.lostLookSec > 0;
+        this.lossPendingSec = LOSS_DELAY_SEC;
+      }
+      this.previousLookSec = null;
+      this.lookSec = 0;
+      return;
+    }
     const elapsed = this.previousLookSec === null ? 0 : simSec - this.previousLookSec;
+    this.lossPendingSec = 0;
     this.previousLookSec = simSec;
     this.lookSec = elapsed >= 0 && elapsed <= MAX_LOOK_GAP_SEC + 1e-9 ? this.lookSec + elapsed : 0;
     if (this.lookSec + 1e-9 < SEGUNDA_LOOK_SEC) return;
@@ -224,17 +268,15 @@ export class SegundaSession {
     train.speed = TRAIN.cruiseSpeed;
     const hint = this.radio?.key === 'search_hint' && this.radio.remainingSec <= SEARCH_HINT_TAIL_SEC
       ? this.radio : null;
-    const activeCall = this.radio?.key === 'stop' || this.radio?.key === 'joined' || this.radio?.key === 'break'
+    const activeCall = this.radio?.key === 'joined'
       ? this.radio : null;
-    const pendingStop = this.pendingRadio.has('stop');
     this.clearCombat();
     this.radio = activeCall ?? hint;
-    if (pendingStop) this.pendingRadio.add('stop');
     this.phase = 'intercept';
     this.pendingRadio.add(id === 'west' ? 'spot_west' : 'spot_opening');
   }
 
-  constructor(private readonly onOutboundMemory?: (resume: () => void) => void) {}
+  constructor(private readonly onOutboundMemory?: (resume: (joinedCalled?: boolean) => void) => void) {}
 
   get requiredStops(): number {
     return Number(stopped(this.train)) + Number(stopped(this.westTrain));
@@ -245,6 +287,14 @@ export class SegundaSession {
       this.phase === 'braking' || this.phase === 'departure');
   }
 
+  get breakingEast(): boolean {
+    return this.train.engineHealth === 0 && this.westTrain.engineHealth === 0 && this.requiredStops < 2;
+  }
+
+  get fireAvailable(): boolean {
+    return this.isRailFlight && this.phase !== 'search';
+  }
+
   needsPullUp(player: PlayerState): boolean {
     return (!player.isDead && !player.isOnGround && player.speed < FLIGHT_CONFIG.liftFullSpeed - 6) ||
       (this.phase === 'departure' && !this.returnWest && player.altitudeAgl < SEGUNDA_CONFIG.exit.minAgl);
@@ -253,6 +303,7 @@ export class SegundaSession {
   clearRadio(): void {
     this.radio = null;
     this.pendingRadio.clear();
+    this.interrupted = null;
   }
 
   get keepWestRecoveryPrompt(): boolean {
@@ -283,13 +334,15 @@ export class SegundaSession {
       if (player.throttle < 0.85) return 'Aumente a potência e mantenha o rumo';
       return player.speed < FLIGHT_CONFIG.takeoffRotateSpeed ? 'Mantenha o rumo na pista' : 'Puxe para decolar';
     }
-    if (this.phase === 'climb') return 'Suba em frente até 80 m';
+    if (this.phase === 'climb') return player.altitudeAgl < PISA_CLIMB_AGL
+      ? 'Suba em frente até 80 m' : 'Nivele e mantenha a formação';
     if (this.phase === 'inbound') {
       if (this.needsPullUp(player)) return 'Puxe para cima';
       if (player.pos.z < PISA_RETURN.endZ || player.pos.x > PISA_BASE.x + 200) return 'Volte ao sul da pista';
-      if (player.pos.x < PISA_BASE.x - 850) return 'Siga a leste até a torre vermelha';
+      if (player.pos.x < PISA_BASE.x - 850) return 'Siga a leste. Torre vermelha à esquerda';
       if (player.pos.x < PISA_BASE.x - 200 && player.altitudeAgl > 75) return 'Pista à esquerda. Desça até 65 m';
-      if (player.pos.x < PISA_BASE.x - 200) return 'Reduza para 300 MPH';
+      if (player.pos.x < PISA_BASE.x - 200) return Math.round(hudSpeedMph(player.speed)) > 300
+        ? 'Reduza para 300 MPH' : 'Mantenha cerca de 300 MPH';
       return 'Vire à esquerda e alinhe';
     }
     if (this.phase === 'final' || this.phase === 'go_around' || this.phase === 'rollout') {
@@ -299,6 +352,7 @@ export class SegundaSession {
   }
 
   getGuidance(player: PlayerState) {
+    if (this.phase === 'climb' && player.altitudeAgl >= PISA_CLIMB_AGL) return null;
     if (this.phase === 'takeoff' || this.phase === 'climb') {
       const { center, length } = PISA_RUNWAY;
       return { kind: 'pisa_runway' as const, pos: { x: center.x, y: PISA_CLIMB_AGL, z: center.z - length } };
@@ -311,13 +365,17 @@ export class SegundaSession {
       return { kind: 'pisa_runway' as const, pos: PISA_CIRCUIT[this.circuitLeg]! };
     }
     if (this.phase === 'final') return { kind: 'pisa_runway' as const, pos: PISA_RUNWAY.center };
-    if (this.phase === 'departure') {
+    if (this.phase === 'departure' || this.breakingEast) {
       const { x, z, minAgl, recoveryDistance } = SEGUNDA_CONFIG.exit;
       if (this.returnWest) {
         return { kind: 'regain_exit' as const, pos: { x: x - recoveryDistance, y: GROUND_Y + minAgl + 25, z } };
       }
-      const pos = { x, y: GROUND_Y + FLIGHT_CONFIG.wheelHeight + minAgl + 25, z };
-      return { kind: 'departure', pos } as const;
+      const { base, range } = SEGUNDA_DEFENSE.crossing;
+      const { southMargin, turnBefore } = SEGUNDA_CONFIG.crossingBypass;
+      const detour = !!this.defenses && !this.defenses.crossing.disabled && player.pos.x < base.x - turnBefore;
+      const y = GROUND_Y + FLIGHT_CONFIG.wheelHeight + minAgl + 25;
+      const pos = detour ? { x: base.x, y, z: base.z + range + southMargin } : { x, y, z };
+      return { kind: 'departure', pos, detour } as const;
     }
     if (this.phase !== 'intercept' && this.phase !== 'braking') return null;
     const train = stopped(this.train) ? this.westTrain : this.train;
@@ -364,6 +422,7 @@ export class SegundaSession {
     this.clearLook();
     this.escortRollSec = -1;
     this.memoryReady = false;
+    this.joinedCalled = false;
     this.circuitLeg = 0;
     this.finalCallPending = false;
     this.fatalImpact = null;
@@ -449,7 +508,7 @@ export class SegundaSession {
     this.atPisa = false;
     this.phase = this.railPhase();
     this.placePlayer(state.player, this.railSpawn());
-    this.formation.reset(state, this.requiredStops);
+    this.formation.reset(state, this.requiredStops, this.joinedCalled);
   }
 
   suppressHeldInput(): void {
@@ -523,7 +582,7 @@ export class SegundaSession {
       this.finish('escaped');
     } else if (departing) {
       if (!player.isOnGround && crossesExit(player)) {
-        const finishingCall = this.radio?.key === 'rejoined' || this.radio?.key === 'stop' ? this.radio : null;
+        const finishingCall = this.radio?.key === 'rejoined' ? this.radio : null;
         this.atPisa = true;
         this.phase = 'inbound';
         this.clearCombat();
@@ -546,6 +605,15 @@ export class SegundaSession {
       this.phase = next;
     }
     if (this.phase === 'search') {
+      this.lostLookSec = Math.max(0, this.lostLookSec - dt);
+      if (this.lossPendingSec > 0) {
+        this.lossPendingSec -= dt;
+        if (this.lossPendingSec <= 1e-9) {
+          this.lossPendingSec = 0;
+          this.lostLookSec = LOSS_HOLD_SEC;
+          this.failedLook = true;
+        }
+      }
       if (this.searchSec < SEARCH_HINT_SEC && this.searchSec + dt >= SEARCH_HINT_SEC) {
         this.pendingRadio.add('search_hint');
       }
@@ -576,7 +644,7 @@ export class SegundaSession {
     if (this.radio) {
       if (!waitingForSpeech(this.radio, dt)) this.radio.remainingSec -= dt;
       if (this.radio.remainingSec <= 0) {
-        if (this.radio.key === 'rejoined' || this.radio.key === 'stop') this.call('clearance');
+        if (this.radio.key === 'rejoined') this.call('clearance');
         else this.radio = null;
       }
     }
@@ -597,8 +665,10 @@ export class SegundaSession {
         this.memorySeen = true;
         this.phase = 'memory';
         const revision = this.revision;
-        this.onOutboundMemory(() => {
-          if (revision === this.revision && this.phase === 'memory') this.memoryReady = true;
+        this.onOutboundMemory((joinedCalled = false) => {
+          if (revision !== this.revision || this.phase !== 'memory' || this.memoryReady) return;
+          this.joinedCalled = joinedCalled;
+          this.memoryReady = true;
         });
       }
       return;
@@ -632,9 +702,21 @@ export class SegundaSession {
       if (previous === 'go_around') {
         this.finalCallPending = true;
         this.clearRadio();
-      } else if (this.finalCallPending && !this.radio) {
+      }
+      const mph = Math.round(hudSpeedMph(player.speed));
+      const aligned = mph >= 290 && mph <= 300 && !player.isOnGround && player.altitudeAgl >= 5 &&
+        alignedWithRunway(PISA_RUNWAY, player);
+      if (this.radio?.key === 'final' && this.radio.waitSec && mph <= 300) {
+        this.finalCallPending = true;
+        this.clearRadio();
+      }
+      if (this.radio?.key === 'aligned' && !aligned) {
+        this.finalCallPending = mph > 300 || !!this.radio.waitSec;
+        this.clearRadio();
+      }
+      if (this.finalCallPending && !this.radio && (mph > 300 || aligned)) {
         this.finalCallPending = false;
-        this.call('final');
+        this.call(mph > 300 ? 'final' : 'aligned');
       }
     }
   }
@@ -649,23 +731,25 @@ export class SegundaSession {
     if (stops > this.confirmedStops) {
       this.confirmedStops = stops;
       this.stopDetailSec = 2;
-      if (this.radio?.key !== 'stop' || this.radio.remainingSec <= dt) this.pendingRadio.add('stop');
+      this.pendingRadio.add(stops === 1 ? 'stop' : 'stop_east');
     }
     const wingmen = this.formation.wingmen;
-    const joel = wingmen[0]!;
-    const yaw = player.rotationDeg.y * DEG_TO_RAD;
-    const joelOnLeft = (joel.pos.x - player.pos.x) * Math.cos(yaw) -
-      (joel.pos.z - player.pos.z) * Math.sin(yaw) < 0;
     const inFormation = wingmen.every(wingman => wingman.joined);
     const crossing = this.defenses?.crossing;
-    const nearSearchLine = this.getSearchCue(player)?.label === SEGUNDA_COPY.searchNear;
+    const eastOfCanal = player.pos.x >= segundaCanalX(player.pos.z);
+    const needsHint = this.pendingRadio.has('search_hint') &&
+      this.getSearchCue(player)?.label === (this.failedLook ? SEGUNDA_COPY.reacquire : SEGUNDA_COPY.searchNear) &&
+      (this.failedLook || this.searchApproach(player) < 0);
     const valid: Partial<Record<SegundaRadioKey, boolean>> = {
-      joined: (this.phase === 'search' || !this.defenses) && stops === 0 && inFormation && joelOnLeft,
+      joined: (this.phase === 'search' || !this.defenses) && stops === 0 && inFormation && this.formation.joelOnLeft(player),
       search_hint: this.phase === 'search',
       spot_opening: stops === 0 && this.train.engineHealth > 0,
       spot_west: stops === 1 && this.westTrain.engineHealth > 0,
-      stop: stops > 0,
-      break: this.searchTarget === 'west',
+      hit: this.brakingTrain !== null && !this.breakingEast,
+      east: this.breakingEast,
+      stop: stops === 1 && eastOfCanal,
+      stop_east: stops === 2 && player.pos.x < SEGUNDA_CONFIG.exit.x && !this.returnWest,
+      break: stops === 1 && stopped(this.train) && this.searchTarget === 'west' && !this.westTrain.identified && eastOfCanal,
       crossing: !!crossing?.engaged && !crossing.disabled,
       rejoined: stops === 2 && inFormation,
     };
@@ -676,26 +760,45 @@ export class SegundaSession {
       this.pendingRadio.add(event.cue);
     }
     for (const key of this.pendingRadio) {
-      if (!valid[key] || (key === 'break' && !this.formation.isBreaking)) this.pendingRadio.delete(key);
+      if (!valid[key]) this.pendingRadio.delete(key);
     }
 
+    if (this.pendingRadio.has('east') || this.radio?.key === 'east' && valid.east) {
+      this.pendingRadio.delete('crossing');
+    }
     const pullUp = this.needsPullUp(player);
+    const urgent = this.pendingRadio.has('crossing') || pullUp;
+    const result = (key: SegundaRadioKey) => key === 'stop' || key === 'stop_east' || key === 'hit' || key === 'east';
     if (this.radio) {
       if (!waitingForSpeech(this.radio, dt)) this.radio.remainingSec -= dt;
+      const key = this.radio.key;
+      if (urgent && result(key) && valid[key] && this.radio.remainingSec > 0) {
+        this.interrupted = this.radio;
+        this.pendingRadio.add(key);
+      }
       if (this.radio.remainingSec <= 0 ||
-          (this.radio.waitSec && (this.radio.key === 'spot_opening' || this.radio.key === 'spot_west') && !valid[this.radio.key]) ||
+          (result(key) && !valid[key]) ||
+          (key === 'joined' && !this.formation.joelOnLeft(player)) ||
+          ((key === 'spot_opening' || key === 'spot_west' || key === 'break') && !valid[key]) ||
           (this.radio.key === 'search_hint' && this.phase !== 'search' && !valid.spot_opening && !valid.spot_west) ||
           (this.radio.key === 'crossing' && crossing?.disabled) ||
           (pullUp && this.radio.key !== 'crossing')) this.radio = null;
     }
 
-    const next = [...this.pendingRadio].find(key => key !== 'search_hint' || nearSearchLine);
-    const key = this.pendingRadio.has('crossing') ? 'crossing'
-      : !this.radio && !pullUp && !this.defenses?.warning ? next
-      : undefined;
-    if (key === undefined) return;
+    const order = [...this.pendingRadio].find(result);
+    const key = this.pendingRadio.has('east') && !pullUp ? 'east'
+      : this.pendingRadio.has('crossing') ? 'crossing'
+      : pullUp || this.radio?.key === 'crossing' ? undefined
+      : order ?? (!this.radio && !this.defenses?.warning
+        ? [...this.pendingRadio].find(key => key !== 'search_hint' || needsHint) : undefined);
+    if (!key) return;
     this.pendingRadio.delete(key);
-    this.call(key);
+    if (this.interrupted?.key === key) {
+      this.radio = this.interrupted;
+      this.radio.waitSec = undefined;
+      this.radio.audio = { ...this.radio.audio, offsetSec: this.radio.durationSec - this.radio.remainingSec };
+    } else this.call(key);
+    if (result(key)) this.interrupted = null;
   }
 
   private finish(phase: SegundaResult): void {
@@ -843,7 +946,13 @@ export class SegundaSession {
       const { train, car, pos } = nearest;
       if (!train.identified) return true;
       if (car.kind === 'engine') {
-        if (train.engineHealth > 0) this.hitMarkerSec = GUNS.hitMarkerSec;
+        if (train.engineHealth > 0) {
+          this.hitMarkerSec = GUNS.hitMarkerSec;
+          if (train.engineHealth <= bullet.damage) {
+            const other = train === this.train ? this.westTrain : this.train;
+            this.pendingRadio.add(other.engineHealth === 0 ? 'east' : 'hit');
+          }
+        }
         train.engineHealth = Math.max(0, train.engineHealth - bullet.damage);
         this.events.push({ type: 'engine_strike', trainId: train.id, carId: car.id, pos });
         const aimId = train.id === 'opening' ? car.id : `west_${car.id}`;

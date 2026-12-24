@@ -23,8 +23,8 @@ describe('Wave 15 live tuning schema & engine', () => {
     expect(DEFAULT_LIVE_TUNING.mistHeightFalloff).toBe(0.012);
     expect(DEFAULT_LIVE_TUNING.sunElevationDeg).toBe(11.5);
     expect(DEFAULT_LIVE_TUNING.sunAzimuthDeg).toBe(130.5);
-    expect(DEFAULT_LIVE_TUNING.sunIntensity).toBe(2.85);
-    expect(DEFAULT_LIVE_TUNING.hemiIntensity).toBe(0.85);
+    expect(DEFAULT_LIVE_TUNING.sunIntensity).toBe(3.6);
+    expect(DEFAULT_LIVE_TUNING.hemiIntensity).toBe(1.15);
     expect(DEFAULT_LIVE_TUNING.exposure).toBe(1.0);
     expect(DEFAULT_LIVE_TUNING.propBlurOpacity).toBe(0.56);
     expect(DEFAULT_LIVE_TUNING.cameraFov).toBe(56);

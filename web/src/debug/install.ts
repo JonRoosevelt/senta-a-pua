@@ -8,6 +8,7 @@ import { QA_STORAGE_KEY, StatsTracker, type QaBridge } from './stats.ts';
 
 export interface DebugInstallContext {
   renderer: THREE.WebGLRenderer;
+  hideOverlay?: boolean;
   state: GameState;
   hooks: SimulationHooks;
   snapCamera: () => void;
@@ -26,10 +27,10 @@ export interface DebugHandle {
 export function installDebug(ctx: DebugInstallContext): DebugHandle {
   const glInfo = readGlEnvironmentInfo(ctx.renderer);
   const params = new URLSearchParams(location.search);
-  if (params.get('fx') === 'mist-off') {
+  if (!ctx.hideOverlay && params.get('fx') === 'mist-off') {
     ctx.setAtmosphereEnabled?.(false);
   }
-  const previewTheatre = params.get('theatre');
+  const previewTheatre = !ctx.hideOverlay && params.get('theatre');
   if (previewTheatre === 'prologue' || previewTheatre === 'suffolk' || previewTheatre === 'piave') {
     ctx.setTheatre?.(previewTheatre);
   }
@@ -51,7 +52,7 @@ export function installDebug(ctx: DebugInstallContext): DebugHandle {
     return false;
   };
 
-  const overlay = new DebugOverlay({
+  const overlay = ctx.hideOverlay ? null : new DebugOverlay({
     onSelect: (id: string) => {
       jump(id);
     },
@@ -126,11 +127,11 @@ export function installDebug(ctx: DebugInstallContext): DebugHandle {
         },
         ctx.state,
       );
-      overlay.update(tracker.live, nowMs);
+      overlay?.update(tracker.live, nowMs);
     },
-    isSelectorOpen: () => overlay.isSelectorOpen(),
+    isSelectorOpen: () => overlay?.isSelectorOpen() ?? false,
     dispose: () => {
-      overlay.dispose();
+      overlay?.dispose();
       delete window.__stats;
       delete window.__qa;
     },

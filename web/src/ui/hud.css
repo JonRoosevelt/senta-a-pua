@@ -947,7 +947,7 @@ body.is-touch.touch-active .touch-controls {
 
 .touch-stick {
   position: absolute;
-  left: max(22px, env(safe-area-inset-left));
+  left: var(--stick-edge);
   bottom: max(22px, env(safe-area-inset-bottom));
   width: 148px;
   height: 148px;
@@ -985,17 +985,17 @@ body.is-touch.touch-active .touch-controls {
 
 .touch-right {
   position: absolute;
-  right: max(18px, env(safe-area-inset-right));
+  right: var(--cluster-edge);
   bottom: max(22px, env(safe-area-inset-bottom));
   display: flex;
   align-items: flex-end;
-  gap: 20px;
+  gap: var(--control-gap);
   pointer-events: none;
 }
 
 .touch-throttle {
   position: relative;
-  width: 64px;
+  width: var(--throttle-width);
   height: 152px;
   border-radius: 12px;
   background: rgba(18, 22, 26, 0.55);
@@ -1073,7 +1073,12 @@ body.is-touch.touch-active .touch-controls {
   border-color: rgba(201, 74, 56, 0.8);
 }
 
-.touch-btn--fire.is-pressed {
+.fire-unavailable .touch-btn--fire {
+  opacity: 0.35;
+  filter: grayscale(1);
+}
+
+.touch-controls:not(.fire-unavailable) .touch-btn--fire.is-pressed {
   background: rgba(201, 74, 56, 0.75);
 }
 
@@ -1154,6 +1159,29 @@ body.is-touch .hud-state {
   left: max(14px, env(safe-area-inset-left));
   width: 248px;
   padding: 5px 8px 6px;
+}
+
+body.is-touch .hud-state.is-returning {
+  background: rgba(15, 20, 24, 0.85);
+}
+
+body.is-touch .hud-state.is-returning :is(.hud-objective, .hud-objective-detail) {
+  color: #ffda70;
+  font-size: 11px;
+  line-height: 14px;
+  white-space: nowrap;
+  opacity: 1;
+}
+
+body.is-touch .is-depot-run .hud-compass {
+  top: 2px;
+}
+
+body.is-touch .is-depot-run .hud-radio {
+  top: 40px;
+  left: calc(max(14px, env(safe-area-inset-left)) + 256px);
+  right: calc(max(14px, env(safe-area-inset-right)) + 132px);
+  transform: none;
 }
 
 body.is-touch .hud-objective {
@@ -1321,9 +1349,18 @@ body.is-touch .hud-banner-text {
   font-size: 16px;
 }
 
+body.is-touch {
+  --stick-edge: max(22px, env(safe-area-inset-left));
+  --stick-size: 124px;
+  --cluster-edge: max(18px, env(safe-area-inset-right));
+  --throttle-width: 64px;
+  --control-gap: 20px;
+  --fire-size: 78px;
+}
+
 body.is-touch .touch-stick {
-  width: 124px;
-  height: 124px;
+  width: var(--stick-size);
+  height: var(--stick-size);
   bottom: max(18px, env(safe-area-inset-bottom));
 }
 
@@ -1332,8 +1369,8 @@ body.is-touch .touch-throttle {
 }
 
 body.is-touch .touch-btn--fire {
-  width: 78px;
-  height: 78px;
+  width: var(--fire-size);
+  height: var(--fire-size);
 }
 
 body.is-touch .touch-btn--bomb {
@@ -1394,7 +1431,7 @@ body.is-touch .touch-btn--bomb {
 body.is-touch .hud-no-bombs .hud-gun-sight.is-low .hud-gun-sight-label {
   top: auto;
   bottom: calc(var(--gun-ring-size) / 2 + 5px);
-  --throttle-left: calc(100vw - max(18px, env(safe-area-inset-right)) - 78px - 20px - 64px);
+  --throttle-left: calc(100vw - var(--cluster-edge) - var(--fire-size) - var(--control-gap) - var(--throttle-width));
   transform: translateX(min(-50%, calc(var(--throttle-left) - var(--sight-x) - 100% - 6px)));
 }
 
@@ -1954,8 +1991,7 @@ body.is-touch .touch-btn--bomb[hidden] {
   display: none;
 }
 
-.hud-no-bombs .hud-radio,
-body.is-touch .hud-no-bombs .hud-radio {
+.hud-no-bombs .hud-radio {
   top: auto;
   bottom: max(42px, calc(env(safe-area-inset-bottom) + 32px));
   left: 50%;
@@ -1965,10 +2001,41 @@ body.is-touch .hud-no-bombs .hud-radio {
   transform: translateX(-50%);
 }
 
+body.is-touch .hud-no-bombs .hud-radio:not(.is-segunda-task) {
+  top: auto;
+  bottom: calc(max(10px, env(safe-area-inset-bottom)) + 42px);
+  --radio-left: calc(var(--stick-edge) + var(--stick-size) + 8px);
+  --radio-right: calc(var(--cluster-edge) + var(--fire-size) + var(--control-gap) + var(--throttle-width) + 14px);
+  left: var(--radio-left);
+  right: var(--radio-right);
+  max-width: min(56vw, 100% - var(--radio-left) - var(--radio-right));
+  margin-inline: auto;
+  transform: none;
+}
+
 body.is-touch .hud-no-bombs .hud-radio.is-segunda-task {
+  right: auto;
   top: 52px;
   bottom: auto;
   left: max(14px, env(safe-area-inset-left));
   max-width: min(248px, 44vw);
   transform: none;
+}
+
+.is-depot-run .hud-target.is-offscreen .hud-target-diamond {
+  display: none;
+}
+
+.is-depot-run .hud-target-arrow {
+  border-width: 9px 0 9px 17px;
+  filter: drop-shadow(0 1px 2px #151719);
+}
+
+.is-depot-run .flight-place {
+  display: none;
+}
+
+#hud-root.is-depot-run .hud-tip.is-visible {
+  top: 6px;
+  bottom: auto;
 }

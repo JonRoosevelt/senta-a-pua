@@ -439,7 +439,10 @@ export class SuffolkRuntime {
     this.spawnPlayer(state, this.flow.phase);
     if (this.phase === 'FINAL') this.restoreWeapons(state, this.checkpoint);
     clearSuffolkProjectiles(this.combat);
-    if (this.flow.phase === 'FINAL') clearSuffolkRadio(this.flow);
+    if (this.flow.phase === 'FINAL') {
+      clearSuffolkRadio(this.flow);
+      playSuffolkRadio(this.flow, SUFFOLK_RADIO_LINES.suf_final);
+    }
     snapshotPlayerPrevious(state.player);
     this.respawnTimerSec = 0;
     this.fireLatch = false;
@@ -550,6 +553,14 @@ export class SuffolkRuntime {
     if (onFinal) {
       const landing = this.flow.landing;
       const next = homeLeg ? 'final' : stepRunwayReturn(SUFFOLK_RETURN, landing, player, result);
+      if (next !== landing.phase) {
+        clearSuffolkRadio(this.flow);
+        if (next === 'go_around' || next === 'final') {
+          const cue = next === 'go_around' ? 'suf_go_around' : 'suf_final';
+          playSuffolkRadio(this.flow, SUFFOLK_RADIO_LINES[cue]);
+          this.flow.cuesPlayed[cue] = true;
+        }
+      }
       if (next === 'complete') landingComplete = true;
       else landing.phase = next;
     } else {
@@ -633,6 +644,8 @@ function phaseCueId(phase: SuffolkPhase): keyof typeof SUFFOLK_RADIO_LINES | nul
       return 'suf_bombing';
     case 'CLEARANCE':
       return 'suf_clearance';
+    case 'FINAL':
+      return 'suf_final';
     default:
       return null;
   }

@@ -455,7 +455,9 @@ export class HudShell {
   }
 
   private updateOverlay(overlay: HudOverlayData, playerYawDeg: number, inputMode: InputMode): void {
+    this.root.classList.toggle('is-depot-run', overlay.state === 'PROLOGUE_HANGAR_ATTACK');
     this.stateEl.hidden = !overlay.task;
+    this.stateEl.classList.toggle('is-returning', !!overlay.compactReturn);
     const label = overlay.task?.label ?? '';
     const detail = overlay.task?.detail ?? '';
     if (this.taskLabelEl.textContent !== label) this.taskLabelEl.textContent = label;
@@ -518,7 +520,7 @@ export class HudShell {
 
     const captionVisible = this.radioEl.classList.contains('is-visible') && !overlay.spotter?.active;
     this.radioEl.classList.toggle('is-segunda-task', !!overlay.replaceTaskWithRadio);
-    const hideTaskForCaption = overlay.task && captionVisible && (overlay.replaceTaskWithRadio ??
+    const hideTaskForCaption = overlay.task && !overlay.compactReturn && captionVisible && (overlay.replaceTaskWithRadio ??
       labelRectsOverlap(this.stateEl.getBoundingClientRect(), this.radioEl.getBoundingClientRect(), 0));
     this.stateEl.style.visibility = hideTaskForCaption ? 'hidden' : '';
 
@@ -772,6 +774,21 @@ export class HudShell {
     const { bombSight: sight } = overlay;
     const touch = document.body.matches('.is-touch.touch-active:not(.gamepad-active)');
     const piaveRelease = sight?.released && overlay.primaryObjectives.some(({ id }) => id === 'bridge');
+    const depot = overlay.state === 'PROLOGUE_HANGAR_ATTACK' && sight;
+    let labelX = '50vw';
+    let labelY = '14vh + 20px';
+    if (depot && document.body.classList.contains('is-touch')) {
+      // The label is centered on x and ends 16px above y. Leave 8px beside the pause button or task.
+      if (this.radioEl.classList.contains('is-visible')) {
+        labelX = '100vw - max(14px, env(safe-area-inset-right)) - 50px - 50%';
+        labelY = '40px';
+      } else {
+        labelX = 'max(50vw, max(14px, env(safe-area-inset-left)) + 256px + 50%)';
+        labelY = 'max(14vh + 20px, 67px)';
+      }
+    }
+    this.bombSightLabelEl.style.translate = depot
+      ? `calc(${labelX} - ${depot.x}px) calc(${labelY} - ${depot.y}px)` : '';
     const label = sight ? this.bombSightLabelEl.getBoundingClientRect() : null;
     const avoidTouchChrome = touch && Boolean(sight?.showImpactDiamond || piaveRelease);
     let hideRing = false;
@@ -808,6 +825,10 @@ export class HudShell {
     if (avoidTouchChrome && tip && label) {
       hideRing ||= Boolean(ring && labelRectsOverlap(ring, tip, 4));
       hideLabel ||= hideRing || labelRectsOverlap(label, tip, 4);
+    }
+    if (depot) {
+      hideRing ||= !depot.onScreen;
+      hideLabel = false;
     }
     this.bombSightRingEl.classList.toggle('is-under-chrome', hideRing);
     this.bombSightLabelEl.classList.toggle('is-under-chrome', hideLabel);

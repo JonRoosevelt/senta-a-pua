@@ -1,0 +1,41 @@
+#suzzara-gym, #suzzara-tools {
+  background: #132028ed;
+  color: #ffe19a;
+  border: 1px solid #ffffff38;
+  border-radius: 8px;
+  padding: 8px;
+  font: 14px/1.35 system-ui, sans-serif;
+  pointer-events: auto;
+}
+#suzzara-gym::backdrop { background: #07151dda; }
+#suzzara-gym { margin: auto; max-height: 92dvh; overflow: auto; }
+#suzzara-tools {
+  position: fixed;
+  top: 36%;
+  left: env(safe-area-inset-left, 0);
+  z-index: 9999;
+  max-height: 62dvh;
+  overflow: auto;
+}
+body:has(#suzzara-tools:not([hidden])) .screen--briefing.is-visible .is-tactical-plate[data-slide-id^="prologue_brief_"] .cutscene-eyebrow img {
+  visibility: hidden;
+}
+body:has(.screen--briefing.is-visible .is-tactical-plate[data-slide-id^="prologue_brief_"]) #suzzara-tools {
+  top: max(12px, env(safe-area-inset-top));
+  left: max(16px, env(safe-area-inset-left));
+}
+#suzzara-tools summary { cursor: pointer; }
+:is(#suzzara-gym, #suzzara-tools) :is(button, a) {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  padding: 8px;
+  background: #31414c;
+  color: white;
+  font: inherit;
+  border: none;
+  border-radius: 4px;
+  text-align: center;
+  cursor: pointer;
+}
+:is(#suzzara-gym, #suzzara-tools) output { display: block; white-space: pre-line; }

@@ -75,7 +75,7 @@ export const LIGHTING_CONFIG = {
   sunElevationDeg: DEFAULT_LIVE_TUNING.sunElevationDeg,
   sunAzimuthDeg: DEFAULT_LIVE_TUNING.sunAzimuthDeg,
   hemiIntensity: DEFAULT_LIVE_TUNING.hemiIntensity,
-  rimIntensity: 0.45,
+  rimIntensity: 0.8,
   fogNear: DEFAULT_LIVE_TUNING.fogNear,
   fogFar: DEFAULT_LIVE_TUNING.fogFar,
   shadowMapSize: 2048,

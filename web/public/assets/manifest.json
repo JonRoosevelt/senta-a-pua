@@ -1,6 +1,12 @@
 {
   "schema": 1,
   "assets": {
+    "winter-church-lod": { "url": "./assets/winter-church-lod.glb" },
+    "winter-farmhouse-lod": { "url": "./assets/winter-farmhouse-lod.glb" },
+    "winter-house-lod": { "url": "./assets/winter-house-lod.glb" },
+    "winter-outbuilding": { "url": "./assets/winter-outbuilding.glb" },
+    "winter-poplar": { "url": "./assets/winter-poplar.glb" },
+    "winter-smoking-farmhouse": { "url": "./assets/winter-smoking-farmhouse.glb" },
     "p47": {
       "url": "./assets/p47.glb",
       "scale": [

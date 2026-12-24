@@ -350,7 +350,12 @@ Documentação: [`docs/PLANO_CHECKPOINTS.md`](./docs/PLANO_CHECKPOINTS.md) (arqu
 - [x] Conferir os 161 arquivos públicos da campanha após a integração da PR #3 em `699b13e`.
 - [x] Integrar a abertura ilustrada e a trilha sonora (`47f0f72`). O título e o menu compartilham seis pinturas. Com movimento reduzido, Pisa fica em tela. O choro começa ao abrir o menu. A música muda conforme a etapa da campanha.
 - [x] Verificar os 378 arquivos da versão candidata. A análise de tipos e os 746 testes passaram. Os builds de produção, QA e prévia terminaram com avisos de tamanho dos pacotes. Os 18 cenários no Chromium incluíram toque simulado em 640 × 320 com margens de segurança. No conteúdo baixado da prévia protegida, os quatro capítulos e a opção Continuar com um save simulado do Piave chegaram ao voo.
-- [ ] Conferir a abertura em produção, ouvir a mixagem nos alto-falantes e completar um voo com a nova trilha. Repetir os pousos em celular físico.
+- [x] Publicar a abertura e a trilha da PR #4 (`4584299`) e a revisão de Verona–Ostiglia. Em 24/12/2026, a equipe conferiu os 199 arquivos publicados e verificou que só Suzzara estava disponível no início de uma campanha.
+- [x] Revisar a formação, a busca por Joel, as lembranças de Ramos e a volta a Pisa em A Segunda Passagem. Integrar o cenário de inverno e os ajustes de voo e iluminação da campanha.
+- [x] Adicionar exercícios de voo e combate ao Gym de desenvolvimento e da prévia protegida. A versão de produção exclui os controles de treino.
+- [x] Refazer o prólogo de Suzzara com luz da tarde, diário ilustrado e ordens narradas. O mapa destaca os alvos conforme o comandante fala. Os quatro capítulos usam o mesmo elenco, com a mesma voz de Ramos.
+- [x] Verificar a versão local com análise de tipos, 875 testes em 81 arquivos e builds de produção e QA. Em 640 × 320 com margens de segurança, a instrução sobre o telhado ficou 20 px acima da dica de pausa.
+- [ ] Publicar e conferir a revisão de Suzzara e as vozes da campanha. Ouvir a mixagem nos alto-falantes e repetir os pousos em celular físico.
 
 ---
 
@@ -385,4 +390,4 @@ A direção de arte do projeto segue o estilo **low-poly de alto contraste**:
 >
 > **Referências do Godot:** `e9fea17` (checkpoint do Piave), `74b039b` (reorganização) e `bba624b` (checkpoints para debug).
 >
-> **Navegador:** A Segunda Passagem e as correções de pista estão em produção desde `699b13e`. A abertura e a trilha de `47f0f72` passaram na prévia protegida e aguardam publicação.
+> **Navegador:** Verona–Ostiglia, abertura e trilha em produção. Suzzara e as vozes dos quatro capítulos passaram nos testes locais e aguardam publicação.

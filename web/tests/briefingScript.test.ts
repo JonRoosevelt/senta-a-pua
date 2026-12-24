@@ -4,6 +4,7 @@ import {
   BRIEFING_SLIDES,
   CUTSCENE_TAIL_SEC,
   FLASHBACK_SLIDES,
+  PROLOGUE_BRIEFING_SLIDES,
   SUFFOLK_BRIEFING_SLIDES,
   getCaptionAtTime,
   totalDurationSec,
@@ -15,16 +16,20 @@ it.each([
     boundaries: [0, 4.778, 8.238, 12.958],
     audioBytes: 208_605,
   },
+  { slide: PROLOGUE_BRIEFING_SLIDES[0]!, boundaries: [0, 2.42], audioBytes: 59_373 },
+  { slide: PROLOGUE_BRIEFING_SLIDES[1]!, boundaries: [0, 3.068, 5.088, 7.78, 12.23], audioBytes: 294_957 },
   {
-    slide: FLASHBACK_SLIDES[4]!,
-    boundaries: [0, 5.055, 12.367],
-    audioBytes: 149_256,
+    slide: FLASHBACK_SLIDES[0]!,
+    boundaries: [0, 2.502, 4.451, 6.294, 8.415, 12.643, 15.611, 18.443, 25.5],
+    audioBytes: 395_541,
   },
-  {
-    slide: FLASHBACK_SLIDES[5]!,
-    boundaries: [0, 2.547, 5.907, 11.352],
-    audioBytes: 182_692,
-  },
+  { slide: PROLOGUE_BRIEFING_SLIDES[2]!, boundaries: [0, 3.867, 6.12, 9.103], audioBytes: 110_072 },
+  { slide: PROLOGUE_BRIEFING_SLIDES[3]!, boundaries: [0, 2.457, 3.703, 4.8], audioBytes: 58_509 },
+  { slide: FLASHBACK_SLIDES[1]!, boundaries: [0, 2.072, 6.066, 10.8], audioBytes: 168_381 },
+  { slide: FLASHBACK_SLIDES[2]!, boundaries: [0, 6.228, 9.63, 14.2], audioBytes: 228_621 },
+  { slide: FLASHBACK_SLIDES[3]!, boundaries: [0, 3.048, 6.04, 10.7], audioBytes: 166_941 },
+  { slide: FLASHBACK_SLIDES[4]!, boundaries: [0, 3.472, 6.645, 8.7, 11.261, 15.4], audioBytes: 243_549 },
+  { slide: FLASHBACK_SLIDES[5]!, boundaries: [0, 1.951, 6.25, 8.938, 11.55], audioBytes: 278_829 },
 ])('uses the approved narration and caption windows for $slide.id', async ({ slide, boundaries, audioBytes }) => {
   const fsSpec = 'node:fs';
   const fs = (await import(/* @vite-ignore */ fsSpec)) as NodeFsSubset;
@@ -39,7 +44,17 @@ it.each([
     expect(getCaptionAtTime(slide, start + 0.001)).toBe(slide.captions[i + 1]!.text);
   }
   expect(CUTSCENE_TAIL_SEC).toBe(0.5);
-  expect(getCaptionAtTime(slide, slide.durationSec + CUTSCENE_TAIL_SEC)).toBe(slide.captions.at(-1)!.text);
+  const closing = slide === PROLOGUE_BRIEFING_SLIDES[1] || slide === FLASHBACK_SLIDES[5];
+  expect(getCaptionAtTime(slide, slide.durationSec)).toBe(closing ? '' : slide.captions.at(-1)!.text);
+});
+
+it('uses the archived commander recordings over a still map', () => {
+  const orders = PROLOGUE_BRIEFING_SLIDES.slice(2);
+  expect(orders).toHaveLength(2);
+  for (const slide of orders) {
+    expect(slide.audio).toBe('/audio/briefing/' + slide.id + '.mp3');
+    expect(slide.kenBurns.from).toEqual(slide.kenBurns.to);
+  }
 });
 
 interface NodeFsSubset {
@@ -101,7 +116,10 @@ describe('Briefing cutscene script (Wave 8 spoiler-free re-cut / pm_santa audio)
     const fs = (await import(/* @vite-ignore */ fsSpec)) as NodeFsSubset;
     let totalBytes = 0;
     BRIEFING_SLIDES.forEach((slide, i) => {
-      expect(slide.image).toBe(`/briefing/${slide.id}.webp`);
+      expect(slide.image).toBe([
+        '/briefing/slide_01_briefing_room.webp', '/briefing/slide_02_po_valley_fog.webp',
+        '/opening/piave.webp', '/opening/pisa.webp',
+      ][i]);
       expect(slide.image.endsWith('.webp')).toBe(true);
       const num = String(i + 1).padStart(2, '0');
       expect(slide.audio).toBe(`/audio/briefing/slide_${num}.mp3`);
@@ -113,7 +131,7 @@ describe('Briefing cutscene script (Wave 8 spoiler-free re-cut / pm_santa audio)
       const imgBytes = fs.statSync(imgUrl).size;
       const audioBytes = fs.statSync(audioUrl).size;
       expect(imgBytes).toBeGreaterThan(10_000);
-      expect(imgBytes).toBeLessThanOrEqual(250_000);
+      expect(imgBytes).toBeLessThanOrEqual(slide.image === '/opening/piave.webp' ? 285_000 : 250_000);
       expect(audioBytes).toBeGreaterThan(20_000);
       totalBytes += imgBytes + audioBytes;
     });

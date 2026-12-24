@@ -128,7 +128,7 @@ describe('mission selection', () => {
   });
 
   it.each([
-    ['prologue', 'prologue_approach', 'PRÓLOGO · O DEPÓSITO DE SUZZARA'],
+    ['prologue', 'prologue_approach', 'PRÓLOGO · ROBERTO PESSOA RAMOS'],
     ['suffolk', 'suffolk_takeoff', 'TREINAMENTO · SUFFOLK FIELD'],
     ['piave', 'takeoff', 'MISSÃO 01 · PONTE DO PIAVE'],
     ['segunda', 'segunda_takeoff', 'MISSÃO 02 · A SEGUNDA PASSAGEM'],

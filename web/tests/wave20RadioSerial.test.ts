@@ -123,7 +123,6 @@ describe('Wave 20 QA-2 regression: radio serials across chapter streams', () => 
     };
     stepPrologue(0.1);
     expect(session.prologue.phase).toBe('SUPPRESS_FLAK');
-    // Let the recorded lines play out like a real 20 s attack run so serials climb to 6.
     stepPrologue(5.5);
     stepPrologue(4.0);
     for (const f of session.prologue.combat.flaks) damagePrologueFlak(session.prologue.combat, f, 999);
@@ -140,10 +139,11 @@ describe('Wave 20 QA-2 regression: radio serials across chapter streams', () => 
     stepPrologue(2.6, 1500);
     expect(session.prologue.isFlashbackActive()).toBe(true);
     const prologueRadios = radioEvents.filter((e) => e.id.startsWith('pro_'));
-    expect(prologueRadios.map((e) => e.id)).toEqual(
-      expect.arrayContaining(['pro_contact', 'pro_flak', 'pro_trucks', 'pro_hangar_attack', 'pro_hit_blind']),
-    );
-    expect(Math.max(...prologueRadios.map((e) => e.serial))).toBe(6);
+    expect(prologueRadios).toEqual([
+      { id: 'pro_flak', serial: 1 },
+      { id: 'pro_wing_flak', serial: 2 },
+      { id: 'pro_hit_blind', serial: 3 },
+    ]);
 
     // --- Suffolk: flashback ends -> Suffolk briefing -> launch -> takeoff radio ---
     session.completePrologueFlashback();
@@ -180,7 +180,7 @@ describe('Wave 20 QA-2 regression: radio serials across chapter streams', () => 
       }
     }
     expect(ignored).toEqual([]);
-    expect(started).toContain('pro_contact');
+    expect(started.slice(0, 3)).toEqual(['pro_flak', 'pro_wing_flak', 'pro_hit_blind']);
     expect(started).toContain('suf_takeoff');
     expect(started).toContain('takeoff');
   });

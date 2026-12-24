@@ -1,3 +1,4 @@
+import { CAST, type Speaker } from '../audio/characters.ts';
 import { BOMB_CONFIG } from '../combat/config.ts';
 import { SUFFOLK_LAYOUT } from '../world/theatreHeights.ts';
 import { SUFFOLK_RETURN } from './campaignRunways.ts';
@@ -100,9 +101,11 @@ export type SuffolkRadioId =
   | 'suf_rings'
   | 'suf_gunnery'
   | 'suf_bombing'
-  | 'suf_clearance';
+  | 'suf_clearance'
+  | 'suf_final'
+  | 'suf_go_around';
 
-export type SuffolkRadioSpeaker = 'Instrutor' | 'Ala 2';
+export type SuffolkRadioSpeaker = Speaker<'instructor' | 'wing2' | 'tower'>;
 
 export interface SuffolkRadioLine {
   id: SuffolkRadioId;
@@ -115,31 +118,43 @@ export interface SuffolkRadioLine {
 export const SUFFOLK_RADIO_LINES: Readonly<Record<SuffolkRadioId, SuffolkRadioLine>> = {
   suf_takeoff: {
     id: 'suf_takeoff',
-    speaker: 'Instrutor',
+    speaker: CAST.instructor.name,
     text: 'Torre Suffolk para Pê quarenta e sete. Pista livre! Aplique potência progressiva, segure o eixo e decole com firmeza.',
     durationSec: 8.272,
   },
   suf_rings: {
     id: 'suf_rings',
-    speaker: 'Instrutor',
+    speaker: CAST.instructor.name,
     text: 'Bela decolagem! Quatro portões costeiros à frente. Incline suave nas curvas e passe pelo centro de cada arco.',
     durationSec: 7.749,
   },
   suf_gunnery: {
     id: 'suf_gunnery',
-    speaker: 'Instrutor',
+    speaker: CAST.instructor.name,
     text: 'Excelente controle! Faixa de tiro liberada. Mire nos alvos de madeira e dispare rajadas curtas de metralhadora.',
     durationSec: 8.016,
   },
   suf_bombing: {
     id: 'suf_bombing',
-    speaker: 'Instrutor',
+    speaker: CAST.instructor.name,
     text: 'Alvos destruídos! Agora alinhe no círculo quadriculado de bombardeio. Mergulhe estável, solte a bomba e puxe para cima!',
     durationSec: 8.179,
   },
+  suf_final: {
+    id: 'suf_final',
+    speaker: CAST.tower.name,
+    text: 'Alinhe com a pista. Faça o pouso e pare.',
+    durationSec: 3.456,
+  },
+  suf_go_around: {
+    id: 'suf_go_around',
+    speaker: CAST.tower.name,
+    text: 'Arremeta. Potência máxima.',
+    durationSec: 2.976,
+  },
   suf_clearance: {
     id: 'suf_clearance',
-    speaker: 'Instrutor',
+    speaker: CAST.instructor.name,
     text: 'Na mosca! Passe pelo portão.',
     durationSec: 3,
   },

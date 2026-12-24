@@ -95,7 +95,7 @@ const BALLISTIC_EMBER_SLOTS = 80;
 const EXPLOSION_RESIDUE_SLOTS = 8;
 const EXPLOSION_RESIDUE_MAX_PUFFS = 16;
 const TRAIN_HIDE_Z = 5800;
-const FLAK_TOWER_DECK_Y = 8.4;
+export const FLAK_TOWER_DECK_Y = 8.4;
 const GERMAN_DEPOT_POS = { x: 560, y: 1.5, z: 2980 } as const;
 const CONTRAIL_CAPACITY = VFX_CAPACITIES.contrails;
 const CONTRAIL_LIFE_SEC = 0.75;
@@ -250,7 +250,7 @@ function createFlakGunGeometry(): THREE.BufferGeometry {
   return mergeColored(parts);
 }
 
-function createBombGeometry(): THREE.BufferGeometry {
+export function createBombGeometry(): THREE.BufferGeometry {
   // Long axis along +Z so orientation can map +Z onto velocity.
   const parts: THREE.BufferGeometry[] = [];
   const olive = 0x474b37;
@@ -370,7 +370,7 @@ export function createBoxcarGeometry(): THREE.BufferGeometry {
   return mergeColored(parts);
 }
 
-function createTruckGeometry(): THREE.BufferGeometry {
+export function createTruckGeometry(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
   const olive = 0x4f5540;
   const canvas = 0x6b6450;
@@ -408,7 +408,7 @@ function createTruckGeometry(): THREE.BufferGeometry {
   return mergeColored(parts);
 }
 
-function createFlakBunkerGeometry(): THREE.BufferGeometry {
+export function createFlakBunkerGeometry(): THREE.BufferGeometry {
   // 2-story elevated concrete/timber Flak 88 tower (8.4 m deck, Panels 3-4 of master storyboard)
   // paired with a low concrete Regelbau casemate (#78756E) + sandbag parapet (#B8A37E).
   const parts: THREE.BufferGeometry[] = [];

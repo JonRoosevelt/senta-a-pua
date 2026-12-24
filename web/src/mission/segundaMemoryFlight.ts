@@ -6,10 +6,13 @@ import { computePropSpinRate, stepPlayerFlight } from '../flight/flightModel.ts'
 
 export const CADET_FLIGHT = {
   cruise: 0.55,
+  revealSec: 1,
   settleSec: 2,
+  levelDeg: 10,
+  leadHoldSec: 0.5,
   followHoldSec: 5,
   closingSec: 4,
-  quietSec: 0.9,
+  quietSec: 2,
   hintSec: 6,
   assistSec: 12,
   timeoutSec: 18,
@@ -42,7 +45,9 @@ export class SegundaMemoryFlight {
   private elapsed = 0;
   private hold = 0;
   private joining = false;
+  private passRequested = false;
   private passing = false;
+  private turnReady = false;
   private turnPulse = 0;
   private turnSide: MemoryDirection = 1;
 
@@ -52,10 +57,15 @@ export class SegundaMemoryFlight {
   get active(): boolean { return this.phase !== 'finished' && this.phase !== 'cancelled'; }
   get paused(): boolean { return this.suspended; }
   get throttle(): number { return this.planes.ramos.throttle; }
-  get settled(): boolean { return this.phase === 'alongside' && this.elapsed >= CADET_FLIGHT.settleSec; }
+  get joiningPeixoto() { return this.joining; }
+  get settled(): boolean { return !this.passRequested && this.phase === 'alongside' && this.elapsed >= CADET_FLIGHT.settleSec; }
   get canSteer(): boolean {
-    return this.phase === 'join' || this.phase === 'alongside' || this.phase === 'pass' ||
+    return (this.phase === 'join' && this.elapsed >= 0) || this.phase === 'alongside' || this.phase === 'pass' ||
       this.phase === 'choose' || this.phase === 'follow';
+  }
+
+  private get level() {
+    return Object.values(this.planes).every(plane => Math.abs(plane.rotationDeg.z) <= CADET_FLIGHT.levelDeg);
   }
 
   get assist(): MemoryAssist | null {
@@ -66,7 +76,9 @@ export class SegundaMemoryFlight {
   }
 
   hint(mode: InputMode, brand: ControllerBrand = 'generic'): string {
-    if (this.canSteer && this.planes.ramos.speed < FLIGHT_CONFIG.liftFullSpeed) return 'Acelere para ganhar sustentação.';
+    if (!this.canSteer) return '';
+    if ((this.phase === 'alongside' && this.passRequested) || (this.phase === 'pass' && !this.level)) return 'Nivele as asas.';
+    if (this.planes.ramos.speed < FLIGHT_CONFIG.liftFullSpeed) return 'Acelere para ganhar sustentação.';
     const specific = this.elapsed >= CADET_FLIGHT.hintSec;
     if (this.phase === 'join') {
       if (this.joining) return 'Mantenha a formação.';
@@ -81,7 +93,8 @@ export class SegundaMemoryFlight {
       return brand === 'playstation' ? 'Acelere (R2).' : 'Acelere (RT).';
     }
     if (this.phase === 'choose') {
-      if (!specific) return 'Escolha o lado da curva.';
+      if (!this.turnReady) return 'Centralize o manche.';
+      if (!specific) return 'Você lidera. Escolha o lado da curva.';
       if (mode === 'keyboard') return 'Vire para qualquer lado (A/D ou ←/→).';
       return mode === 'gamepad' ? 'Vire para qualquer lado (analógico esquerdo).' : 'Vire para qualquer lado.';
     }
@@ -92,12 +105,16 @@ export class SegundaMemoryFlight {
     if (this.phase === 'approach' && !this.suspended) this.enter('deck');
   }
 
-  startCadets(): void {
-    if (this.phase === 'deck' && !this.suspended) this.enter('join');
+  startCadets(fadeSec: number): void {
+    if (this.phase !== 'deck' || this.suspended) return;
+    this.enter('join');
+    this.elapsed = -fadeSec - CADET_FLIGHT.revealSec;
   }
 
   allowPass(): void {
-    if (this.settled && !this.suspended) this.enter('pass');
+    if (!this.settled || this.suspended) return;
+    this.passRequested = true;
+    if (this.level) this.enter('pass');
   }
 
   startItalyReturn(): void {
@@ -118,6 +135,7 @@ export class SegundaMemoryFlight {
 
   setSuspended(suspended: boolean): void {
     this.suspended = suspended;
+    if (this.phase === 'choose') this.turnReady = false;
     this.turnPulse = 0;
   }
 
@@ -132,8 +150,13 @@ export class SegundaMemoryFlight {
     this.turnPulse = 0.18;
   }
 
-  step(dt: number, input: Readonly<FlightInput>, touchAssist = false, invertPitch = false): void {
+  step(dt: number, input: Readonly<FlightInput>, touchAssist = false, invertPitch = false, inviting = false): void {
     if (this.suspended || dt <= 0) return;
+    if (this.phase === 'join' && !this.canSteer) {
+      this.flyAway(dt);
+      this.elapsed += dt;
+      return;
+    }
     if (this.phase === 'closing') {
       this.flyAway(dt);
       return;
@@ -141,10 +164,14 @@ export class SegundaMemoryFlight {
     if (!this.canSteer) return;
     const { ramos, peixoto } = this.planes;
     this.elapsed += dt;
-    if (input.roll) this.turnPulse = 0;
-    const roll = this.turnPulse > 0 ? this.turnSide : input.roll;
+    const choosing = this.phase === 'choose';
+    const neutral = Math.abs(input.roll) <= 0.05 && Math.abs(input.yaw) <= 0.05;
+    if (choosing && !inviting && neutral) this.turnReady = true;
+    const waiting = choosing && !this.turnReady;
+    const roll = this.turnPulse > 0 ? this.turnSide : waiting ? 0 : input.roll;
+    const rudder = waiting || this.turnPulse > 0 ? 0 : input.yaw;
     this.turnPulse = Math.max(0, this.turnPulse - dt);
-    stepPlayerFlight(ramos, { ...input, roll, pitch: invertPitch ? -input.pitch : input.pitch }, dt,
+    stepPlayerFlight(ramos, { ...input, roll, yaw: rudder, pitch: invertPitch ? -input.pitch : input.pitch }, dt,
       { groundY: 0, invincible: true, assist: touchAssist });
     // Rio palms reach 32 m. Keep both trainers clear without steering the player.
     if (ramos.pos.y < CADET_FLIGHT.minAltitude) {
@@ -175,10 +202,14 @@ export class SegundaMemoryFlight {
       const alongside = Math.abs(lateral + 9) < 6 && Math.abs(forward) < 9 && Math.abs(dy) < 10;
       this.hold = alongside ? this.hold + dt : 0;
       if (this.hold >= 0.65 || timeout) this.enter('alongside');
+    } else if (this.phase === 'alongside' && this.passRequested && this.level) {
+      this.enter('pass');
     } else if (this.phase === 'pass') {
-      if ((this.passing && forward < -0.5 && Math.hypot(dx, dy, dz) < 24) || timeout) this.enter('choose');
-    } else if (this.phase === 'choose') {
-      if (Math.abs(ramos.rotationDeg.z) > 3 || Math.abs(input.yaw) > 0.1 || timeout) this.enter('follow');
+      const leading = this.passing && forward < -2 && Math.hypot(dx, dy, dz) < 24 && this.level;
+      this.hold = leading ? this.hold + dt : 0;
+      if (this.hold >= CADET_FLIGHT.leadHoldSec) this.enter('choose');
+    } else if (choosing) {
+      if (Math.abs(roll) > 0.1 || Math.abs(rudder) > 0.1) this.enter('follow');
     } else if (this.phase === 'follow' && this.elapsed >= CADET_FLIGHT.followHoldSec) this.enter('closing');
   }
 
@@ -209,7 +240,7 @@ export class SegundaMemoryFlight {
 
   private flyPeixoto(dt: number, sin: number, cos: number): void {
     const { ramos, peixoto } = this.planes;
-    const ahead = !this.joining ? 19 : !this.passing ? 4 : -2;
+    const ahead = !this.joining ? 19 : !this.passing ? 4 : -4;
     const left = this.joining && this.phase !== 'closing' ? 9 : 16;
     const dx = peixoto.pos.x - ramos.pos.x;
     const dz = peixoto.pos.z - ramos.pos.z;
@@ -220,7 +251,7 @@ export class SegundaMemoryFlight {
       damp(current, target + clamp(error * 1.65, -38, 38), 0.24, dt);
     v.x = steer(v.x, ramos.velocity.x, -left * cos - ahead * sin - dx);
     v.z = steer(v.z, ramos.velocity.z, left * sin - ahead * cos - dz);
-    const clearance = 5 + Math.max(0, 9 - Math.hypot(dx, dz));
+    const clearance = (this.passing ? 2 : 5) + Math.max(0, 9 - Math.hypot(dx, dz));
     v.y = steer(v.y, ramos.velocity.y, clearance - dy);
     peixoto.pos.x += v.x * dt;
     peixoto.pos.z += v.z * dt;

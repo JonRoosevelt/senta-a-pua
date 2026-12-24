@@ -39,3 +39,34 @@ Caio identified the game's Senta a Pua emblem as the source for all three opaque
 Luz used Codex imagegen with text prompts and no external artwork. The six paintings in `web/public/opening/` interpret the campaign. Aircraft markings vary between scenes. Caio encoded `pisa.webp` and `piave.webp` from the PNG originals at quality 85. Luz exported `rio.webp`, `suffolk.webp`, `ostiglia.webp` and `ritorno.webp` at quality 89. Suzzara reuses the return scene in `ritorno.webp`.
 
 Sound generated six instrumentals. Luz edited the loops, adjusted gain and encoded the MP3s with LAME. The files in `web/public/audio/music/` match her exports byte for byte. The menu plays `menu-choro.mp3` (54.33 seconds). The march is `menu.mp3`. The remaining cues are `briefing.mp3`, `flight.mp3`, `combat.mp3` and `brazil.mp3`.
+
+## Verona diary paintings
+
+23 December 2026. Luz generated the three paintings in `web/public/briefing/segunda/` with OpenAI imagegen. She used the project's Inah and Realengo paintings, the Maceió study and the previous plates as references. She encoded the opaque sRGB PNGs at native size with `cwebp -q 87 -m 5`. No external stock was used. Reference rights still need review.
+
+- `pisa.webp` (1672 × 941) shows the barracks on 3 December. The five hooks are an artistic choice. The painted flag's stars differ slightly from the reference and need historical review.
+- `boarding.webp` and `wake.webp` (1774 × 887 each) show Peixoto boarding at Maceió and the boys watching the wake. The family account places Ramos at eleven and identifies the port. The faces, clothing, bags, invitation, ship and harbor details are imagined.
+
+Luz archived the prompts, ordered references and source IDs in `.artifacts/concepts/verona-diary/README.md`.
+
+## Verona dialogue, 23 December 2026
+
+Luz created the Portuguese dialogue with synthetic voices. The actors' lines and gestures are dramatized. No recordings of the historical pilots were used. The production masters, generation scripts and measurements are archived under `concepts/verona-voices`. The SHA-256 values and decoded sample counts are in `web/tests/segundaMemoryAudio.test.ts`. Model output rights still need review.
+
+- In `web/public/audio/memory/segunda/`, Kokoro v1.0 blends pm_alex and am_onyx equally for adult Ramos. The four dry takes are `ramos-wing.mp3`, `ramos-field.mp3`, `ramos-boarding.mp3` and `ramos-friendship.mp3` at speed 0.98. The answer is `ramos-return-radio.mp3` at 0.99.
+- MLX VoxCPM2 4-bit used synthetic cadet D references for `peixoto-seat.mp3`, `ramos-side.mp3` and `peixoto-turn.mp3`. The greeting combines the first 1.100 seconds of D with seat118. Lead45 and reply45 follow.
+- In `web/public/audio/radio/segunda/`, Joel uses the existing `joel-sp-join-radio.mp3` and cross45 from warm0 for `joel-cross-radio.mp3`. VoxCPM2 used 10 steps and CFG 2. These and the cadet takes are 48 kHz mono at 160 kbps.
+- Controle uses Kokoro im_nicola at 1.12 for `controle-east-radio.mp3` and `controle-aligned-radio.mp3`. All Kokoro files use pt-BR phonemes and 24 kHz mono at 96 kbps. Radio effects use CC0 Freesound recordings [154654](https://freesound.org/s/154654/), [447405](https://freesound.org/s/447405/) and [760245](https://freesound.org/s/760245/).
+
+## Suzzara, 24 December 2026
+
+Luz made three illustrations with OpenAI ImageGen using project references. The original 1672 × 941 sRGB PNGs remain in `.artifacts/concepts/suzzara/`. The game uses 1280 × 720 WebPs encoded with cwebp at quality 81 in `web/public/briefing/suzzara/`.
+
+- `07-pisa.webp` opens Ramos’s introduction. The returning fighters draw on `opening/ritorno.webp`, the ring position in `04-ruth.png` and the light in `06-afternoon.png`. Luz moved the lead fighter right and reduced its size in the second pass. The formation, colors and skyline are illustrative.
+- `04-ruth.webp` shows Ramos’s hand and wedding band on the open diary. The Inah and Realengo paintings supplied the ink and paper references. The desk and gesture are imagined. The image leaves the means of delivering the news open.
+- `05-horizon.webp` follows the white flash. The blast, Inah and Realengo paintings, Ruth and `01-inbound-paired-clearings.png` supplied the cockpit, paper and landscape references. The smoke, instrument panel and canal are staging.
+- Luz drew `suzzara-map.svg` for both orders and the summary. The 1280 × 720 vector plate uses local shapes. The road, ditch, yard and six target centers follow the playable layout. The fields and symbol sizes are illustrative. The UI draws the rings separately.
+
+The diary entry for 4 March 1945 informed these scenes. No independent review of reference licenses, release rights, aircraft markings or exact geography took place in this pass. Luz recorded the references and staging in `.artifacts/scratchpad/suzzara-{pisa,ruth,horizon,map}-luz.md`.
+
+The eight Ramos tracks in `web/public/audio/suzzara/` use Luz’s synthetic Portuguese narration from Sound. Luz trimmed the name and Ruth takes. The sixth diary scene uses `intro_02.mp3`. The radio call uses the first 1.203 seconds of the original `audio/radio/pro_hit_blind.mp3` with a 20 ms fade. The orders are written. See `suzzara-edits-luz.md` and `suzzara-listen-nina.md` in the same scratchpad.

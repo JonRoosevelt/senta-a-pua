@@ -2,8 +2,9 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { afterEach, expect, it, vi } from 'vitest';
 import { RADIO_DUCK_FACTOR } from '../src/audio/radioQueue.ts';
-import { MEMORY_LINES, SEGUNDA_MEMORY_MASTERS, SEGUNDA_RADIO, type MemoryCue, type MemoryMasters } from '../src/audio/segundaAudio.ts';
+import { MEMORY_LINES, SEGUNDA_DIARY, SEGUNDA_MEMORY_MASTERS, SEGUNDA_RADIO, type MemoryCue, type MemoryMasters } from '../src/audio/segundaAudio.ts';
 import { SoundEngine } from '../src/audio/soundEngine.ts';
+import { SEGUNDA_BRIEFING_SLIDES } from '../src/ui/briefingScript.ts';
 import type { MemoryPlayback } from '../src/ui/segundaMemory.ts';
 
 const buffer = { duration: 12 };
@@ -100,7 +101,12 @@ it.each([0.45, 0.12])('crossfades both deck edges over %s seconds with one sourc
   await loading;
   expect(sources).toHaveLength(0);
 
+  publish('approach', fade, false, 'field', 3.5);
+  expect(sources).toHaveLength(0);
+  publish('approach', fade, false, 'field', 3.8);
+  expect(sources).toHaveLength(1);
   publish('deck', fade, false, 'boarding');
+  expect(sources).toHaveLength(1);
   const source = sources[0]!;
   expect(source).toMatchObject({ buffer, loop: true, loopStart: 0, loopEnd: buffer.duration, playbackRate: { value: 1 } });
   expect(source.connect).toHaveBeenCalledWith(wakeGain);
@@ -156,7 +162,7 @@ it('plays one dry narration over the live wake, stops on skip and starts fresh o
   await vi.waitFor(() => expect(sources).toHaveLength(2));
   expect(sources[0]!.loop).toBe(true);
   const voice = sources[1]!;
-  expect(voice.start).toHaveBeenCalledExactlyOnceWith(4, 0, 5.295);
+  expect(voice.start).toHaveBeenCalledExactlyOnceWith(4, 0, SEGUNDA_MEMORY_MASTERS.boarding.durationSec);
   sound.setPaused(true);
   publish('deck', 0.45, true, 'boarding', 1);
   sound.setPaused(false);
@@ -167,12 +173,17 @@ it('plays one dry narration over the live wake, stops on skip and starts fresh o
   sound.syncMemory(null);
   expect(voice.stop).toHaveBeenCalledOnce();
   expect(voice.disconnect).toHaveBeenCalledOnce();
+  const wake = sources[0]!;
+  expect(wake.stop).toHaveBeenCalledOnce();
   publish('approach');
+  wake.onended!();
+  expect(wake.disconnect).toHaveBeenCalledOnce();
   publish('deck');
   publish('deck', 0.45, false, 'boarding');
   await vi.waitFor(() => expect(sources).toHaveLength(4));
-  expect(sources[3]!.start).toHaveBeenCalledExactlyOnceWith(4, 0, 5.295);
-  expect(fetchWake.mock.calls.filter(([url]) => url.endsWith('/ramos-deck-narration-dry.mp3'))).toHaveLength(1);
+  expect(sources[2]!.loop).toBe(true);
+  expect(sources[3]!.start).toHaveBeenCalledExactlyOnceWith(4, 0, SEGUNDA_MEMORY_MASTERS.boarding.durationSec);
+  expect(fetchWake.mock.calls.filter(([url]) => url.endsWith('/ramos-boarding.mp3'))).toHaveLength(1);
 });
 
 const clip = { url: '/test/registered-memory-voice.mp3', durationSec: 4 };
@@ -180,8 +191,8 @@ const clip = { url: '/test/registered-memory-voice.mp3', durationSec: 4 };
 it.each(Object.keys(MEMORY_LINES) as MemoryCue[])('plays production %s from the first sample once', async cue => {
   const masterClip = SEGUNDA_MEMORY_MASTERS[cue];
   const { sound, publish, decode, sources, radioDuck, wakeDuck, master, fetchWake } = fixture(SEGUNDA_MEMORY_MASTERS);
-  const deck = cue === 'boarding';
-  const phase = deck ? 'deck' : cue === 'italy' || cue === 'joel' ? 'italy' : cue === 'laugh' ? 'closing' : 'join';
+  const deck = cue === 'boarding' || cue === 'friendship';
+  const phase = deck ? 'deck' : cue === 'italy' || cue === 'joel' ? 'italy' : cue === 'wing' || cue === 'field' ? 'approach' : 'join';
   publish('approach');
   decode(buffer);
   await sound.prepareMemoryWake();
@@ -319,18 +330,34 @@ it.each([false, true])('cleans up a skip and uses the cached buffer for replay (
   expect(fetchWake).toHaveBeenCalledOnce();
 });
 
+const pisa = SEGUNDA_BRIEFING_SLIDES[0]!;
+
+it('holds the Pisa and diary captions between measured speech onsets', () => {
+  for (const [clip, starts] of [[pisa, [0, 2.884, 6.889]], [SEGUNDA_DIARY, [0, 3.663, 6.058, 8.04]]] as const) {
+    expect(clip.captions.map(c => c.startSec)).toEqual(starts);
+    expect(clip.captions.map(c => c.endSec)).toEqual([...starts.slice(1), clip.durationSec]);
+  }
+});
+
 it.each([
-  [SEGUNDA_MEMORY_MASTERS.joel, 84480, 'aa02840455aec07bc6a8b267966e94a32afdef8fa3700bd101bb20fe98987c92', 48000, '/audio/memory/segunda/joel-sp-return-radio.mp3'],
+  [SEGUNDA_DIARY, 260400, '9934d2f93c4de14944a9787ab964dea575edd6f6da3c46eb1589250ad0acbdc2', 24000, '/audio/segunda/ramos/05-ramos-diary-dry.mp3'],
+  [{ url: pisa.audio, durationSec: pisa.durationSec }, 304800, '25fe2e74d4f45ccfa8b1eaa7e44e18118b6e257446e39cfde86b85e94be8ea18', 24000, '/audio/segunda/ramos/02-pisa-memory-dry.mp3'],
+  [SEGUNDA_MEMORY_MASTERS.wing, 151200, 'db200bc05a61e241a3e964b33f81a46439fe98c17dc30643f35a3c9095dbfa89', 24000, '/audio/segunda/ramos/ramos-wing.mp3'],
+  [SEGUNDA_MEMORY_MASTERS.field, 122400, 'f2460ff926ac518af8dd3e03715756784a3e7121d53cd596bf317684959f41ce', 24000, '/audio/segunda/ramos/ramos-field.mp3'],
+  [SEGUNDA_MEMORY_MASTERS.boarding, 194400, '22246436d3bc37ee8136807e5d3481de7099ead6c7db4d4a24d8c58b2f50b127', 24000, '/audio/segunda/ramos/ramos-boarding.mp3'],
+  [SEGUNDA_MEMORY_MASTERS.friendship, 67200, 'bc873712712705630efd1bb8e24c49151779ece8ca1843768968ba3c94adbaa7', 24000, '/audio/segunda/ramos/ramos-friendship.mp3'],
+  [SEGUNDA_MEMORY_MASTERS.join, 106560, '661c5df0a83bb402094f7c27c2157daf3b0a463013a0ddec4fb431bf98f188d4', 48000, '/audio/memory/segunda/peixoto-seat.mp3'],
+  [SEGUNDA_MEMORY_MASTERS.lead, 76800, '8f6f912469b6ca09653dc53c0856451849905959b6870817c011e8b8ddf058b2', 24000, '/audio/segunda/ramos/ramos-side.mp3'],
+  [SEGUNDA_MEMORY_MASTERS.reply, 107520, '8508a50220f34c64bd2c321eca7390d5d4b4a10326c30985cca5f89eaab24136', 48000, '/audio/memory/segunda/peixoto-turn.mp3'],
+  [SEGUNDA_MEMORY_MASTERS.joel, 84000, '477367e1b85e8f57e3907ff4b0b8a2ce7f4d0e8548cc8d620dc901457e6fe181', 48000, '/audio/radio/segunda/joel-sp-join-radio.mp3'],
+  [SEGUNDA_MEMORY_MASTERS.italy, 53040, '27677bacdaac523dc81394a56bf04a323385f5099dbc55d59ca78f2a0374092f', 24000, '/audio/segunda/ramos/ramos-return-radio.mp3'],
+  [SEGUNDA_RADIO.break, 127680, '5beb23ab6abbf1d9a905b006f21ec666c21b98a38eea312e02a2eb31e05ea6c5', 48000, '/audio/radio/segunda/joel-cross-radio.mp3'],
+  [SEGUNDA_RADIO.east, 55872, '18a9634f4cc44e4c3ac937e22472545414318729894e77c5bbc5ba7aad02cb3a', 24000, '/audio/radio/segunda/controle-east-radio.mp3'],
+  [SEGUNDA_RADIO.aligned, 62784, 'e900113b89c249ed7ebcd821ff6ddeabd6b2ded1f633420a4576d61b6a0f8dba', 24000, '/audio/radio/segunda/controle-aligned-radio.mp3'],
   [SEGUNDA_RADIO.joined, 84000, '477367e1b85e8f57e3907ff4b0b8a2ce7f4d0e8548cc8d620dc901457e6fe181', 48000, '/audio/radio/segunda/joel-sp-join-radio.mp3'],
   [SEGUNDA_RADIO.search_hint, 251520, '80ddf3fb7265d2e818324d40faa29574ffb8e7c405d392f6b460a0cfffa64e0a', 48000, '/audio/radio/segunda/joel-sp-search-hint-radio.mp3'],
   [SEGUNDA_RADIO.spot_opening, 109680, '25b11dc376344e63f5b00d6bc6b527593c4fdf2d3fed08e547860e33266a6f94', 48000, '/audio/radio/segunda/joel-sp-spot-opening-radio.mp3'],
-  [SEGUNDA_RADIO.break, 101280, '9b658a0282c07dcfd9de3f41d1e36d037dfc62d859da11728c0b15663593b025', 48000, '/audio/radio/segunda/joel-sp-break-radio.mp3'],
   [SEGUNDA_RADIO.rejoined, 53768, '1c70bd173826134406946e90c0fef9a45fb9d19c2b747ec27667c7ad43e14b45', 48000, '/audio/radio/segunda/joel-sp-rejoined-radio.mp3'],
-  [SEGUNDA_MEMORY_MASTERS.join, 103680, 'fea674c9f6df06439a2bdb3171607f6839072a72b1d56d34af75bde31dd32ef9', 48000],
-  [SEGUNDA_MEMORY_MASTERS.lead, 69167, '4598ed963d8d010af9ded50b6c4b7436773ec0db243a97437d8669d775f0f1b0', 48000],
-  [SEGUNDA_MEMORY_MASTERS.reply, 62400, '59ecf94b33d703200ad644e096d6c8947310124fad3a21e99125d8d51a26e9c5', 48000],
-  [SEGUNDA_MEMORY_MASTERS.laugh, 126248, '72c77d3626bac0c89dda62ade34057dd627881166a7c9a3ff8d36fcfe954c187', 48000],
-  [SEGUNDA_MEMORY_MASTERS.italy, 40320, '3e502beae7babd5606fdc3b0267c4845284436d5ddfa945addcb415c17bd7fa8'],
 ] as const)('matches the approved take and decoded length for %o', (clip, samples, hash, rate: number = 24000, expectedUrl?: string) => {
   const url = 'audio' in clip ? clip.audio.url : clip.url;
   if (expectedUrl) expect(url).toBe(expectedUrl);
@@ -340,12 +367,12 @@ it.each([
 });
 
 it('keeps the engine under Joel and releases the memory voice without cutting its tail', async () => {
-  expect(MEMORY_LINES.joel[1]).toBe(2.8);
+  expect(MEMORY_LINES.joel[1]).toBe(SEGUNDA_RADIO.joined.durationSec);
   const { sound, publish, aircraft, sources, decode } = fixture(SEGUNDA_MEMORY_MASTERS);
   publish('approach');
   decode(buffer);
   await sound.prepareMemoryWake();
-  publish('closing', 0.45, false, 'laugh');
+  publish('closing');
   expect(aircraft.gain.setTargetAtTime).toHaveBeenLastCalledWith(1, 4, 0.08);
   sound.syncMemory({ phase: 'closing', phaseSeconds: 3.5, paused: false, cue: null, seconds: 0.5, fadeSeconds: 0.45 });
   expect(aircraft.gain.setTargetAtTime).toHaveBeenLastCalledWith(0.1, 4, 0.08);

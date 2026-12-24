@@ -450,12 +450,27 @@ describe('Wave 15 admin live tuning UI (DOM)', () => {
       return makeResponse(200, { tuning: {}, updatedAt: null });
     });
 
+    function openGym(container: string) {
+      const link = document.querySelector<HTMLAnchorElement>(container + ' a')!;
+      expect(link.textContent).toContain('Gameplay Gym');
+      expect(link.getAttribute('href')).toBe('/?gym=lab');
+      expect(link.target).toBe('_blank');
+      expect(link.rel).toBe('noopener noreferrer');
+      link.addEventListener('click', (event) => event.preventDefault(), { once: true });
+      link.click();
+    }
+
     const windowKeydown = vi.fn();
     window.addEventListener('keydown', windowKeydown);
     try {
+      history.replaceState(null, '', '/admin?admin=1&token=private#settings');
       mountAdminTuning();
       await waitFor(() => document.querySelector('.sap-admin-card') !== null);
       expect(document.querySelector('#sap-admin-password')).not.toBeNull();
+
+      openGym('.sap-admin-card');
+      expect(document.querySelector('.sap-admin-drawer')).toBeNull();
+      expect(calls.map((call) => call.method)).toEqual(['GET']);
 
       const input = document.querySelector('#sap-admin-password') as HTMLInputElement;
       input.value = 'piave-1944';
@@ -487,6 +502,9 @@ describe('Wave 15 admin live tuning UI (DOM)', () => {
       expect(controller.getCurrent().fogNear).toBe(420);
       expect(document.querySelector('.sap-admin-dirty')?.classList.contains('is-visible')).toBe(true);
 
+      openGym('.sap-admin-drawer');
+      expect(controller.getCurrent().fogNear).toBe(420);
+      expect(calls.some((call) => call.method === 'PUT')).toBe(false);
       drawerButtons[0]!.click();
       await waitFor(() =>
         document.querySelector('.sap-admin-banner')?.textContent === 'Salvo ao vivo para todos os jogadores!',
@@ -496,6 +514,7 @@ describe('Wave 15 admin live tuning UI (DOM)', () => {
       expect((putCall?.body as { tuning?: { fogNear?: number } })?.tuning?.fogNear).toBe(420);
       expect(drawerButtons.every((b) => !b.disabled)).toBe(true);
     } finally {
+      history.replaceState(null, '', '/');
       window.removeEventListener('keydown', windowKeydown);
       vi.unstubAllGlobals();
     }

@@ -9,8 +9,9 @@ import { createBoxcarGeometry, createLocoGeometry } from './combatVisuals.ts';
 import { quatFromEulerYXZDeg, quatSlerp } from '../core/math.ts';
 import { computePropSpinRate } from '../flight/flightModel.ts';
 import { createP47Proxy } from './p47Proxy.ts';
+import { winterFlock } from './segundaWinter.ts';
 import { createPisa } from './segundaPisa.ts';
-import { createSegundaLandscape } from './segundaLandscape.ts';
+import { createSegundaLandscape, type UpdateBatch } from './segundaLandscape.ts';
 import { createEmberSparkGeometry, createSmokeBillboardGeometry, createSmokePlumeMaterial, getSoftCloudTexture } from './vfxLook.ts';
 
 const puffs = 28;
@@ -81,7 +82,9 @@ type DefenseStatus = 'unconfigured' | 'loading' | 'ready' | 'failed';
 
 export class SegundaWorld {
   readonly group = new THREE.Group();
-  private readonly landscape = createSegundaLandscape();
+  readonly sceneryBatches: UpdateBatch[] = [];
+  private readonly flock = winterFlock();
+  private readonly landscape: THREE.Group;
   private readonly railway = new THREE.Group();
   private observingRail = false;
   private readonly pisa: THREE.Group;
@@ -118,8 +121,14 @@ export class SegundaWorld {
   private readonly loads: Record<SegundaTrainId, THREE.Object3D[]> = { opening: [], west: [] };
   private readonly obstacles: THREE.Box3[] = [];
 
-  private indexProps(): void {
-    const props = this.landscape.getObjectByName('winter_props') as THREE.InstancedMesh;
+  private indexProps(nodes: THREE.Object3D[] = this.landscape.children): void {
+    this.obstacles.length = 0;
+    for (const node of nodes) {
+      if (node instanceof THREE.InstancedMesh) this.indexBatch(node);
+    }
+  }
+
+  private indexBatch(props: THREE.InstancedMesh): void {
     const matrix = new THREE.Matrix4();
     props.geometry.computeBoundingBox();
     for (let i = 0; i < props.count; i++) {
@@ -157,7 +166,8 @@ export class SegundaWorld {
     const meshes: THREE.Mesh[] = [];
     const collect = (node: THREE.Object3D) => {
       if (node instanceof THREE.Mesh && !(node instanceof THREE.InstancedMesh) &&
-          node.layers.test(camera.layers) && node.name !== 'winter_fields' && node.name !== 'segunda_banks_and_rail') {
+          node.layers.test(camera.layers) && node.name !== 'winter_fields' && node.name !== 'segunda_banks_and_rail' &&
+          node.name !== 'winter_marsh' && node.name !== 'winter_canal') {
         meshes.push(node);
       }
     };
@@ -271,8 +281,13 @@ export class SegundaWorld {
   constructor(loader: AssetLoader, sunDir: THREE.Vector3) {
     this.group.name = 'segunda_world_root';
     this.railway.name = 'segunda_railway';
+    this.landscape = createSegundaLandscape(loader, (updates, obstacles) => {
+      this.indexProps(obstacles);
+      this.sceneryBatches.push(...updates);
+    });
     this.indexProps();
-    this.pisa = createPisa(loader);
+    this.pisa = createPisa(loader, this.sceneryBatches);
+    this.landscape.add(this.flock.mesh);
     this.group.add(this.landscape, this.railway, this.pisa);
     void loader.loadAssetOrProxy('p47', createP47Proxy).then(({ object }) => {
       for (let i = 0; i < 3; i++) {
@@ -354,6 +369,7 @@ export class SegundaWorld {
   step(session: SegundaSession, dt: number): void {
     if (session.fatalImpact) return;
     this.time += dt;
+    this.flock.fly(this.time);
     for (const [i, { prop }] of this.escorts.entries()) {
       if (prop) prop.rotation.z += computePropSpinRate(0.86, session.formation.wingmen[i]!.speed) * dt;
     }

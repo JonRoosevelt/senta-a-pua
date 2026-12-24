@@ -230,8 +230,8 @@ describe('Mission 1 flow state machine (full arc)', () => {
     }
     expect(sawEgress).toBe(true);
     expect(flow.state).toBe('EGRESS');
-    expect(flow.radio?.id).toBe(RADIO_LINES.flakCleared.id);
-    expect(flow.queuedRadio).toEqual([RADIO_LINES.egress]);
+    expect(flow.radio?.id).toBe(RADIO_LINES.egress.id);
+    expect(flow.queuedRadio).toEqual([]);
     expect(state.mission.stateLabel).toBe('Romper Contato');
     clearRadio(flow);
 

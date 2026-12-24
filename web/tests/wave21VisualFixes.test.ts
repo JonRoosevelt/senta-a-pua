@@ -450,13 +450,13 @@ describe('Wave 21 #4/#5: clean objective rows & touch HUD stacking', () => {
     camera.lookAt(0, 150, 900);
     camera.updateMatrixWorld();
     const overlay = buildPrologueHudOverlay(state, combat, flow, camera, 1280, 720, 0, false);
-    expect(overlay.primaryObjectives[0]!.label).toBe('Aproximação ao vale');
+    expect(overlay.primaryObjectives[0]!.label).toBe('Siga a estrada até o pátio');
     expect(overlay.primaryObjectives[0]!.detail).toBe('');
-    expect(overlay.primaryObjectives[3]!.label).toBe('Bombardear o depósito de munições');
+    expect(overlay.primaryObjectives[3]!.label).toBe('Depósito do meio');
     expect(overlay.primaryObjectives[3]!.detail).toBe('0/1');
     // APPROACH shows the waypoint only (no ghost bomb sight).
     expect(overlay.bombSight).toBeNull();
-    expect(overlay.waypoint?.label).toBe('VALE DE SUZZARA');
+    expect(overlay.waypoint?.label).toBe('SUZZARA');
     expect(overlay.waypoint?.labelHidden).toBeUndefined();
     hud.update(buildWorldRenderState(state, 1), overlay);
     const wpEl = root.querySelector<HTMLElement>('.hud-waypoint')!;
@@ -469,7 +469,7 @@ describe('Wave 21 #4/#5: clean objective rows & touch HUD stacking', () => {
       waypoint: { ...overlay.waypoint!, labelHidden: true },
     });
     expect(wpEl.classList.contains('is-label-suppressed')).toBe(true);
-    expect(root.querySelector('.hud-waypoint-label')!.textContent).toBe('VALE DE SUZZARA · 680 m');
+    expect(root.querySelector('.hud-waypoint-label')!.textContent).toBe('SUZZARA · 680 m');
 
     flow.phase = 'HANGAR_ATTACK';
     state.mission.state = 'PROLOGUE_HANGAR_ATTACK';

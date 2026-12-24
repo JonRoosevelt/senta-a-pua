@@ -96,7 +96,7 @@ export class PoValleyWorldScene {
   private readonly sunOffset = new THREE.Vector3();
   private readonly skyDome: THREE.Mesh;
   private readonly paintedSky = createPaintedSky();
-  private readonly panoramas = new Map<TheatreId, THREE.Texture>();
+  private cloudPanorama?: THREE.Texture;
   private readonly gradientSky: THREE.Material | THREE.Material[];
   private readonly piaveRoot: THREE.Group;
   private readonly dolomitesRing: THREE.Object3D;
@@ -234,16 +234,19 @@ export class PoValleyWorldScene {
       if (mesh instanceof THREE.InstancedMesh) batches.push(preparePiaveBatch(mesh, 160));
     }
 
+    const eye = new THREE.Vector3();
     const view = new THREE.Frustum();
     const projection = new THREE.Matrix4();
     this.scene.onBeforeRender = (renderer, _scene, camera) => {
-      if (!this.piaveRoot.visible) return;
+      const active = this.piaveRoot.visible ? batches : this.segundaWorld?.group.visible ? this.segundaWorld.sceneryBatches : null;
+      if (!active?.length) return;
       view.setFromProjectionMatrix(projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
       const shadow = this.sunLight.shadow;
       const casts = renderer.shadowMap.enabled && this.sunLight.castShadow;
       if (casts) shadow.updateMatrices(this.sunLight);
       const light = casts ? shadow.getFrustum() : null;
-      for (const update of batches) update(view, light);
+      eye.setFromMatrixPosition(camera.matrixWorld);
+      for (const update of active) update(view, light, eye);
     };
 
     const instancedScenery = new THREE.Group();
@@ -385,19 +388,18 @@ export class PoValleyWorldScene {
       const preset = THEATRE_ATMOSPHERE[theatre];
       const uniforms = this.paintedSky.uniforms;
       uniforms.panorama!.value = texture;
+      uniforms.afternoon!.value = theatre === 'prologue';
       uniforms.azimuth!.value = THREE.MathUtils.degToRad(preset.sunAzimuthDeg);
-      uniforms.pole!.value.setHex(theatre === 'suffolk' ? 0x1a73d8 : 0x362f51);
+      uniforms.pole!.value.setHex(theatre === 'suffolk' ? 0x1a73d8 : preset.skyZenith);
       uniforms.haze!.value.setHex(preset.fogColor);
       this.skyDome.material = this.paintedSky;
     };
-    const cached = this.panoramas.get(theatre);
-    if (cached) return show(cached);
-    const file = theatre === 'suffolk' ? 'suffolk' : 'suzzara';
-    const url = new URL('assets/wave25-sky/' + file + '.webp', document.baseURI);
+    if (this.cloudPanorama) return show(this.cloudPanorama);
+    const url = new URL('assets/wave25-sky/suffolk.webp', document.baseURI);
     new THREE.TextureLoader().load(url.href, texture => {
       texture.colorSpace = THREE.SRGBColorSpace;
       texture.wrapS = THREE.RepeatWrapping;
-      this.panoramas.set(theatre, texture);
+      this.cloudPanorama = texture;
       show(texture);
     }, undefined, error => console.warn('Using gradient sky', error));
   }
@@ -413,7 +415,12 @@ export class PoValleyWorldScene {
 
     const [sx, sy, sz] = computeSunDirectionTuple(sunElev, sunAzim);
     this.sunDir.set(sx, sy, sz).normalize();
-    this.sunOffset.copy(this.sunDir).multiplyScalar(180);
+    const overPlain = this.activeTheatre === 'prologue';
+    const shadowCamera = this.sunLight.shadow.camera;
+    shadowCamera.zoom = overPlain ? 0.4 : 1;
+    shadowCamera.far = overPlain ? 800 : 420;
+    shadowCamera.updateProjectionMatrix();
+    this.sunOffset.copy(this.sunDir).multiplyScalar(overPlain ? 380 : 180);
 
     this.sunLight.color.setHex(preset.sunColor);
     this.sunLight.intensity = sunIntensity;
@@ -500,8 +507,14 @@ export class PoValleyWorldScene {
       this.windsock.rotation.z = -0.14 + Math.sin(t * 4.3) * 0.08;
     }
 
-    // Follow player with the directional shadow frustum so runway shadows stay sharp.
-    this.sunLight.target.position.set(p.pos.x, p.pos.y, p.pos.z);
+    const target = this.sunLight.target.position;
+    target.set(p.pos.x, p.pos.y, p.pos.z);
+    if (this.activeTheatre === 'prologue') {
+      // Keep the aircraft and the ground ahead in the same shadow map.
+      target.y *= 0.5;
+      target.x -= Math.sin(this.euler.y) * 165;
+      target.z -= Math.cos(this.euler.y) * 165;
+    }
     this.sunLight.position.copy(this.sunLight.target.position).add(this.sunOffset);
     this.sunLight.target.updateMatrixWorld();
 
@@ -577,7 +590,6 @@ export class PoValleyWorldScene {
       camera.updateProjectionMatrix();
     }
 
-    // Protect Prologue Dusk and Suffolk Midday atmosphere from Piave live-tuning defaults unless forced.
     if (this.activeTheatre !== 'piave' && !forceAllTheatres) {
       return;
     }

@@ -1,3 +1,4 @@
+import { CAST, type Speaker } from '../audio/characters.ts';
 import { waitingForSpeech, type SpeechClock } from '../audio/radioQueue.ts';
 import { LIVE_EVENTS_CONFIG, TARGETS_CONFIG } from '../combat/config.ts';
 import {
@@ -15,7 +16,7 @@ import type { GameState, MissionState, Vec3 } from '../core/state.ts';
 import type { RunwayReturnPhase } from './runwayReturn.ts';
 import { getStateLabel } from './states.ts';
 
-export type RadioSpeaker = 'Controle' | 'Ala 2' | 'Ala 3';
+export type RadioSpeaker = Speaker<'control' | 'wing2' | 'wing3'>;
 
 export interface RadioLine {
   id: string;
@@ -125,130 +126,130 @@ export const MISSION_FLOW_CONFIG = {
 export const RADIO_LINES = {
   takeoff: {
     id: 'takeoff',
-    speaker: 'Controle',
+    speaker: CAST.control.name,
     text: 'Jambock, aqui Controle. Inteligência informa movimentação ferroviária inimiga sobre o Rio Piave. Sua missão é interromper esse tráfego.',
     durationSec: 9.30,
   },
   formUp: {
     id: 'form_up',
-    speaker: 'Ala 2',
+    speaker: CAST.wing2.name,
     text: 'Na sua asa, Jambock. Rumo ao Piave!',
     durationSec: 3.14,
   },
   navigate: {
     id: 'navigate',
-    speaker: 'Controle',
+    speaker: CAST.control.name,
     text: 'Mantenha o rumo, Jambock. O alvo está a poucos minutos.',
     durationSec: 4.05,
   },
   targetRun: {
     id: 'target_run',
-    speaker: 'Ala 2',
+    speaker: CAST.wing2.name,
     text: 'Ponte do Piave à vista, na proa!',
     durationSec: 2.98,
   },
   spotterRecon: {
     id: 'piave_spotter_recon',
-    speaker: 'Ala 2',
-    text: 'Torres Flak nas margens! Derrube as defesas antes da ponte.',
-    durationSec: 5.01,
+    speaker: CAST.wing2.name,
+    text: 'Antiaérea nas margens. De olho na ponte!',
+    durationSec: 2.88,
   },
   suppress: {
     id: 'suppress',
-    speaker: 'Controle',
-    text: 'Artilharia antiaérea na área do alvo. Suprima as defesas!',
-    durationSec: 4.50,
+    speaker: CAST.control.name,
+    text: 'Mantenha a ponte na mira!',
+    durationSec: 2.136,
   },
   attack: {
     id: 'attack',
-    speaker: 'Controle',
-    text: 'Corredor aberto! Ataque a ponte, Jambock!',
-    durationSec: 3.23,
+    speaker: CAST.control.name,
+    text: 'Ataque os pilares!',
+    durationSec: 1.728,
     priority: true,
   },
   firstHit: {
     id: 'first_hit',
-    speaker: 'Ala 3',
+    speaker: CAST.wing3.name,
     text: 'Bom impacto! Continue o ataque!',
     durationSec: 3.62,
   },
   germanResponse: {
     id: 'german_response',
-    speaker: 'Controle',
-    text: 'Reação alemã! Caças inimigos decolando e comboio de suprimentos fugindo pelo vale. Mantenha a pressão, Jambock!',
-    durationSec: 7.41,
+    speaker: CAST.control.name,
+    text: 'Caças decolando. Prepare-se pra sair.',
+    durationSec: 2.904,
     priority: true,
   },
   egress: {
     id: 'egress',
-    speaker: 'Controle',
+    speaker: CAST.control.name,
     text: 'Objetivo neutralizado. Rompa contato e retorne à base.',
     durationSec: 4.17,
     priority: true,
   },
   returnToBase: {
     id: 'return_to_base',
-    speaker: 'Controle',
+    speaker: CAST.control.name,
     text: 'Jambock, pista livre para pouso.',
     durationSec: 3.49,
   },
   flakCleared: {
     id: 'flak_cleared',
-    speaker: 'Ala 2',
+    speaker: CAST.wing2.name,
     text: 'Baterias antiaéreas neutralizadas!',
     durationSec: 3.27,
   },
   fighterDown: {
     id: 'fighter_down',
-    speaker: 'Ala 3',
+    speaker: CAST.wing3.name,
     text: 'Caça inimigo abatido!',
     durationSec: 2.60,
   },
   trucksFleeing: {
     id: 'trucks_fleeing',
-    speaker: 'Ala 2',
+    speaker: CAST.wing2.name,
     text: 'Caminhões de suprimento deixando o depósito!',
     durationSec: 3.70,
   },
   reconSmoke: {
     id: 'recon_smoke',
-    speaker: 'Ala 2',
+    speaker: CAST.wing2.name,
     text: 'Fumaça de locomotiva na direção da ponte!',
     durationSec: 3.73,
   },
   reconFlak: {
     id: 'recon_flak',
-    speaker: 'Ala 3',
+    speaker: CAST.wing3.name,
     text: 'Baterias antiaéreas abrindo fogo na margem norte!',
     durationSec: 4.26,
   },
   wingTarget: {
     id: 'wing_target',
-    speaker: 'Ala 2',
+    speaker: CAST.wing2.name,
     text: 'Alvo confirmado, boa caça!',
     durationSec: 2.88,
   },
   wingFlak: {
     id: 'wing_flak',
-    speaker: 'Ala 3',
+    speaker: CAST.wing3.name,
     text: 'Artilharia antiaérea na margem norte, abram os olhos!',
     durationSec: 4.39,
   },
   discoverTrain: {
     id: 'discover_train',
-    speaker: 'Ala 2',
+    speaker: CAST.wing2.name,
     text: 'Trem de suprimentos na linha da ponte!',
     durationSec: 3.32,
   },
   discoverFighter: {
     id: 'discover_fighter',
-    speaker: 'Ala 3',
+    speaker: CAST.wing3.name,
     text: 'Caça inimigo em voo, vindo do norte!',
     durationSec: 3.65,
   },
   outOfBounds: {
     id: 'out_of_bounds',
-    speaker: 'Controle',
+    speaker: CAST.control.name,
     text: OUT_OF_BOUNDS_RADIO_TEXT,
     durationSec: 4.80,
     priority: true,
@@ -497,7 +498,7 @@ export function stepMissionFlow(
     const queued = flow.queuedRadio.findIndex(line => line.id === clearance);
     if (queued >= 0) flow.queuedRadio.splice(queued, 1);
     if (flow.radio?.id === clearance && (flow.runwayReturn.phase === 'go_around' ||
-        flow.queuedRadio.some(line => line.priority))) flow.radio.remainingSec = 0;
+        flow.radio.waitSec || flow.queuedRadio.some(line => line.priority))) flow.radio.remainingSec = 0;
   }
   if (!state.mission.reconActive) advancePiaveRadio(flow, dt);
   const promotedRadio = flow.radio !== previousRadio ? flow.radio : null;
@@ -533,7 +534,8 @@ export function stepMissionFlow(
       : undefined;
     flow.queuedRadio.length = 0;
     const radioId = flow.radio?.id;
-    const staleAttackOrder = next === 'RETURN_TO_BASE' && radioId && ATTACK_ORDER_IDS.includes(radioId);
+    const staleAttackOrder = (next === 'RETURN_TO_BASE' && radioId && ATTACK_ORDER_IDS.includes(radioId)) ||
+      (next === 'ATTACK_TARGET' && radioId === RADIO_LINES.suppress.id);
     const keepTrainDiscovery = next === 'RETURN_TO_BASE' && radioId === RADIO_LINES.discoverTrain.id;
     // A call selected in this step hasn't reached the HUD or the audio engine yet.
     if (staleAttackOrder || (!keepTrainDiscovery && radioId !== RADIO_LINES.outOfBounds.id &&

@@ -1,0 +1,44 @@
+.flight-gym, .flight-gym-bar {
+  position: fixed;
+  z-index: 2147483647;
+  padding: 5px;
+  border: 1px solid #aa9971;
+  border-radius: 6px;
+  color: #fff3d4;
+  background: #12201ef0;
+  font: 600 13px system-ui;
+  pointer-events: auto;
+  touch-action: manipulation;
+}
+.flight-gym[open], .flight-gym-bar:not([hidden]) {
+  display: grid;
+  gap: 4px;
+  grid-template-columns: repeat(2, 1fr);
+}
+.flight-gym[open] {
+  margin: auto;
+  width: min(94vw, 560px);
+  max-height: 92dvh;
+  grid-template-columns: repeat(auto-fit, minmax(124px, 1fr));
+  overflow: auto;
+}
+.flight-gym::backdrop { background: transparent; }
+.flight-gym output { grid-column: 1 / -1; padding: 4px; }
+.flight-gym-bar {
+  top: max(3px, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+}
+.flight-gym button, .flight-gym-bar button {
+  background: #314341;
+  color: inherit;
+  font: inherit;
+  border: 1px solid #73877b;
+  border-radius: 3px;
+  min-height: 39px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.flight-gym button:is([aria-current=true], [aria-pressed=true]) { background: #835124; }
+.flight-gym button:disabled { opacity: .46; }
+.flight-gym button:focus-visible, .flight-gym-bar button:focus-visible { outline: 2px solid #ffd586; }

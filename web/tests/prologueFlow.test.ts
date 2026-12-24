@@ -180,13 +180,14 @@ describe('Prologue pure flow state machine', () => {
     expect(r2.transition).toBeNull();
     const r3 = stepPrologueFlow(flow, { ...base, flakDestroyed: 2 }, 0.1);
     expect(r3.transition).toBe('DISABLE_SUPPORT');
-    expect(flow.radio?.id ?? '').not.toBe('');
+    expect(flow.radio).toBeNull();
+    expect(flow.queuedRadio).toEqual([]);
 
     const r4 = stepPrologueFlow(flow, { ...base, trucksDestroyed: 1 }, 0.1);
     expect(r4.transition).toBeNull();
     const r5 = stepPrologueFlow(flow, { ...base, trucksDestroyed: 2 }, 0.1);
     expect(r5.transition).toBe('HANGAR_ATTACK');
-    expect(flow.cuesPlayed.pro_hangar_attack).toBe(true);
+    expect(flow.radio).toBeNull();
 
     const r6 = stepPrologueFlow(flow, { ...base, hangarDestroyed: true }, 0.1);
     expect(r6.transition).toBe('BLAST');
@@ -242,25 +243,34 @@ describe('Prologue chapter runtime via MissionSession', () => {
     expect(saved.campaign.mission_index).toBe(0);
     expect(storage.getItem(mgr.key)).not.toBeNull();
 
-    // First step drains the recorded pro_contact radio cue.
     stepHold(state, session, 0.05);
     const events = session.takeEvents();
-    expect(events.some((e) => e.type === 'radio' && e.id === 'pro_contact')).toBe(true);
+    expect(events.some((e) => e.type === 'radio' && e.id === 'pro_contact')).toBe(false);
   });
 
   it('runs objectives in order, freezes combat at BLAST, exposes canopy cues, then enters flashback', () => {
     const { state, session } = advanceToBlast();
     const events = session.takeEvents();
-    expect(events.some((e) => e.type === 'radio' && e.id === 'pro_contact')).toBe(true);
+    expect(events.some((e) => e.type === 'radio' && e.id === 'pro_contact')).toBe(false);
     expect(session.prologue.flow.radio?.id).toBe('pro_hit_blind');
     expect(session.prologue.consumeBlastStart()).toBe(true);
     expect(session.prologue.consumeBlastStart()).toBe(false);
     expect(state.mission.state).toBe('PROLOGUE_BLAST');
     expect(state.mission.stateLabel).toBe('Explosão');
 
-    // Oil strike cue fires once after 0.12 s.
     expect(session.prologue.consumeOilStrike()).toBe(false);
-    stepHold(state, session, 0.2);
+    const call = session.prologue.flow.radio!;
+    call.waitSec = 2;
+    const beforeLoad = session.prologue.getBlastElapsedSec();
+    stepHold(state, session, 1.5);
+    expect(session.prologue.getBlastElapsedSec()).toBeCloseTo(beforeLoad);
+    expect(session.prologue.consumeOilStrike()).toBe(false);
+    call.waitSec = 0;
+    call.playing = true;
+    stepHold(state, session, call.durationSec + FIXED_DT);
+    expect(session.prologue.consumeOilStrike()).toBe(false);
+    call.playing = false;
+    stepHold(state, session, FIXED_DT * 2);
     expect(session.prologue.consumeOilStrike()).toBe(true);
     expect(session.prologue.consumeOilStrike()).toBe(false);
 
@@ -289,6 +299,56 @@ describe('Prologue chapter runtime via MissionSession', () => {
     expect(state.mission.screen).toBe('mission');
     // Pause is blocked while the flashback cutscene plays.
     expect(session.pause()).toBe(false);
+  });
+
+  it.each([true, false])('records a rejected Suffolk write with a previous save present = %s', previous => {
+    const { state, session, storage, mgr } = advanceToBlast();
+    stepUntil(state, session, () => session.prologue.isFlashbackActive(), 3);
+    if (!previous) mgr.deleteSave();
+    const before = storage.getItem(mgr.key);
+    const writes = state.save.writeCount;
+    const set = storage.setItem.bind(storage);
+    storage.setItem = (key, value) => {
+      if (key === mgr.key) throw new Error('QuotaExceededError');
+      set(key, value);
+    };
+    expect(session.completePrologueFlashback()).toBe(true);
+    expect(getChapter(state)).toBe('suffolk');
+    expect(state.mission.screen).toBe('briefing');
+    expect(state.save).toMatchObject({
+      lastWriteOk: false, writeCount: writes, continueVisible: previous,
+      lastCheckpointId: previous ? 'prologue_approach' : '',
+    });
+    expect(storage.getItem(mgr.key)).toBe(before);
+    expect(storage.getItem(mgr.tmpKey)).toBeNull();
+    storage.setItem = set;
+    session.launchMission();
+    expect(state.save.lastWriteOk).toBe(true);
+    expect(mgr.loadSave()?.checkpoint_id).toBe('suffolk_takeoff');
+  });
+
+  it.each([0, 7])('restores approach score %i on repeated shortage restarts', score => {
+    const { state, session, mgr } = makeSession();
+    session.newCampaign();
+    Object.assign(state.mission, { score, pilotIndex: 1, deadPilots: ['Ramos'], deathsTotal: 3 });
+    state.mission.pilotsRemaining--;
+    session.launchMission();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      stepHold(state, session, 0.1);
+      destroyFlaks(session);
+      stepHold(state, session, 0.05);
+      expect(state.mission.score).toBeGreaterThan(score);
+      session.prologue.combat.bombsRemaining = 0;
+      session.step(FIXED_DT, input());
+      expect(session.restartMissionFromOutOfOrdnance()).toBe(true);
+      expect(getChapter(state)).toBe('prologue');
+      expect(state.mission).toMatchObject({
+        score, state: 'PROLOGUE_APPROACH', pilotIndex: 1, deadPilots: ['Ramos'], deathsTotal: 3,
+      });
+      expect(mgr.loadSave()).toMatchObject({
+        checkpoint_id: 'prologue_approach', campaign: { score, pilot_index: 1, dead_pilots: ['Ramos'] },
+      });
+    }
   });
 
   it('saves the campaign boundary exactly once at the end of the flashback and routes to Suffolk briefing', () => {
@@ -423,4 +483,20 @@ describe('Prologue chapter runtime via MissionSession', () => {
     expect(state.mission.deathsAtCheckpoint).toBe(0);
     expect(state.save.writeCount).toBe(writes);
   });
+});
+
+it('credits an early truck once and drops queued gun calls when both guns fall', () => {
+  const { state, session } = launchPrologue();
+  const { combat, flow } = session.prologue;
+  stepHold(state, session, 0.1);
+  damagePrologueTruck(combat, combat.trucks[0]!, 999);
+  damagePrologueTruck(combat, combat.trucks[0]!, 999);
+  stepHold(state, session, PROLOGUE_CONFIG.wingFlakDelaySec);
+  expect(flow.queuedRadio.map(line => line.id)).toEqual(['pro_wing_flak']);
+  destroyFlaks(session);
+  stepHold(state, session, 0.1);
+  expect(flow.phase).toBe('DISABLE_SUPPORT');
+  expect(state.mission.objectives.progress.prologue_trucks).toBe(1);
+  expect(flow.radio).toBeNull();
+  expect(flow.queuedRadio).toEqual([]);
 });

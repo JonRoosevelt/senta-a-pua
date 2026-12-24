@@ -204,7 +204,7 @@ describe('Wave 19C identity emblems (happy-dom)', () => {
     expect(emblem()).toContain('/emblems/emblem_exercito_brasileiro.png');
     expect(flag().hidden).toBe(false);
     expect(flag().getAttribute('src')).toContain('/emblems/flag_brazil_1944.png');
-    expect(fb.querySelector('[data-role="fb-badge-label"]')!.textContent).toBe('ESCOLA MILITAR DO REALENGO · 1937');
+    expect(fb.querySelector('[data-role="fb-badge-label"]')!.textContent).toBe('ESCOLA MILITAR DE REALENGO · 1937');
 
     // Beat 4 — FAB career: FAB roundel badge.
     next();
@@ -219,7 +219,7 @@ describe('Wave 19C identity emblems (happy-dom)', () => {
     expect(emblem()).toContain('/emblems/emblem_senta_a_pua.png');
     expect(fb.querySelectorAll('[data-role="fb-titlecard"]:not([hidden])')).toHaveLength(1);
     expect(fb.querySelector<HTMLDivElement>('[data-role="fb-titlecard"]')!.hidden).toBe(false);
-    expect(fb.querySelector('[data-role="fb-titlecard"]')!.textContent).toBe('SUFFOLK COUNTY ARMY AIR FIELD · 1944');
+    expect(fb.querySelector('[data-role="fb-titlecard"]')!.textContent).toBe('Suffolk · Agosto de 1944');
     expect(fb.querySelector<HTMLImageElement>('[data-role="fb-flag"]')!.hidden).toBe(false);
     expect(fb.querySelector<HTMLImageElement>('[data-role="fb-flag2"]')!.hidden).toBe(false);
     root.remove();
@@ -309,8 +309,8 @@ describe('Wave 19C identity emblems (happy-dom)', () => {
       '/emblems/flag_brazil_1944.png',
     );
     const pilot = root.querySelector('[data-role="debrief-pilot"]')!;
-    expect(pilot.textContent).toContain('TEN. RUI MOREIRA LIMA');
-    expect(pilot.textContent).toContain('PILOTOS RESTANTES: 6/6');
+    expect(pilot.textContent).toContain('Seu voo');
+    expect(pilot.textContent).toContain('Pilotos restantes: 6/6');
     expect(root.querySelector('[data-role="debrief-title"]')!.textContent).toBe('MISSÃO CUMPRIDA!');
 
     // Suffolk tutorial debrief reuses the same 60px Senta a Pua stamp + Brazil flag pilot badge.
@@ -327,7 +327,7 @@ describe('Wave 19C identity emblems (happy-dom)', () => {
       root.querySelector<HTMLImageElement>('[data-role="suffolk-debrief-flag"]')!.getAttribute('src'),
     ).toContain('/emblems/flag_brazil_1944.png');
     const suffolkPilot = root.querySelector('[data-role="suffolk-debrief-pilot"]')!;
-    expect(suffolkPilot.textContent).toContain('CAP. JOEL MIRANDA');
+    expect(suffolkPilot.textContent).toContain('Seu voo');
     expect(suffolkPilot.textContent).toContain('0 BAIXAS');
     root.remove();
   });
@@ -338,7 +338,7 @@ describe('Wave 19C identity emblems (happy-dom)', () => {
     const state = createInitialGameState();
     state.mission.screen = 'mission';
     state.mission.state = 'PROLOGUE_SUPPRESS_FLAK';
-    state.mission.stateLabel = 'Silenciar Flak';
+    state.mission.stateLabel = 'Canhões';
     const p = state.player;
     p.isOnGround = false;
     p.takeoffMode = false;
@@ -370,7 +370,7 @@ describe('Wave 19C identity emblems (happy-dom)', () => {
       '/emblems/emblem_fab_roundel.png',
     );
     const targetLabel = root.querySelector('.hud-target-label')!;
-    expect(targetLabel.textContent).toMatch(/^FLAK · /);
+    expect(targetLabel.textContent).toMatch(/^CANHÃO · /);
     expect(root.querySelector('.hud-target')!.classList.contains('is-visible')).toBe(true);
     expect(root.querySelector('.hud-target')!.classList.contains('is-label-suppressed')).toBe(false);
     expect(root.querySelector('.hud-gun-sight.is-visible')).toBeNull();
@@ -383,7 +383,7 @@ describe('Wave 19C identity emblems (happy-dom)', () => {
     combat.gunAim = selectGunAim(p, [{ id: 'flak:pro_flak_w', pos: west }]);
     hud.update(buildWorldRenderState(state, 1), buildPrologueHudOverlay(state, combat, flow, camera, 1280, 720, 0, false));
     expect(root.querySelector('.hud-target.is-visible')).toBeNull();
-    expect(root.querySelector('.hud-gun-sight.is-visible.is-aligned')?.textContent).toBe('FLAK');
+    expect(root.querySelector('.hud-gun-sight.is-visible.is-aligned')?.textContent).toBe('CANHÃO');
     root.remove();
   });
 
@@ -530,7 +530,7 @@ describe('Wave 19C identity emblems (happy-dom)', () => {
     expect(root.querySelector('[data-role="pause-subtitle"]')!.textContent).toContain('Prólogo');
     expect(root.querySelector('[data-role="pause-rules-title"]')!.textContent).toBe('OBJETIVOS DO PRÓLOGO');
     const prologueLines = root.querySelector('[data-role="pause-rules-lines"]')!.textContent ?? '';
-    expect(prologueLines).toContain('2 Flak');
+    expect(prologueLines).toContain('dois canhões');
     expect(prologueLines).toContain('caminhões');
     expect(prologueLines).toContain('depósito');
 

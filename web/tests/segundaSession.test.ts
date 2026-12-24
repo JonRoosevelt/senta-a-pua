@@ -80,11 +80,12 @@ function flyGate(run: ReturnType<typeof start>, agl: number, z: number = SEGUNDA
   const x = SEGUNDA_CONFIG.exit.x;
   const y = SEGUNDA_RAIL.groundY + FLIGHT_CONFIG.wheelHeight + agl;
   aimFrom(state, { x: x - 0.5, y, z }, { x, y, z });
-  const held = { ...input, pitch: 0.1, roll: -0.15, throttleDelta: -0.2, lookYaw: 0.3 };
+  const held = { ...input, pitch: 0, roll: -0.15, throttleDelta: -0.2, lookYaw: 0.3 };
   const expected = structuredClone(state.player);
   stepPlayerFlight(expected, held, FIXED_DT, { groundY: SEGUNDA_RAIL.groundY, assist: false, invincible: false });
   session.step(state, held, FIXED_DT);
   expect(state.player.pos.x).toBeGreaterThan(x);
+  expect(state.player.pos.y).toBe(y);
   expect(state.player).toMatchObject({
     pos: expected.pos, rotationDeg: expected.rotationDeg, velocity: expected.velocity,
     throttle: expected.throttle, speed: expected.speed, lookYawDeg: expected.lookYawDeg,
@@ -180,6 +181,7 @@ describe('Segunda first pass', () => {
     for (let shot = 0; shot < 4 && session.phase === 'intercept'; shot += 1) fireAcrossRail(run, 0);
     expect(session.phase).toBe('braking');
     expect(session.train.speed).toBeGreaterThan(0);
+    expect(session.radio?.key).toBe('hit');
     expect(session.requiredStops).toBe(0);
     flyGate(run, SEGUNDA_CONFIG.exit.minAgl + 10);
     expect(session.phase).toBe('braking');
@@ -206,6 +208,7 @@ describe('Segunda first pass', () => {
     expect(session.phase).toBe('intercept');
     expect(session.getGuidance(state.player)).toMatchObject({ trainId: 'west' });
 
+    state.player.pos.x = SEGUNDA_CONFIG.searchPos.x;
     const west = session.getTrainRenderSample(1, 'west');
     expect(west.speed).toBe(TRAIN.cruiseSpeed);
     expect(west.headS).toBeGreaterThan(SEGUNDA_WEST_TRAIN.startS);
@@ -214,29 +217,35 @@ describe('Segunda first pass', () => {
     strike(run, 'west');
     expect(session.westTrain.engineHealth).toBe(TRAIN.engineHealth - GUNS.bulletDamage);
     strike(run, 'west', 0, TRAIN.engineHealth);
+    expect(session.hitMarkerSec).toBe(GUNS.hitMarkerSec);
+    expect(session.radio).toMatchObject({ ...SEGUNDA_RADIO.east, key: 'east' });
     expect(session.phase).toBe('braking');
     expect(session.requiredStops).toBe(1);
+    expect(session.getGuidance(state.player)?.kind).toBe('departure');
     stepThroughBraking(run);
     expect(session.phase).toBe('departure');
     expect(session.requiredStops).toBe(2);
-    expect(session.radio?.key).toBe('stop');
+    expect(session.radio?.key).toBe('stop_east');
     const stopped = session.getTrainRenderSample(1);
     expect(stopped.speed).toBe(0);
     for (const car of TRAIN.cars) {
       expect(segundaCarPoseAt(car, stopped.headS, stopped.compression).s)
         .toBeGreaterThan(segundaCarPoseAt(car, before.headS, before.compression).s);
     }
-    flyGate(run, SEGUNDA_CONFIG.exit.minAgl - 1);
+    flyGate(run, SEGUNDA_CONFIG.exit.minAgl - 0.01);
     expect(session.getGuidance(state.player)?.kind).toBe('regain_exit');
     flyGate(run, SEGUNDA_CONFIG.exit.minAgl + 10, SEGUNDA_CONFIG.exit.z + SEGUNDA_CONFIG.exit.halfWidth + 1);
     expect(session.phase).toBe('departure');
     expect(session.getTrainRenderSample(1)).toEqual(stopped);
-    flyGate(run, SEGUNDA_CONFIG.exit.minAgl + 10);
+    flyGate(run, SEGUNDA_CONFIG.exit.minAgl);
     expect(session.phase).toBe('inbound');
     expect(session.getGuidance(state.player)?.pos).toEqual(PISA_BASE);
+    expect(session.getPisaTask(state.player)).toContain('Torre vermelha à esquerda');
+    state.player.pos.x = PISA_BASE.x - 400;
+    state.player.altitudeAgl = PISA_BASE.y;
+    state.player.speed = 300 / FLIGHT_CONFIG.hudMphScale;
+    expect(session.getPisaTask(state.player)).toBe('Mantenha cerca de 300 MPH');
     expect(session.atPisa).toBe(true);
-    expect(session.radio?.key).toBe('stop');
-    for (let t = 0; t < SEGUNDA_RADIO.stop.durationSec; t += FIXED_DT) session.step(state, input, FIXED_DT);
     expect(session.radio?.key).toBe('clearance');
   });
 
@@ -261,6 +270,29 @@ describe('Segunda first pass', () => {
     expect(session.radio).toMatchObject({ ...SEGUNDA_RADIO.clearance, key: 'clearance' });
   });
 
+  it.each([280, 290, 295, 300, 330])('gates the Pisa final call at %i MPH', mph => {
+    const { state, session, input } = start();
+    session.start(state, false, null, 'final');
+    state.player.speed = mph / FLIGHT_CONFIG.hudMphScale;
+    session.step(state, input, FIXED_DT);
+    expect(session.radio?.key).toBe(mph > 300 ? 'final' : mph >= 290 ? 'aligned' : undefined);
+  });
+
+  it.each(['lateral', 'bank', 'heading', 'speed'])('drops pending alignment on %s deviation', deviation => {
+    const { state, session, input } = start();
+    session.start(state, false, null, 'final');
+    const { player } = state;
+    session.step(state, input, FIXED_DT);
+    expect(session.radio?.key).toBe('aligned');
+    session.radio!.waitSec = 4;
+    if (deviation === 'lateral') player.pos.x += 12;
+    if (deviation === 'bank') player.rotationDeg.z = 24;
+    if (deviation === 'heading') player.rotationDeg.y = 25;
+    if (deviation === 'speed') player.speed = 330 / FLIGHT_CONFIG.hudMphScale;
+    session.step(state, input, FIXED_DT);
+    expect(session.radio?.key).toBe(deviation === 'speed' ? 'final' : undefined);
+  });
+
   it('calls for a go-around before the far threshold on a long level Pisa final', () => {
     const { state, session, input } = start();
     session.start(state, false, null, 'final');
@@ -276,7 +308,7 @@ describe('Segunda first pass', () => {
     player.altitudeAgl = 15;
     session.step(state, input, FIXED_DT);
     expect(session.phase).toBe('final');
-    expect(session.radio).toMatchObject({ ...SEGUNDA_RADIO.final, captionOnly: false });
+    expect(session.radio).toMatchObject({ ...SEGUNDA_RADIO.aligned, captionOnly: false });
     expect(session.getPisaTask(player)).toContain('Desça');
 
     player.pos.z = PISA_RUNWAY.center.z - PISA_RUNWAY.length / 2 + 100;

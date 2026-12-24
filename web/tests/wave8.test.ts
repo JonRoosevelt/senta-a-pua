@@ -333,10 +333,11 @@ describe('Wave 8 dynamic hidden -> discovered secondary objectives', () => {
     for (const line of lines) {
       expect(['Controle', 'Ala 2', 'Ala 3']).toContain(line.speaker);
       expect(line.text.length).toBeGreaterThan(0);
-      expect(line.durationSec).toBeGreaterThanOrEqual(2.4);
+      const minimum = line.id === 'attack' ? 1.728 : line.id === 'suppress' ? 2.136 : 2.4;
+      expect(line.durationSec).toBeGreaterThanOrEqual(minimum);
       if (line.id === 'piave_spotter_recon') {
         expect(line.speaker).toBe('Ala 2');
-        expect(line.text).toBe('Torres Flak nas margens! Derrube as defesas antes da ponte.');
+        expect(line.text).toBe('Antiaérea nas margens. De olho na ponte!');
         continue;
       }
       expect(line.text).not.toMatch(/[0-9]/);

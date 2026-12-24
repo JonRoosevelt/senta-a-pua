@@ -357,6 +357,7 @@ export interface HudOverlayData {
   maxHealth: number;
   radio: { speaker: string; text: string; remainingSec: number; durationSec: number } | null;
   replaceTaskWithRadio?: boolean;
+  compactReturn?: boolean;
   task: Pick<HudObjectiveRow, 'label' | 'detail'> | null;
   objectives: HudObjectiveRow[];
   primaryObjectives: HudObjectiveRow[];
@@ -944,7 +945,7 @@ export function buildHudOverlay(
     }
   }
 
-  const urgentLanding = returning && runwayReturn.phase !== 'final';
+  const urgentLanding = returning && runwayReturn.phase === 'go_around';
   const radio = !reconActive && flow.radio && !flow.radio.waitSec && (!urgentLanding || flow.radio.id !== 'return_to_base')
     ? {
         speaker: flow.radio.speaker,

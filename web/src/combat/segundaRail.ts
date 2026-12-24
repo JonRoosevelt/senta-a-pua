@@ -1,3 +1,5 @@
+export const segundaCanalX = (z: number) => -1100 + 135 * Math.sin(z / 240) + 52 * Math.cos(z / 104);
+
 const BEND = {
   s: 380,
   x: -300,

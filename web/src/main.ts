@@ -1,6 +1,7 @@
-import { waitingForSpeech } from './audio/radioQueue.ts';
+import { PROLOGUE_CONFIG } from './mission/prologueConfig.ts';
 import { SoundEngine } from './audio/soundEngine.ts';
 import { advancePiaveRadio } from './mission/missionFlow.ts';
+import { SEGUNDA_TRAIN, segundaCarPoseAt } from './combat/segundaTrain.ts';
 import { FixedTimestepClock } from './core/clock.ts';
 import {
   CONTROLLER_BRAND_STORAGE_KEY,
@@ -29,11 +30,10 @@ import {
   createInitialGameState,
   type SimulationHooks,
 } from './core/state.ts';
-import { DEBUG_GATE } from './debug/gate.ts';
+import { DEBUG_GATE, LAB_ACTIVE, PRIVATE_PREVIEW, SUZZARA_GYM } from './debug/gate.ts';
 import type { DebugHandle } from './debug/install.ts';
 import { FlightArrival } from './ui/flightArrival.ts';
 import { getChapter } from './mission/chapter.ts';
-import { isPrivatePreviewHost } from './mission/previewMissions.ts';
 import { createMissionSession, type MissionSession } from './mission/session.ts';
 import { PROLOGUE_LAYOUT, SUFFOLK_LAYOUT } from './world/theatreHeights.ts';
 import { CanopyOilVfx } from './world/canopyOilVfx.ts';
@@ -43,6 +43,7 @@ import { createBrowserStorageAdapter } from './platform/browserStorage.ts';
 import { TouchControls, isTouchDevice } from './platform/touchControls.ts';
 import { SaveManager } from './save/saveManager.ts';
 import { AssetLoader } from './render/assetLoader.ts';
+import { createFlightBlur } from './render/flightBlur.ts';
 import { ChaseCameraController } from './render/camera.ts';
 import {
   createGameRenderer,
@@ -63,8 +64,17 @@ import { buildSuffolkHudOverlay } from './ui/suffolkHud.ts';
 import { shouldResetCanopyOverlay } from './ui/canopyOverlayGuard.ts';
 import { AppScreens, type InputModeUi, type ScreenCallbacks } from './ui/screens.ts';
 import { PoValleyWorldScene } from './world/worldScene.ts';
+import { MemoryStorage } from './save/storage.ts';
 
-function boot(): void {
+async function boot(): Promise<void> {
+  const params = new URLSearchParams(location.search);
+  if (LAB_ACTIVE && !SUZZARA_GYM) {
+    return (await import('./debug/lab.ts')).startLab();
+  }
+  const exercise = SUZZARA_GYM ? await import('./debug/suzzaraGym.ts') : null;
+  const gymModule = DEBUG_GATE && params.get('debug') === '1' && params.get('gym') === '1'
+    ? await import('./debug/gym.ts') : null;
+  const mixer = gymModule ? gymModule.createMixer() : undefined;
   const canvas = document.getElementById('game-canvas') as HTMLCanvasElement | null;
   const hudRoot = document.getElementById('hud-root');
   const screensRoot = document.getElementById('screens-root');
@@ -75,6 +85,7 @@ function boot(): void {
 
   const rendererProfile = resolveRendererProfile();
   const renderer = createGameRenderer({ canvas, profile: rendererProfile });
+  const flightBlur = createFlightBlur(renderer, rendererProfile.mobile);
   const cameraController = new ChaseCameraController(
     Math.max(1, canvas.clientWidth || window.innerWidth) /
       Math.max(1, canvas.clientHeight || window.innerHeight),
@@ -102,6 +113,7 @@ function boot(): void {
   });
   const spotter = new SpotterReconController();
   const safeTipStorage: TipStorageLike | null = (() => {
+    if (gymModule || exercise) return null;
     try {
       return window.localStorage;
     } catch {
@@ -129,12 +141,13 @@ function boot(): void {
     },
   });
   const arrival = new FlightArrival(hudRoot, canvas);
-  const sound = new SoundEngine();
+  const sound = new SoundEngine(undefined, mixer?.connect);
   let contextLost = false;
   const canopyOil = new CanopyOilVfx(document.body);
 
   const state = createInitialGameState();
-  const saveManager = new SaveManager(createBrowserStorageAdapter());
+  const saveManager = new SaveManager(gymModule || exercise ? new MemoryStorage() : createBrowserStorageAdapter());
+  const gamepadUi = new GamepadUiTracker();
   let waitForMemoryPad = false;
   let memoryRevision = -1;
   const session: MissionSession = createMissionSession(state, {
@@ -150,10 +163,10 @@ function boot(): void {
       keyboard.waitForNeutralGamepad();
       buildWorldRenderState(state, 1, renderState, session.combat.shakeIntensity);
       syncAll(1, 0);
-      if (memory.start(world.scene, resume)) memoryRevision = session.segunda.revision;
+      if (memory.start(world.scene, resume, joelOnLeft)) memoryRevision = session.segunda.revision;
       else resume();
     },
-    previewMissions: __VERCEL_PREVIEW_BUILD__ && isPrivatePreviewHost(window.location),
+    previewMissions: PRIVATE_PREVIEW,
   });
   session.bootToMenu();
 
@@ -252,9 +265,16 @@ function boot(): void {
     }
   };
 
-  const syncSegundaCamera = (): void => {
+  const syncCameraTargets = (): void => {
+    cameraController.depot = state.mission.screen === 'mission' && session.isPrologueChapter() && session.prologue.phase === 'HANGAR_ATTACK'
+      ? session.prologue.combat.hangar.pos : null;
     const { segunda } = session;
-    cameraController.railView = segunda.phase === 'braking' ? 'braking' : segunda.searchTarget;
+    const braking = segunda.isRailFlight && !segunda.breakingEast ? segunda.brakingTrain : null;
+    const target = braking ?? segunda.searchTarget;
+    cameraController.railView = braking ? 'braking' : target;
+    cameraController.railSubject = target ? segundaCarPoseAt(
+      SEGUNDA_TRAIN.cars[braking ? 0 : 3], segunda.getTrainRenderSample(1, target).headS, 0, target,
+    ) : null;
   };
 
   const syncAll = (alpha: number, frameDt: number): void => {
@@ -266,7 +286,7 @@ function boot(): void {
           blendAlpha: spotter.getBlendAlpha(),
         }
       : null;
-    syncSegundaCamera();
+    syncCameraTargets();
     cameraController.update(renderState.player, frameDt, renderState.shakeIntensity, camOverride);
     syncChapterCombat(alpha);
   };
@@ -312,7 +332,7 @@ function boot(): void {
   const syncWorldTheatre = (): void => {
     cameraController.setSegundaFraming(state.mission.screen !== 'menu' && session.isSegundaChapter());
     if (state.mission.screen === 'menu') {
-      if (world.getTheatre() === 'segunda') world.setTheatre('piave');
+      if (!gymModule && world.getTheatre() === 'segunda') world.setTheatre('piave');
       return;
     }
     const theatre: TheatreId = getChapter(state);
@@ -335,7 +355,6 @@ function boot(): void {
   let radioChapter: ReturnType<typeof getChapter> | null = null;
   let lastRadio: typeof session.flow.radio | typeof session.prologue.flow.radio |
     typeof session.suffolk.flow.radio | typeof session.segunda.radio = null;
-  let blastRadio: typeof session.prologue.flow.radio = null;
   let recentRadio: { speaker: string; text: string }[] = [];
   let radioSegundaRevision = -1;
 
@@ -349,6 +368,7 @@ function boot(): void {
     hudRoot.classList.toggle('hud-segunda', segundaChapter);
     hudRoot.classList.toggle('hud-no-bombs', hideBombs);
     touch?.setBombAvailable(!hideBombs);
+    touch?.root.classList.toggle('fire-unavailable', segundaChapter && !session.segunda.fireAvailable);
     const flashbackActive = session.isFlashbackActive();
     const memoryActive = memory.active || segundaChapter && session.segunda.phase === 'memory';
     const prologueBlast = prologueChapter && session.prologue.isBlastPhase();
@@ -479,6 +499,7 @@ function boot(): void {
     session.segunda.suppressHeldInput();
   };
 
+  const joelOnLeft = () => session.segunda.formation.joelOnLeft(state.player);
   const memory = new SegundaMemory(document.body, keyboard, () => {
     resetInputs();
     keyboard.waitForNeutralGamepad();
@@ -513,10 +534,7 @@ function boot(): void {
       : chapter === 'suffolk' ? session.suffolk.flow.radio
       : chapter === 'segunda' ? session.segunda.radio : session.flow.radio;
     const flashback = session.isFlashbackActive();
-    if (!flashback) {
-      blastRadio = radio?.id === 'pro_hit_blind' ? session.prologue.flow.radio : null;
-    }
-    sound.syncRadio(flashback ? blastRadio : radio);
+    sound.syncRadio(radio);
     if (radio && !radio.waitSec && radio !== lastRadio) {
       recentRadio = [{ speaker: radio.speaker, text: radio.text }, ...recentRadio].slice(0, 4);
     }
@@ -524,8 +542,10 @@ function boot(): void {
     const ordnance =
       state.mission.screen === 'out_of_ordnance' ? session.getOrdnanceStatus() : null;
     screens.sync(state, session.getDebrief(), sound.isMuted, ordnance, inputModeUi(), {
+      prologueMiss: chapter === 'prologue' ? session.prologue.combat.missReason : undefined,
       flashbackActive: flashback,
-      blastRemainingSec: blastRadio?.remainingSec,
+      blastCue: session.prologue.isBlastPhase() && !radio?.waitSec
+        ? (radio ? 'hit' : 'metal') : undefined,
       suffolkDebrief: session.getSuffolkDebrief(),
       segundaDebrief: session.segundaDebrief,
       segundaMemoryReplay: chapter === 'segunda' && memory.ready && state.mission.checkpointId !== 'segunda_takeoff',
@@ -577,7 +597,7 @@ function boot(): void {
     microTips.dismissCurrent();
     syncWorldTheatre();
     buildWorldRenderState(state, 1, renderState, session.combat.shakeIntensity);
-    syncSegundaCamera();
+    syncCameraTargets();
     cameraController.snapToPlayer(renderState.player);
     if (session.isSuffolkChapter() || getChapter(state) === 'piave') touch?.syncThrottle();
     world.syncFromState(renderState, camera);
@@ -599,7 +619,7 @@ function boot(): void {
         keyboard.waitForNeutralGamepad();
         syncScreens();
         updateHud();
-      })) {
+      }, joelOnLeft)) {
         memoryRevision = session.segunda.revision;
         resetInputs();
         syncScreens();
@@ -651,6 +671,10 @@ function boot(): void {
       canopyOil.reset();
       const pending = state.mission.pendingCheckpointId;
       session.launchMission();
+      if (session.isPrologueChapter()) {
+        resetInputs();
+        keyboard.waitForNeutralGamepad();
+      }
       if (session.isSuffolkChapter()) resetSuffolkWorldState();
       snapView();
       if (state.mission.screen === 'mission' && (!pending || pending.endsWith('_briefing'))) {
@@ -756,17 +780,13 @@ function boot(): void {
     },
     onGetBriefingAudioTime: () => sound.getVoiceoverTimeSec(),
     onBriefingSlideChime: () => sound.playBriefingChime(),
-    waitForBlastAudio: dt => !!blastRadio && waitingForSpeech(blastRadio, dt),
-    isBlastRadioPlaying: () => sound.isBlastRadioPlaying,
-    onEndBlastRadio: () => {
-      blastRadio = null;
-      sound.syncRadio(null);
-    },
     onFlashbackComplete: () => {
       sound.stopVoiceover();
       sound.setBlastMuffle(false);
       canopyOil.reset();
-      session.completePrologueFlashback();
+      gamepadUi.sample(keyboard.getActiveGamepad());
+      if (suzzara) session.returnToMenu();
+      else session.completePrologueFlashback();
       resetInputs();
       snapView();
     },
@@ -788,6 +808,31 @@ function boot(): void {
     },
   };
   const screens = new AppScreens(screensRoot, screenCallbacks);
+
+  const suzzara = exercise?.installSuzzaraGym(session, screenCallbacks, resetPrologueWorldState, snapView);
+  gymModule?.bindVisibility(world.scene, camera);
+  const gym = gymModule?.installGym(session, {
+    pause: open => {
+      resetInputs();
+      touch?.syncThrottle();
+      keyboard.waitForNeutralGamepad();
+      sound.setPaused(open || state.mission.paused || memory.paused);
+    },
+    snap: () => {
+      memory.cancel();
+      sound.stopVoiceover();
+      sound.syncRadio(null);
+      sound.syncMusic(null);
+      sound.clearSegundaEffects(true);
+      sound.unlock();
+      endReconIfActive();
+      clock.reset();
+      applyModeVisuals();
+      snapView();
+    },
+    mist: enabled => world.setAtmosphereEnabled(enabled),
+    mix: mixer!.select,
+  });
 
   const startRecon = (force = false): boolean => {
     if (!spotter.trigger(force)) return false;
@@ -814,7 +859,11 @@ function boot(): void {
       }
       const suffolkSpawnRevision = session.suffolk.runwaySpawnRevision;
       const piaveSpawnRevision = session.piaveRunwaySpawnRevision;
-      session.step(dt, inputSource.sample(dt), startRecon);
+      const input = inputSource.sample(dt);
+      gym?.tick(input.fire);
+      const call = session.prologue.flow.radio;
+      if (call?.id === 'pro_hit_blind') call.playing = sound.isBlastRadioPlaying;
+      session.step(dt, input, startRecon);
       if (suffolkSpawnRevision !== session.suffolk.runwaySpawnRevision ||
           piaveSpawnRevision !== session.piaveRunwaySpawnRevision) {
         resetInputs();
@@ -828,7 +877,7 @@ function boot(): void {
       if (segundaTick) {
         if (leavingPisa && session.segunda.isRailFlight) arrival.start('rail');
         if (syncSegundaReset()) {
-          syncSegundaCamera();
+          syncCameraTargets();
           cameraController.snapToPlayer(state.player);
           resetInputs();
         } else if (!inMemory && session.segunda.phase !== 'memory') {
@@ -890,7 +939,6 @@ function boot(): void {
     syncScreens();
   }
 
-  const gamepadUi = new GamepadUiTracker();
   function handleGamepadUi(ui: GamepadUiActions): void {
     if (memory.active) {
       memory.gamepad(ui);
@@ -911,7 +959,7 @@ function boot(): void {
       }
       return;
     }
-    if (state.mission.screen === 'mission' && !state.mission.paused) return;
+    if (state.mission.screen === 'mission' && !state.mission.paused && !session.isFlashbackActive()) return;
     if (ui.navY !== 0) screens.handleGamepadNav(ui.navY);
     if (ui.confirm) {
       sound.unlock();
@@ -927,7 +975,7 @@ function boot(): void {
   window.addEventListener('pointercancel', () => resetInputs());
   window.addEventListener('touchcancel', () => resetInputs());
   document.addEventListener('visibilitychange', () => {
-    memory.suspend(document.hidden || contextLost);
+    memory.suspend(document.hidden || contextLost || !!gym?.choosing);
     if (document.visibilityState === 'hidden') {
       sound.syncMusic(null);
       resetInputs();
@@ -958,6 +1006,11 @@ function boot(): void {
       if (!event.repeat && (event.code === 'Escape' || event.code === 'KeyP')) {
         memory.gamepad({ cancel: event.code === 'Escape', pause: event.code === 'KeyP', navY: 0, confirm: false });
       }
+      return;
+    }
+    if (event.repeat && (event.code === 'Enter' || event.code === 'Space') &&
+        (screens.isCutsceneActive() || state.mission.screen === 'briefing')) {
+      event.preventDefault();
       return;
     }
     if (screens.isCutsceneActive() && !event.repeat) {
@@ -999,7 +1052,7 @@ function boot(): void {
   syncScreens();
   updateHud();
 
-  if (DEBUG_GATE) {
+  if (DEBUG_GATE && !suzzara) {
     hooks.onTriggerRecon = () => {
       if (state.mission.screen !== 'mission' || session.isSegundaChapter()) return false;
       return startRecon(true);
@@ -1009,6 +1062,7 @@ function boot(): void {
     void import('./debug/install.ts').then((mod) => {
       const handle = mod.installDebug({
         renderer,
+        hideOverlay: !!gym,
         state,
         hooks,
         snapCamera: () => {
@@ -1023,7 +1077,7 @@ function boot(): void {
         triggerPrologueBlast: () => world.triggerPrologueBlast(),
       });
       debugHandle = handle;
-      debugSelectorOpen = () => handle.isSelectorOpen();
+      debugSelectorOpen = () => gym?.choosing ?? handle.isSelectorOpen();
     });
   }
 
@@ -1070,12 +1124,17 @@ function boot(): void {
     const frameMs = Math.max(0, nowMs - lastRafTs);
     lastRafTs = nowMs;
 
+    if (gym?.returnedToMenu()) return;
+    if (suzzara?.choosing()) {
+      requestAnimationFrame(frame);
+      return;
+    }
     handleViewportChange(false);
     refreshGamepadState();
     const realDtSec = Math.min(frameMs / 1000, 0.1);
     const wasInMemory = memory.active;
     if (wasInMemory) {
-      memory.suspend(document.hidden || contextLost);
+      memory.suspend(document.hidden || contextLost || !!gym?.choosing);
       if (memory.paused) keyboard.sample(0);
       else memory.tick(realDtSec, inputMode, activeBrand(), state.mission.invertPitch);
     }
@@ -1084,7 +1143,7 @@ function boot(): void {
     if (waitForMemoryPad) {
       waitForMemoryPad = !!pad && (pad.buttons.some(button => button.pressed || button.value > 0.1) ||
         pad.axes.some(axis => Math.abs(axis) > 0.15));
-    } else if (!document.hidden && !contextLost && (uiActions.pause || uiActions.confirm || uiActions.cancel || uiActions.navY !== 0)) {
+    } else if (!gym?.choosing && !document.hidden && !contextLost && (uiActions.pause || uiActions.confirm || uiActions.cancel || uiActions.navY !== 0)) {
       handleGamepadUi(uiActions);
     }
 
@@ -1106,7 +1165,7 @@ function boot(): void {
     }
     lastObservedCheckpoint = checkpoint;
 
-    const paused =
+    const paused = gym?.choosing ||
       (state.mission.screen === 'mission' && state.mission.paused) ||
       state.mission.screen === 'out_of_ordnance';
     let alpha = 1;
@@ -1159,12 +1218,14 @@ function boot(): void {
       canopyOil.reset();
       if (!session.isFlashbackActive()) sound.setBlastMuffle(false);
     }
-    if (!paused && state.mission.screen === 'mission' && session.prologue.isBlastPhase()) {
+    if (!paused && state.mission.screen === 'mission' && session.prologue.isBlastPhase() && !session.prologue.flow.radio) {
       if (!canopyOil.isActive()) {
         canopyOil.trigger();
         sound.setBlastMuffle(true);
       }
-      canopyOil.seek(session.prologue.getBlastElapsedSec());
+      const { blastDurationSec, metalStrikeSec } = PROLOGUE_CONFIG;
+      const elapsed = session.prologue.getBlastElapsedSec() - metalStrikeSec;
+      canopyOil.seek(Math.max(0, elapsed) * blastDurationSec / (blastDurationSec - metalStrikeSec));
     }
     syncWorldTheatre();
     syncPrologueWorldTargets();
@@ -1173,11 +1234,12 @@ function boot(): void {
     buildWorldRenderState(state, alpha, renderState, session.combat.shakeIntensity);
     syncAll(alpha, frameDt);
     syncScreens();
-    screens.tickBriefing(realDtSec);
+    if (!gym?.choosing) screens.tickBriefing(realDtSec);
     updateHud(paused ? 0 : realDtSec);
     const betweenScenes = session.isSegundaChapter() && session.segunda.phase === 'memory';
-    if (state.mission.screen !== 'mission' || state.player.isDead || memory.active || betweenScenes ||
-        session.isFlashbackActive() || session.prologue.isBlastPhase() || spotter.isActive()) {
+    const liveFlight = state.mission.screen === 'mission' && !state.player.isDead && !memory.active && !betweenScenes &&
+      !session.isFlashbackActive() && !session.prologue.isBlastPhase() && !spotter.isActive();
+    if (!liveFlight) {
       arrival.clear();
       if (betweenScenes && !memory.active) canvas.style.opacity = '0';
     } else arrival.update(frameDt, paused || document.hidden || contextLost);
@@ -1210,9 +1272,13 @@ function boot(): void {
     }
     if (!contextLost && !memory.active) {
       const flightCamera = canopyOil.isActive() ? cameraController.pilotView(renderState.player) : camera;
-      renderer.render(world.scene, flightCamera);
+      const observer = gym?.camera(camera.aspect);
+      renderer.render(world.scene, observer ?? flightCamera);
+      if (liveFlight && !paused && !document.hidden && frameDt > 0 && state.mission.timeScale > 0) {
+        flightBlur(renderState.player.speed);
+      }
       const target = session.isSegundaChapter() && state.mission.screen === 'mission' ? session.segunda.searchTarget : null;
-      if (target && !paused && !document.hidden && !state.player.isDead) {
+      if (target && !observer && !paused && !document.hidden && !state.player.isDead) {
         if (frameMs > 100) session.segunda.clearLook();
         const bounds = canvas.getBoundingClientRect();
         const nodes = [
@@ -1244,7 +1310,7 @@ function boot(): void {
   const adminRoute =
     window.location.pathname === '/admin' || window.location.pathname === '/admin/' ||
     new URLSearchParams(window.location.search).get('admin') === '1';
-  if (adminRoute) void import('./ui/adminTuning.ts').then((mod) => mod.mountAdminTuning());
+  if (!gym && !suzzara && adminRoute) void import('./ui/adminTuning.ts').then((mod) => mod.mountAdminTuning());
 
   requestAnimationFrame(frame);
 }

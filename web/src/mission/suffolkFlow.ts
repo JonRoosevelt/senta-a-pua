@@ -64,6 +64,8 @@ function emptyCues(): Record<SuffolkRadioId, boolean> {
     suf_gunnery: false,
     suf_bombing: false,
     suf_clearance: false,
+    suf_final: false,
+    suf_go_around: false,
   };
 }
 
@@ -196,7 +198,7 @@ export function stepSuffolkFlow(
     flow.phase = next;
     flow.stateTimerSec = 0;
     flow.queuedRadio.length = 0;
-    if (next === 'CLEARANCE' || flow.radio === promotedRadio) flow.radio = null;
+    if (next === 'FINAL' || next === 'CLEARANCE' || flow.radio?.waitSec || flow.radio === promotedRadio) flow.radio = null;
     if (flow.banner?.title === 'Checkpoint') flow.banner = null;
     const banner = SUFFOLK_BANNERS[next];
     if (banner && banner.text.length > 0) showSuffolkBanner(flow, banner.title, banner.text);
@@ -252,7 +254,7 @@ export function stepSuffolkFlow(
       const ring = cfg.clearanceRing;
       if (dist3(inputs.playerX, inputs.playerY, inputs.playerZ, ring) <= cfg.ringPassRadius) {
         flow.clearancePassed = true;
-        const result = enter('FINAL');
+        const result = enter('FINAL', SUFFOLK_RADIO_LINES.suf_final);
         return { ...result, ringPassed: ring.id };
       }
       break;

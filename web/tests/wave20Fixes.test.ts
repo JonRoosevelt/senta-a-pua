@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { getBriefingSlides } from '../src/ui/briefingScript.ts';
 import { describe, expect, it, vi } from 'vitest';
 import { createInitialGameState, type GameState } from '../src/core/state.ts';
 import { setChapter } from '../src/mission/chapter.ts';
@@ -202,7 +203,7 @@ describe('Wave 20 QA-3 regression: debrief subtitle matches the active chapter',
     setChapter(state, 'prologue');
     screens.sync(state, sampleDebriefSummary(), false, null, null);
     expect(root.querySelector('[data-screen="debrief"] [data-role="debrief-subtitle"]')!.textContent).toBe(
-      'Prólogo: O Depósito de Suzzara · Março de 1945 — Frente ao norte de Pádua',
+      'Prólogo: O Depósito de Suzzara · 4 de março de 1945 · Suzzara',
     );
 
     setChapter(state, 'piave');
@@ -231,7 +232,7 @@ describe('Wave 20 QA-4 regression: briefing slide-1 progress dot is active', () 
     setChapter(state, chapter);
     screens.sync(state, null, false, null, null);
     const briefing = root.querySelector<HTMLElement>('[data-screen="briefing"]')!;
-    const count = chapter === 'piave' ? 4 : 3;
+    const count = getBriefingSlides(chapter).length;
     const dots = () => Array.from(briefing.querySelectorAll<HTMLElement>('[data-role="cutscene-dots"] .cutscene-dot'));
     expect(dots()).toHaveLength(count);
     // Slide 1: dot 0 active, none done, exactly one active dot.
@@ -265,7 +266,7 @@ describe('Wave 20 QA-4 regression: briefing slide-1 progress dot is active', () 
     // Move to slide 3 so a stale dot index would be visible after the chapter switch.
     briefing.querySelector<HTMLButtonElement>('[data-role="cutscene-next"]')!.click();
     briefing.querySelector<HTMLButtonElement>('[data-role="cutscene-next"]')!.click();
-    expect(briefing.querySelector('[data-role="cutscene-eyebrow"]')!.textContent).toContain('PRÓLOGO');
+    expect(briefing.querySelector('[data-role="cutscene-eyebrow"]')!.textContent).toBe('SUZZARA · 54ª MISSÃO');
 
     setChapter(state, 'suffolk');
     screens.sync(state, null, false, null, null);

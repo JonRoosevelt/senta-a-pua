@@ -34,13 +34,13 @@ interface NodeChildProcessSubset {
 const MANIFEST_RADIO_DURATIONS: Readonly<Record<string, number>> = {
   takeoff: 9.048,
   form_up: 2.89,
-  piave_spotter_recon: 4.757,
+  piave_spotter_recon: 2.88,
   navigate: 3.792,
   target_run: 2.73,
-  suppress: 4.248,
-  attack: 2.976,
+  suppress: 2.136,
+  attack: 1.728,
   first_hit: 3.37,
-  german_response: 7.152,
+  german_response: 2.904,
   egress: 4.104,
   return_to_base: 2.616,
   flak_cleared: 3.02,
@@ -149,7 +149,7 @@ describe('Wave 9 radio VO and SFX assets', () => {
     expect(flow.queuedRadio).toEqual([]);
     advancePiaveRadio(flow, 2.5);
     expect(flow.radio).toBe(cue);
-    expect(cue?.remainingSec).toBeCloseTo(2.51);
+    expect(cue?.remainingSec).toBeCloseTo(RADIO_LINES.spotterRecon.durationSec - 2.5);
   });
 
   it('fits the voiced Suffolk gate instruction into the clearance window', async () => {
@@ -180,7 +180,7 @@ describe('Wave 9 radio VO and SFX assets', () => {
       expect(line.durationSec).toBeGreaterThanOrEqual(actual);
       expect(line.durationSec).toBeLessThanOrEqual(actual + (line.id === 'return_to_base' ? 0.9 : 0.5));
     }
-    expect(totalBytes).toBe(737_697);
+    expect(totalBytes).toBe(652_689);
     expect(new Set(Object.values(RADIO_AUDIO_MANIFEST)).size).toBe(21);
   });
 
@@ -229,15 +229,18 @@ describe('Wave 9 radio VO and SFX assets', () => {
     const radioDir = new URL('../public/audio/radio/', import.meta.url);
     const radioFiles = fs.readdirSync(radioDir).filter((name) => name !== 'segunda');
     const segundaFiles = fs.readdirSync(new URL('segunda/', radioDir));
-    expect(radioFiles).toHaveLength(33);
+    expect(radioFiles).toHaveLength(35);
     const mappedUrls = Object.values(SEGUNDA_RADIO).map(cue => cue.audio.url);
-    expect(new Set(mappedUrls).size).toBe(12);
+    expect(new Set(mappedUrls).size).toBe(16);
     expect(segundaFiles.map(name => `/audio/radio/segunda/${name}`)).toEqual(expect.arrayContaining(mappedUrls));
     const towerUrls = Object.values(SEGUNDA_RADIO).filter(cue => cue.speaker === 'Controle').map(cue => cue.audio.url);
-    expect(towerUrls).toHaveLength(5);
-    expect(new Set(towerUrls).size).toBe(5);
-    const nicolaFiles = segundaFiles.filter(name => name.endsWith('-nicola-radio.mp3'));
-    expect(nicolaFiles.map(name => `/audio/radio/segunda/${name}`).sort()).toEqual(towerUrls.sort());
+    expect(towerUrls).toHaveLength(9);
+    expect(new Set(towerUrls).size).toBe(9);
+    const towerFiles = segundaFiles.filter(name =>
+      (name.endsWith('-nicola-radio.mp3') && name !== 'controle-stop-nicola-radio.mp3') ||
+      ['controle-hit.mp3', 'controle-stop-west.mp3', 'controle-stop-east.mp3',
+        'controle-east-radio.mp3', 'controle-aligned-radio.mp3'].includes(name));
+    expect(towerFiles.map(name => `/audio/radio/segunda/${name}`).sort()).toEqual(towerUrls.sort());
     for (const name of [...radioFiles, ...segundaFiles]) expect(name).not.toMatch(forbidden);
     for (const path of Object.values(RADIO_AUDIO_MANIFEST)) expect(path).not.toMatch(forbidden);
     for (const path of Object.values(SFX_AUDIO_MANIFEST)) expect(path).not.toMatch(forbidden);
