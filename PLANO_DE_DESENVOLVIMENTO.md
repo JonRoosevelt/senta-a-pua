@@ -328,6 +328,7 @@ Documentação: [`docs/PLANO_CHECKPOINTS.md`](./docs/PLANO_CHECKPOINTS.md) (arqu
 - [ ] **Ícone e splash screen:** branding do jogo com o avestruz "Senta a Pua!"
 - [ ] **Configurações:** resolução, fullscreen, qualidade gráfica
 - [ ] **Controles configuráveis:** teclado e suporte a gamepad/joystick
+  - [x] Suporte USB ao GameSir G7 SE no Chrome em Pausa → Controles. Detecção automática pelo Gamepad API e reconexão USB após autorização. Referência: `87d7107`.
 - [ ] **Página no itch.io:** distribuição gratuita para a comunidade
 - [ ] **README do projeto:** instruções de build, créditos, referências históricas
 - [ ] **Testes de performance:** framerate estável em hardware modesto
