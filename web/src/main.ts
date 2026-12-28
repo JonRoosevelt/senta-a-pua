@@ -831,7 +831,10 @@ async function boot(): Promise<void> {
       snapView();
     },
   };
-  const screens = new AppScreens(screensRoot, screenCallbacks);
+  const buildId = import.meta.env.DEV
+    ? 'desenvolvimento'
+    : new URL(import.meta.url).pathname.match(/\/index-([\w-]+)\.js$/)?.[1] ?? 'indisponível';
+  const screens = new AppScreens(screensRoot, screenCallbacks, buildId);
 
   const chapterGym = suzzaraExercise?.installSuzzaraGym(session, screenCallbacks, resetPrologueWorldState, snapView)
     ?? suffolkExercise?.installSuffolkGym(session, screenCallbacks, () => {

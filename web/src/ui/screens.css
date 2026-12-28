@@ -2678,6 +2678,19 @@
 
 .opening-panel[hidden] { display: none; }
 
+.menu-build {
+  position: fixed;
+  top: calc(10px + env(safe-area-inset-top));
+  right: calc(12px + env(safe-area-inset-right));
+  padding: 4px 7px;
+  border-radius: 3px;
+  background: #081f32e6;
+  font: 500 12px/1.3 ui-monospace, monospace;
+  letter-spacing: normal;
+  text-transform: none;
+  pointer-events: none;
+}
+
 .opening-label {
   display: flex;
   justify-content: center;

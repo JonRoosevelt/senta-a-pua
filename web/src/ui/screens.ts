@@ -389,7 +389,7 @@ export class AppScreens {
   private replay = false;
   private diaryElapsedSec: number | null = null;
 
-  constructor(root: HTMLElement, callbacks: ScreenCallbacks) {
+  constructor(root: HTMLElement, callbacks: ScreenCallbacks, buildId = 'indisponível') {
     this.callbacks = callbacks;
     root.classList.add('screens-root');
     root.innerHTML = '';
@@ -445,8 +445,10 @@ export class AppScreens {
         <div class="menu-notice" data-role="notice" hidden>Save inválido — use Novo Jogo.</div>
         <div class="menu-notice menu-notice--complete" data-role="complete-notice" hidden>Campanha concluída.</div>
         <div class="menu-footer" data-role="menu-footer"></div>
+        <small class="menu-build"></small>
       </div>`;
 
+    q(menu, '.menu-build').textContent = `Versão ${buildId}`;
     this.startButton = q<HTMLButtonElement>(menu, '[data-action="start"]');
     this.startButton.hidden = !callbacks.onStart;
     q(menu, '.menu-card').hidden = !this.startButton.hidden;
