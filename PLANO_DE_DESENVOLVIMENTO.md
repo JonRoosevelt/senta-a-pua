@@ -367,7 +367,11 @@ Documentação: [`docs/PLANO_CHECKPOINTS.md`](./docs/PLANO_CHECKPOINTS.md) (arqu
 - [x] Publicar a Ponte do Piave (`36ddcff`, `3547539`). Em 28/12/2026, a leitura pública confirmou os hashes SHA-256 de 25 arquivos, as rotas administrativas e de leitura da API, seis cabeçalhos de música e 14 caminhos excluídos em 404, sem conferência independente no navegador hospedado.
 - [x] Exibir o identificador da versão no menu principal (`0abe362`). O rótulo mostra o hash do pacote carregado apenas no menu principal, sem alterar a posição dos botões e sem aparecer na abertura, na seleção de missões ou no briefing.
 - [x] Verificar tipos, 1.009 testes em 88 arquivos, builds de produção (`Dijcx7Gd`) e QA (`D6y9EUrg`), ausência de vazamentos privados e 12 cenários locais de menu no Chromium em 1280 × 720, 844 × 390 e 640 × 320 com margens de segurança.
-- [ ] Conferir a versão exibida no menu principal em produção.
+- [x] Conferir a versão exibida no menu principal em produção (`Dijcx7Gd`).
+- [x] Refinar cenário, culling de fazendas e alvos em Suzzara e na Segunda Passagem (`cdb39b8`). Em Suzzara, o pátio intacto com sombras caiu de 1.523.925 para 1.145.999 triângulos no desktop e 1.154.498 no compacto (pico de 1.203.994 em curva contínua), com caminhos de fazenda conectados, vala estendida até as bordas, caminhões de seis rodas e canhões alinhados com fallback montado; na Segunda Passagem, a fileira norte e o pátio da igreja ganharam variedade sem quebrar a visibilidade de carga.
+- [x] Verificar a versão combinada com o suporte USB do GameSir G7 SE (`87d7107`, `cdb39b8`): análise de tipos sem erros, 1.018 testes em 89 arquivos, builds de produção (`B95wYeAD`, 198 arquivos) e QA (`BvQOPiTX`, 271 arquivos), 62 caminhos antigos excluídos e zero vazamentos privados.
+- [ ] Conferir a versão exibida no menu principal em produção (`B95wYeAD`) em navegador independente.
+- [ ] Repetir o pareamento físico do controle GameSir G7 SE no Chrome.
 - [ ] Ouvir a mixagem nos alto-falantes.
 - [ ] Repetir os pousos em celular físico.
 
@@ -404,4 +408,4 @@ A direção de arte do projeto segue o estilo **low-poly de alto contraste**:
 >
 > **Referências do Godot:** `e9fea17` (checkpoint do Piave), `74b039b` (reorganização) e `bba624b` (checkpoints para debug).
 >
-> **Navegador:** Verona–Ostiglia, abertura, trilha, Suzzara, vozes dos quatro capítulos, Suffolk (`37b4fd0`) e Piave (`36ddcff`, leitura pública de 25 arquivos) em produção. O identificador de versão no menu principal (`0abe362`) passou na análise de tipos, nos 1.009 testes, nos builds filtrados (`Dijcx7Gd`) e nos 12 testes locais de menu no Chromium. Faltam a conferência independente da versão no menu em produção, a escuta nos alto-falantes e os pousos em celular físico.
+> **Navegador:** Verona–Ostiglia, abertura, trilha, Suzzara, vozes dos quatro capítulos, Suffolk (`37b4fd0`), Piave (`36ddcff`), identificador de versão no menu (`0abe362`, `Dijcx7Gd`) e suporte USB ao GameSir G7 SE (`87d7107`) em produção. O passe visual de Suzzara e Segunda Passagem (`cdb39b8`) integrado sobre `ca0b458` passou na análise de tipos, nos 1.018 testes em 89 arquivos, nos builds filtrados (`B95wYeAD` / `BvQOPiTX`) e na varredura de vazamentos. Faltam a conferência independente da versão no menu em produção, o pareamento físico do GameSir G7 SE no Chrome, a escuta nos alto-falantes e os pousos em celular físico.
