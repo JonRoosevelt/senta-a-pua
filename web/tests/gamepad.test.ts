@@ -116,30 +116,41 @@ describe('detectControllerBrand', () => {
 });
 
 describe('getControlHints (localized pt-BR)', () => {
-  it('returns exact PlayStation strings', () => {
+  it('returns exact PlayStation strings (Analógico esquerdo/direito + D-pad throttle)', () => {
     const hints = getControlHints('gamepad', 'playstation');
     expect(hints.footer).toBe(
-      'L3 voar · R3 leme · R2/L2 manete · ✕ metralhar · ○/□ bomba · L1/R1 olhar · OPTIONS pausa',
+      'Analógico esquerdo voar · Analógico direito leme · R2/L2 ou ↑/↓ manete · ✕ metralhar · ○/□ bomba · L1/R1 olhar · OPTIONS pausa',
     );
     expect(hints.label).toBe('CONTROLE (PLAYSTATION)');
-    expect(hints.rows.map((r) => r.keys)).toEqual(['L3', 'R3', 'R2/L2', '✕', '○/□', 'L1/R1', 'OPTIONS']);
+    expect(hints.rows.map((r) => r.keys)).toEqual([
+      'Analógico esquerdo',
+      'Analógico direito',
+      'R2/L2 ou ↑/↓',
+      '✕',
+      '○/□',
+      'L1/R1',
+      'OPTIONS',
+    ]);
   });
 
-  it('returns exact Xbox strings (generic displays Xbox/standard layout)', () => {
-    const expected =
-      'LS voar · RS leme · RT/LT manete · A metralhar · B/X bomba · LB/RB olhar · MENU pausa';
-    expect(getControlHints('gamepad', 'xbox').footer).toBe(expected);
-    expect(getControlHints('gamepad', 'generic').footer).toBe(expected);
+  it('returns exact Xbox strings and positional generic standard strings', () => {
+    const expectedXbox =
+      'Analógico esquerdo voar · Analógico direito leme · RT/LT ou ↑/↓ manete · A metralhar · B/X bomba · LB/RB olhar · MENU pausa';
+    expect(getControlHints('gamepad', 'xbox').footer).toBe(expectedXbox);
     expect(getControlHints('gamepad', 'xbox').label).toBe('CONTROLE (XBOX)');
     expect(getControlHints('gamepad', 'xbox').rows.map((r) => r.keys)).toEqual([
-      'LS',
-      'RS',
-      'RT/LT',
+      'Analógico esquerdo',
+      'Analógico direito',
+      'RT/LT ou ↑/↓',
       'A',
       'B/X',
       'LB/RB',
       'MENU',
     ]);
+    const generic = getControlHints('gamepad', 'generic');
+    expect(generic.label).toBe('CONTROLE PADRÃO');
+    expect(generic.footer).toContain('Botão inferior metralhar');
+    expect(generic.footer).toContain('Botão direito/Botão esquerdo bomba');
   });
 
   it('returns exact Keyboard and Touch strings', () => {
@@ -164,9 +175,9 @@ describe('getControlHints (localized pt-BR)', () => {
       'CONTROLES: CONTROLE (XBOX) (DESCONECTADO)',
     );
     expect(inputModeButtonText('gamepad', 'generic', false, 2)).toBe(
-      'CONTROLES: CONTROLE (XBOX) (DESCONECTADO)',
+      'CONTROLES: CONTROLE PADRÃO (DESCONECTADO)',
     );
-    expect(inputModeLabel('gamepad', 'generic')).toBe('CONTROLE (XBOX)');
+    expect(inputModeLabel('gamepad', 'generic')).toBe('CONTROLE PADRÃO');
   });
 });
 
@@ -278,7 +289,7 @@ describe('GamepadUiTracker (edge-triggered menu actions)', () => {
     const tracker = new GamepadUiTracker();
     const held = makePad({ pressed: [9, 13] });
     expect(tracker.sample(held, 0.016)).toMatchObject({ pause: true, navY: 1 });
-    expect(tracker.sample(null, 0.016)).toEqual({ pause: false, confirm: false, cancel: false, navY: 0 });
+    expect(tracker.sample(null, 0.016)).toMatchObject({ pause: false, confirm: false, cancel: false, navX: 0, navY: 0 });
     // Reconnecting while Start is still held counts as a fresh edge.
     expect(tracker.sample(held, 0.016).pause).toBe(true);
   });
@@ -345,12 +356,12 @@ describe('PS/Xbox micro-tips', () => {
   it('adapts fire/bomb/takeoff copy per mode and brand', () => {
     expect(getMicroTipCopy('flakLock', 'gamepad', 'playstation')).toBe('ALVO NO CONE · SEGURE ✕');
     expect(getMicroTipCopy('flakLock', 'gamepad', 'xbox')).toBe('ALVO NO CONE · SEGURE A');
-    expect(getMicroTipCopy('flakLock', 'gamepad', 'generic')).toBe('ALVO NO CONE · SEGURE A');
+    expect(getMicroTipCopy('flakLock', 'gamepad', 'generic')).toBe('ALVO NO CONE · SEGURE BOTÃO INFERIOR');
     expect(getMicroTipCopy('bombLock', 'gamepad', 'playstation')).toBe('ALVO TRAVADO · TOQUE ○');
     expect(getMicroTipCopy('bombLock', 'gamepad', 'xbox')).toBe('ALVO TRAVADO · TOQUE B');
-    expect(getMicroTipCopy('bombLock', 'gamepad', 'generic')).toBe('ALVO TRAVADO · TOQUE B');
-    expect(getMicroTipCopy('takeoff', 'gamepad', 'playstation')).toBe('R2 ACELERA · L3 SOBE');
-    expect(getMicroTipCopy('takeoff', 'gamepad', 'xbox')).toBe('RT ACELERA · LS SOBE');
+    expect(getMicroTipCopy('bombLock', 'gamepad', 'generic')).toBe('ALVO TRAVADO · TOQUE BOTÃO DIREITO');
+    expect(getMicroTipCopy('takeoff', 'gamepad', 'playstation')).toBe('R2 ACELERA · ANALÓGICO ESQUERDO SOBE');
+    expect(getMicroTipCopy('takeoff', 'gamepad', 'xbox')).toBe('RT ACELERA · ANALÓGICO ESQUERDO SOBE');
 
     expect(getMicroTipCopy('flakLock', 'keyboard', 'generic')).toBe('ALVO NO CONE · SEGURE ESPAÇO');
     expect(getMicroTipCopy('bombLock', 'keyboard', 'generic')).toBe('SOLTE BOMBA (B)');

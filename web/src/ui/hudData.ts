@@ -26,7 +26,12 @@ import {
 import { bombReleaseState } from '../combat/weapons.ts';
 import { WORLD_CONFIG } from '../core/config.ts';
 import { wrapDegrees } from '../core/math.ts';
-import { getControlHints, type ControllerBrand, type InputMode } from '../core/input.ts';
+import {
+  getControlBindings,
+  type ControllerBrand,
+  type FlightControlScheme,
+  type InputMode,
+} from '../core/input.ts';
 import type { ActiveMicroTip } from '../core/spotterGuidance.ts';
 import type { GameState, MissionState } from '../core/state.ts';
 import { FLIGHT_CONFIG, hudSpeedMph } from '../flight/config.ts';
@@ -144,9 +149,12 @@ export function bombReleaseCommand(
   objective: string,
   mode: InputMode = 'keyboard',
   brand: ControllerBrand = 'generic',
+  scheme: FlightControlScheme = 'classic',
 ): string {
-  const binding = getControlHints(mode, brand).rows.find(({ action }) => action === 'Bomba')!.keys.split('/')[0];
-  return `${objective} · ${mode === 'touch' ? 'TOQUE' : 'PRESSIONE'} ${binding}`;
+  const binding = getControlBindings({ mode, brand, scheme }).tokens.bombShort;
+  if (mode === 'touch') return `${objective} · TOQUE ${binding}`;
+  if (mode === 'gamepad' && scheme === 'arcade') return `${objective} · APERTE ${binding.toUpperCase()}`;
+  return `${objective} · PRESSIONE ${binding.toUpperCase()}`;
 }
 
 export function bombReleaseReady(
@@ -405,6 +413,7 @@ export interface HudOverlayData {
 export interface HudBuildExtras {
   mode?: InputMode;
   brand?: ControllerBrand;
+  scheme?: FlightControlScheme;
   reconActive?: boolean;
   reconProgress?: number;
   realDtSec?: number;
@@ -955,7 +964,7 @@ export function buildHudOverlay(
         ...projectPoint(impact.pos, camera, width, height),
         onTarget: impact.onTarget,
         releaseCommand: flow.state === 'ATTACK_TARGET' && !bridgeDown && !state.mission.paused
-          ? bombReleaseCommand('PILAR', extras?.mode, extras?.brand) : null,
+          ? bombReleaseCommand('PILAR', extras?.mode, extras?.brand, extras?.scheme) : null,
         released: Boolean(activeBomb),
         timeSec: impact.timeSec,
         showImpactDiamond: !activeBomb,

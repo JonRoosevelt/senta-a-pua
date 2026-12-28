@@ -94,6 +94,7 @@ export function createNeutralGameSirPad(): GamepadLike & { id: string; connected
     id: GAMESIR_G7_SE_ID,
     connected: true,
     pendingInput: true,
+    mapping: 'standard',
     buttons: digitalMasks.map(() => ({ pressed: false, value: 0 })),
     axes: [0, 0, 0, 0],
   };
@@ -114,7 +115,7 @@ export function decodeGameSirInput(packet: DataView): (GamepadLike & { id: strin
     if (offset === 12 || offset === 16) return value === 0 ? 0 : -value;
     return value;
   });
-  return { id: GAMESIR_G7_SE_ID, connected: true, buttons, axes };
+  return { id: GAMESIR_G7_SE_ID, connected: true, mapping: 'standard', buttons, axes };
 }
 
 function identifyUsbController(device: UsbDevice | null | undefined): SupportedUsbController | null {
@@ -193,6 +194,7 @@ export function mountGameSirUsb(target: Window, options: GameSirUsbOptions = {})
   const button = target.document.createElement('button');
   button.type = 'button';
   button.className = 'screen-btn gamesir-usb-connect';
+  button.dataset.usbConnect = 'true';
   button.textContent = buttonText;
   button.title = buttonTitle;
   host.append(button);

@@ -1,4 +1,9 @@
-import type { ControllerBrand, InputMode } from './input.ts';
+import {
+  getControlBindings,
+  type ControllerBrand,
+  type FlightControlScheme,
+  type InputMode,
+} from './input.ts';
 import { clamp, smoothstep } from './math.ts';
 import type { MissionState, Vec3 } from './state.ts';
 
@@ -42,6 +47,7 @@ export interface MicroTipContext {
   lesson?: ActiveMicroTip | null;
   inputMode?: InputMode;
   controllerBrand?: ControllerBrand;
+  flightScheme?: FlightControlScheme;
 }
 
 export class SpotterReconController {
@@ -130,21 +136,23 @@ export function getMicroTipCopy(
   mode: InputMode = 'keyboard',
   brand: ControllerBrand = 'generic',
   pillarAttack = false,
+  scheme: FlightControlScheme = 'classic',
 ): string {
-  const ps = brand === 'playstation';
+  const { tokens } = getControlBindings({ mode, brand, scheme });
   switch (id) {
     case 'takeoff':
-      if (mode === 'touch') return 'DESLIZE MANETE E PUXE VOAR';
-      if (mode === 'gamepad') return ps ? 'R2 ACELERA · L3 SOBE' : 'RT ACELERA · LS SOBE';
-      return 'SHIFT ACELERA · S SOBE';
+      if (mode === 'touch') return `DESLIZE ${tokens.throttleUp} E PUXE ${tokens.pitchStick}`;
+      return `${tokens.throttleUp.toUpperCase()} ACELERA · ${tokens.pitchStick.toUpperCase()} SOBE`;
     case 'flakLock':
-      if (mode === 'touch') return 'ALVO NO CONE · SEGURE FOGO';
-      if (mode === 'gamepad') return ps ? 'ALVO NO CONE · SEGURE ✕' : 'ALVO NO CONE · SEGURE A';
-      return 'ALVO NO CONE · SEGURE ESPAÇO';
+      return `ALVO NO CONE · SEGURE ${tokens.fire.toUpperCase()}`;
     case 'bombLock':
-      if (mode === 'touch') return pillarAttack ? 'PILAR · TOQUE BOMBA' : 'ALVO TRAVADO · TOQUE BOMBA';
-      if (mode === 'gamepad') return ps ? 'ALVO TRAVADO · TOQUE ○' : 'ALVO TRAVADO · TOQUE B';
-      return 'SOLTE BOMBA (B)';
+      if (mode === 'touch') return pillarAttack ? `PILAR · TOQUE ${tokens.bombShort}` : `ALVO TRAVADO · TOQUE ${tokens.bombShort}`;
+      if (mode === 'gamepad') {
+        const prefix = scheme === 'arcade' && pillarAttack ? 'PILAR' : 'ALVO TRAVADO';
+        const verb = scheme === 'arcade' ? 'APERTE' : 'TOQUE';
+        return `${prefix} · ${verb} ${tokens.bombShort.toUpperCase()}`;
+      }
+      return `SOLTE BOMBA (${tokens.bombShort.toUpperCase()})`;
     default:
       return '';
   }
@@ -260,7 +268,13 @@ export class MicroTipsController {
     if (ctx.lesson?.id === this.activeId) return ctx.lesson;
     return {
       id: this.activeId,
-      text: getMicroTipCopy(this.activeId, mode, ctx.controllerBrand ?? 'generic', ctx.missionState === 'ATTACK_TARGET'),
+      text: getMicroTipCopy(
+        this.activeId,
+        mode,
+        ctx.controllerBrand ?? 'generic',
+        ctx.missionState === 'ATTACK_TARGET',
+        ctx.flightScheme ?? 'classic',
+      ),
     };
   }
 }

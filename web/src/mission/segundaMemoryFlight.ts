@@ -1,4 +1,10 @@
-import type { ControllerBrand, FlightInput, InputMode } from '../core/input.ts';
+import {
+  getControlBindings,
+  type ControllerBrand,
+  type FlightControlScheme,
+  type FlightInput,
+  type InputMode,
+} from '../core/input.ts';
 import { clamp, damp, DEG_TO_RAD, RAD_TO_DEG, wrapDegrees } from '../core/math.ts';
 import { createInitialGameState } from '../core/state.ts';
 import { FLIGHT_CONFIG } from '../flight/config.ts';
@@ -75,7 +81,7 @@ export class SegundaMemoryFlight {
     return this.phase === 'choose' ? 'choose' : null;
   }
 
-  hint(mode: InputMode, brand: ControllerBrand = 'generic'): string {
+  hint(mode: InputMode, brand: ControllerBrand = 'generic', scheme: FlightControlScheme = 'classic'): string {
     if (!this.canSteer) return '';
     if ((this.phase === 'alongside' && this.passRequested) || (this.phase === 'pass' && !this.level)) return 'Nivele as asas.';
     if (this.planes.ramos.speed < FLIGHT_CONFIG.liftFullSpeed) return 'Acelere para ganhar sustentação.';
@@ -89,8 +95,8 @@ export class SegundaMemoryFlight {
     if (this.phase === 'pass') {
       if (!specific) return 'Acelere para passar.';
       if (mode === 'touch') return 'Toque acima da manete.';
-      if (mode === 'keyboard') return 'Acelere (Shift).';
-      return brand === 'playstation' ? 'Acelere (R2).' : 'Acelere (RT).';
+      const throttleUp = getControlBindings({ mode, brand, scheme }).tokens.throttleUp;
+      return `Acelere (${throttleUp}).`;
     }
     if (this.phase === 'choose') {
       if (!this.turnReady) return 'Centralize o manche.';

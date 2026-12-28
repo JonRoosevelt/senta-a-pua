@@ -108,7 +108,7 @@ describe('mission selection', () => {
     ui.click(open);
     const picker = ui.root.querySelector<HTMLElement>('[data-screen="missions"]')!;
     expect(picker.hidden).toBe(false);
-    expect(document.activeElement?.textContent).toBe('Missões');
+    expect(document.activeElement).toBe(ui.button('[data-chapter="prologue"]'));
     expect(picker.querySelectorAll('[data-action="select-chapter"]')).toHaveLength(1);
     expect(picker.querySelectorAll('.mission-entry-locked')).toHaveLength(3);
     expect(picker.innerHTML).not.toMatch(/Suffolk|Piave|Segunda Passagem|Long Island|Vêneto|Pisa|<img/i);

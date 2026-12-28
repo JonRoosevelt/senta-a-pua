@@ -360,6 +360,7 @@ describe('December campaign entry and replay', () => {
     expect(ui.root.querySelector('[data-role="pause-instruction"]')?.textContent)
       .toBe('Procure a fumaça a oeste do canal. Mantenha a carga à vista.');
     ui.click('restart-checkpoint');
+    ui.click('confirm-accept');
     expect(session.segunda.train.headS).toBe(wreckStation);
     expect(session.segunda.westTrain.headS).toBe(SEGUNDA_WEST_TRAIN.startS);
     expect(state.player.ammo).toBe(state.player.maxAmmo - WEAPONS_CONFIG.roundsPerVolley);

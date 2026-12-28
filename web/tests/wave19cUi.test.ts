@@ -429,10 +429,11 @@ describe('Wave 19C identity emblems (happy-dom)', () => {
     screens.sync(state, null, false, null, touch, { pauseDetails: { ...overlay, recentRadio: [] } });
     expect(root.querySelector('[data-role="pause-rules-lines"]')?.textContent).toContain(recovery);
     root.querySelector<HTMLButtonElement>('[aria-controls="pause-controls"]')!.click();
-    const controls = root.querySelector<HTMLElement>('#pause-controls')!;
-    expect(controls.hidden).toBe(false);
-    expect(controls.textContent).toContain('Ponha o losango no círculo');
-    expect(controls.textContent).toContain('Pausa · II');
+    const settings = root.querySelector<HTMLElement>('[data-screen="settings"]')!;
+    expect(settings.hidden).toBe(false);
+    expect(settings.textContent).toContain('Ponha o losango no círculo');
+    expect(settings.textContent).toContain('Pausar');
+    expect(settings.textContent).toContain('II');
     root.remove();
   });
 
@@ -456,17 +457,19 @@ describe('Wave 19C identity emblems (happy-dom)', () => {
     state.mission.screen = 'mission';
     state.mission.paused = true;
     sync(true);
-    const legend = root.querySelector('[data-role="pause-legend"]')!;
     root.querySelector<HTMLButtonElement>('[aria-controls="pause-controls"]')!.click();
-    expect(legend.textContent).toContain('Pausa · MENU');
+    const settings = root.querySelector<HTMLElement>('[data-screen="settings"]')!;
+    expect(settings.hidden).toBe(false);
+    expect(settings.textContent).toContain('MENU');
     sync(false);
-    expect(legend.textContent).toContain('Controle desconectado');
-    expect(legend.textContent).toContain('Pausa · Esc');
-    expect(legend.textContent).not.toContain('Pausa · MENU');
+    expect(settings.textContent).toContain('Controle desconectado');
+    // Close settings back to pause root to verify single DOM focus on pause navigation.
+    root.querySelector<HTMLButtonElement>('[data-action="settings-back"]')!.click();
 
     screens.handleGamepadNav(1);
     expect(root.querySelector('.is-gamepad-focus')).toBe(document.activeElement);
     const radioTab = root.querySelector<HTMLButtonElement>('[aria-controls="pause-radio"]')!;
+    screens.onMenuDeviceChange('keyboard');
     radioTab.focus();
     expect(document.activeElement).toBe(radioTab);
     expect(root.querySelector('.is-gamepad-focus')).toBeNull();
@@ -590,11 +593,20 @@ describe('Wave 19C identity emblems (happy-dom)', () => {
     expect(root.querySelector('[data-role="pause-task"]')?.textContent).toBe('Localizar a ponte');
     expect(root.querySelector('[data-role="pause-targets"]')?.childElementCount).toBe(0);
     controls.click();
-    expect(controls.getAttribute('aria-expanded')).toBe('true');
-    expect(root.querySelector('#pause-controls')?.textContent).toContain('Pausa · II');
+    const settingsScreen = root.querySelector<HTMLElement>('[data-screen="settings"]')!;
+    expect(settingsScreen.hidden).toBe(false);
+    expect(settingsScreen.textContent).toContain('Pausar');
+    expect(settingsScreen.textContent).toContain('II');
+    expect(screens.handleGamepadCancel()).toBe(true);
+    expect(settingsScreen.hidden).toBe(true);
+    expect(document.activeElement).toBe(controls);
     radio.focus();
     expect(screens.handleGamepadConfirm()).toBe(true);
     expect(root.querySelector('#pause-radio')?.textContent).toBe('Controle: Mantenha o rumo.');
+    // Back closes deepest open panel (#pause-radio) first, then resumes from pause root.
+    expect(screens.handleGamepadCancel()).toBe(true);
+    expect(root.querySelector<HTMLElement>('#pause-radio')!.hidden).toBe(true);
+    expect(callbacks.onResume).not.toHaveBeenCalled();
     expect(screens.handleGamepadCancel()).toBe(true);
     expect(callbacks.onResume).toHaveBeenCalledOnce();
 

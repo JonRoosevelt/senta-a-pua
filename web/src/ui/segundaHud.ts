@@ -1,6 +1,11 @@
 import type { PerspectiveCamera } from 'three';
 import { WORLD_CONFIG } from '../core/config.ts';
-import { getControlHints, type ControllerBrand, type InputMode } from '../core/input.ts';
+import {
+  getControlHints,
+  type ControllerBrand,
+  type FlightControlScheme,
+  type InputMode,
+} from '../core/input.ts';
 import { RAD_TO_DEG, distVec3 } from '../core/math.ts';
 import type { GameState } from '../core/state.ts';
 import { FLIGHT_CONFIG, hudSpeedMph } from '../flight/config.ts';
@@ -56,6 +61,7 @@ export function buildSegundaHudOverlay(
   muted: boolean,
   mode: InputMode,
   brand: ControllerBrand,
+  scheme: FlightControlScheme = 'classic',
 ): HudOverlayData {
   const { player, mission } = state;
   const guidance = session.getGuidance(player);
@@ -141,7 +147,7 @@ export function buildSegundaHudOverlay(
         { id: 'stop', label: discoveredAll ? 'Locomotivas paradas' : SEGUNDA_COPY.intercept, done: stopped, detail: progress },
         ...(discoveredAll ? [{ id: 'exit', label: SEGUNDA_COPY.departure, done: session.atPisa, detail: '' }] : []),
       ];
-  const fireKey = getControlHints(mode, brand).rows.find(({ action }) => action === 'Metralhar')?.keys ?? 'FOGO';
+  const fireKey = getControlHints(mode, brand, scheme).rows.find(({ action }) => action === 'Metralhar')?.keys ?? 'FOGO';
   const radio = session.radio;
   const playerHit = !session.atPisa && !mission.paused && !player.isDead ? session.defenses?.playerHit : null;
   const order = radio?.key === 'hit' || radio?.key === 'stop' || radio?.key === 'stop_east';

@@ -2,11 +2,17 @@ import { CAST } from '../audio/characters.ts';
 import { getTimedCaption, SEGUNDA_DIARY } from '../audio/segundaAudio.ts';
 import type { OrdnanceStatus } from '../combat/ordnance.ts';
 import {
+  getControlBindings,
   getControlHints,
-  inputModeButtonText,
+  getMenuPrompt,
+  getOpeningPrompt,
   type ControllerBrand,
+  type FlightControlScheme,
+  type GamepadLike,
   type InputMode,
+  type MenuInputDevice,
 } from '../core/input.ts';
+import { ControlsSettingsView } from './controlsView.ts';
 import type { GameState } from '../core/state.ts';
 import { DEBUG_GATE } from '../debug/gate.ts';
 import { CAMPAIGN_ORDER, getMissionDefById, isChapterId, type ChapterId } from '../mission/catalog.ts';
@@ -72,7 +78,11 @@ export interface ScreenCallbacks {
   onPauseMenu: () => void;
   onRewindCheckpoint: () => void;
   onRestartMission: () => void;
-  onToggleInputMode: () => void;
+  onToggleInputMode?: () => void;
+  onApplyControls?: (next: { scheme: FlightControlScheme; invertPitch: boolean; restoreDefaults?: boolean }) => void;
+  onRestoreDefaultControls?: () => void;
+  onScreenTransition?: () => void;
+  onSettingsVisibilityChange?: (open: boolean) => void;
   onPreloadBriefingAudio?: (url: string) => void;
   onPlayBriefingAudio?: (
     url: string,
@@ -121,6 +131,10 @@ export interface InputModeUi {
   brand: ControllerBrand;
   connected: boolean;
   available: InputMode[];
+  scheme?: FlightControlScheme;
+  recognizedMapping?: boolean;
+  menuDevice?: MenuInputDevice;
+  disconnectPauseNotice?: boolean;
 }
 
 const DEFAULT_INPUT_MODE_UI: InputModeUi = {
@@ -128,11 +142,16 @@ const DEFAULT_INPUT_MODE_UI: InputModeUi = {
   brand: 'generic',
   connected: false,
   available: ['keyboard', 'gamepad'],
+  scheme: 'classic',
+  recognizedMapping: true,
+  menuDevice: 'keyboard',
+  disconnectPauseNotice: false,
 };
 
 type ScreenName =
   | 'menu'
   | 'missions'
+  | 'settings'
   | 'briefing'
   | 'flashback'
   | 'debrief'
@@ -268,7 +287,7 @@ function name_farewell(farewellActive: boolean, screen: GameState['mission']['sc
 }
 
 function modeKey(ui: InputModeUi): string {
-  return `${ui.mode}|${ui.preferredMode}|${ui.brand}|${ui.connected ? 'on' : 'off'}|${ui.available.join(',')}`;
+  return `${ui.mode}|${ui.preferredMode}|${ui.brand}|${ui.connected ? 'on' : 'off'}|${ui.scheme ?? 'classic'}|${ui.recognizedMapping === false ? 'unrec' : 'std'}|${ui.menuDevice ?? ui.mode}|${ui.disconnectPauseNotice ? 'disc' : ''}|${ui.available.join(',')}`;
 }
 
 const SEGUNDA_CHECKPOINT_WRITE_WARNING = 'Não foi possível salvar o checkpoint atual. Continuar usa o último checkpoint salvo.';
@@ -342,11 +361,29 @@ export class AppScreens {
   private readonly ordnanceAmmoEl: HTMLSpanElement;
   private readonly ordnanceBombsEl: HTMLSpanElement;
   private readonly ordnanceTextEl: HTMLDivElement;
-  private readonly menuInputModeBtn: HTMLButtonElement;
-  private readonly pauseInputModeBtn: HTMLButtonElement;
+  private readonly root: HTMLElement;
+  private readonly controlsView: ControlsSettingsView;
+  private readonly confirmDialogEl: HTMLDivElement;
+  private readonly confirmTitleEl: HTMLHeadingElement;
+  private readonly confirmBodyEl: HTMLParagraphElement;
+  private readonly confirmCancelBtn: HTMLButtonElement;
+  private readonly confirmAcceptBtn: HTMLButtonElement;
+  private readonly confirmPromptEl: HTMLDivElement;
+  private readonly menuSettingsBtn: HTMLButtonElement;
   private readonly startButton: HTMLButtonElement;
   private readonly menuFooterEl: HTMLDivElement;
-  private readonly pauseLegendEl: HTMLDivElement;
+  private readonly menuPromptEl: HTMLDivElement;
+  private readonly missionsPromptEl: HTMLDivElement;
+  private readonly briefingCardPromptEl: HTMLDivElement;
+  private readonly cutscenePromptEl: HTMLDivElement;
+  private readonly flashbackPromptEl: HTMLDivElement;
+  private readonly debriefPromptEl: HTMLDivElement;
+  private readonly suffolkDebriefPromptEl: HTMLDivElement;
+  private readonly gameoverPromptEl: HTMLDivElement;
+  private readonly ordnancePromptEl: HTMLDivElement;
+  private readonly farewellPromptEl: HTMLDivElement;
+  private readonly pausePromptEl: HTMLDivElement;
+  private readonly pauseDisconnectEl: HTMLDivElement;
   private readonly pauseInstructionEl: HTMLParagraphElement;
   private readonly pauseTaskEl: HTMLParagraphElement;
   private readonly pauseObjectivesEl: HTMLUListElement;
@@ -356,9 +393,21 @@ export class AppScreens {
   private readonly soundToggleEl: HTMLButtonElement;
   private readonly invertToggleEl: HTMLButtonElement;
 
-  private focusIndex = -1;
-  private focusList: HTMLElement[] = [];
   private active: ScreenName | null = null;
+  private settingsOrigin: 'menu' | 'pause' | null = null;
+  private settingsOpener: HTMLElement | null = null;
+  private confirmCallback: (() => void) | null = null;
+  private confirmOpener: HTMLElement | null = null;
+  private lastValidFocus = new Map<string, HTMLElement>();
+  private lastModeUi: InputModeUi = { ...DEFAULT_INPUT_MODE_UI };
+  private lastMuted = false;
+  private lastInvertPitch = false;
+  private lastPauseInstruction = '';
+  private hasValidSave = false;
+  private pauseHasLossRisk = true;
+  private focusedElement: HTMLElement | null = null;
+  private hoveredButton: HTMLElement | null = null;
+  private pointerTarget: HTMLElement | null = null;
   private lastKey = '';
   private farewellActive = false;
   private briefingMode: BriefingViewMode = 'cutscene';
@@ -390,6 +439,7 @@ export class AppScreens {
   private diaryElapsedSec: number | null = null;
 
   constructor(root: HTMLElement, callbacks: ScreenCallbacks, buildId = 'indisponível') {
+    this.root = root;
     this.callbacks = callbacks;
     root.classList.add('screens-root');
     root.innerHTML = '';
@@ -397,10 +447,48 @@ export class AppScreens {
     this.blastCaptionEl.hidden = true;
     root.append(this.blastCaptionEl);
     root.addEventListener('focusin', (event) => {
-      if (event.target !== this.focusList[this.focusIndex]) this.clearGamepadFocus();
+      const target = event.target as HTMLElement | null;
+      if (target && this.active && (this.screens[this.active].contains(target) || this.confirmDialogEl.contains(target))) {
+        this.focusedElement = target;
+        if (!this.isConfirmDialogOpen()) {
+          this.lastValidFocus.set(this.focusBucketKey(), target);
+        }
+      }
+      if (this.lastModeUi.menuDevice !== 'gamepad') {
+        this.clearGamepadFocusClass();
+      } else if (target) {
+        this.paintSingleGamepadFocus(target);
+      }
     });
     root.addEventListener('focusout', (event) => {
-      if (!root.contains(event.relatedTarget as Node | null)) this.clearGamepadFocus();
+      if (!root.contains(event.relatedTarget as Node | null)) {
+        this.focusedElement = null;
+        this.clearGamepadFocusClass();
+      }
+    });
+    root.addEventListener('pointerover', (event) => {
+      if (event.pointerType === 'touch') return;
+      const target = (event.target as HTMLElement | null)?.closest<HTMLElement>(
+        'button[data-action], [data-pause-focus], [data-usb-connect]',
+      );
+      if (target && target.closest('[hidden]') === null && !target.matches(':disabled')) {
+        this.pointerTarget = target;
+        if (this.lastModeUi.menuDevice !== 'gamepad') {
+          this.hoveredButton = target;
+          if (this.lastModeUi.menuDevice === 'mouse') {
+            this.clearGamepadFocusClass();
+          }
+        }
+      }
+    });
+    root.addEventListener('pointerout', (event) => {
+      const related = event.relatedTarget as Node | null;
+      if (this.pointerTarget && (!related || !this.pointerTarget.contains(related))) {
+        this.pointerTarget = null;
+      }
+      if (this.hoveredButton && (!related || !this.hoveredButton.contains(related))) {
+        this.hoveredButton = null;
+      }
     });
 
     // Static default copy is Piave (Mission 1); chapter-specific views overwrite it via applyChapterView.
@@ -439,12 +527,13 @@ export class AppScreens {
           <button type="button" class="screen-btn screen-btn--primary" data-action="continue">CONTINUAR</button>
           <button type="button" class="screen-btn" data-action="new-game">NOVO JOGO</button>
           <button type="button" class="screen-btn" data-action="open-missions">MISSÕES</button>
-          <button type="button" class="screen-btn screen-btn--mode" data-action="toggle-input-mode" data-role="menu-input-mode">CONTROLES: TECLADO</button>
+          <button type="button" class="screen-btn" data-action="open-settings" data-role="menu-settings">CONFIGURAÇÕES</button>
           <button type="button" class="screen-btn" data-action="quit">SAIR DO JOGO</button>
         </div>
         <div class="menu-notice" data-role="notice" hidden>Save inválido — use Novo Jogo.</div>
         <div class="menu-notice menu-notice--complete" data-role="complete-notice" hidden>Campanha concluída.</div>
         <div class="menu-footer" data-role="menu-footer"></div>
+        <div class="screen-prompt-bar" data-role="menu-prompt" aria-live="polite"></div>
         <small class="menu-build"></small>
       </div>`;
 
@@ -463,7 +552,8 @@ export class AppScreens {
           <button type="button" class="screen-btn" data-action="close-missions" aria-label="Voltar ao menu principal">VOLTAR</button>
         </header>
         <p>Voe missões avulsas. <span data-role="mission-unlock-hint">Conclua a última missão liberada para abrir a próxima. </span>Para jogar a campanha, use Novo Jogo ou Continuar.</p>
-        <ul class="missions-list" data-role="missions-list"></ul>
+        <ul class="missions-list" data-role="missions-list" data-nav-layout="grid"></ul>
+        <div class="screen-prompt-bar" data-role="missions-prompt" aria-live="polite"></div>
       </section>`;
 
     // Briefing (4-slide illustrated cutscene + compact ORDEM DE OPERAÇÃO card)
@@ -495,7 +585,7 @@ export class AppScreens {
             <span class="cutscene-dot"></span>
             <span class="cutscene-dot"></span>
           </div>
-          <div class="cutscene-controls">
+          <div class="cutscene-controls" data-nav-layout="row">
             <button type="button" class="cutscene-ctrl-btn cutscene-ctrl-btn--audio" data-action="cutscene-retry-audio" data-role="cutscene-audio-prompt" hidden>TOQUE PARA OUVIR</button>
             <button type="button" class="cutscene-ctrl-btn" data-action="piave-pause" hidden>PAUSAR</button>
             <button type="button" class="cutscene-ctrl-btn" data-action="toggle-sound" data-role="cutscene-sound">SOM: LIGADO</button>
@@ -506,11 +596,12 @@ export class AppScreens {
         <div class="cutscene-stamp" data-role="cutscene-stamp" hidden></div>
         <div class="cutscene-bottom">
           <div class="cutscene-caption" data-role="cutscene-caption" aria-live="polite"></div>
-          <div class="cutscene-bottom-actions cutscene-briefing-actions">
+          <div class="cutscene-bottom-actions cutscene-briefing-actions" data-nav-layout="row">
             <p class="cutscene-pause-hint" data-role="cutscene-pause-hint" hidden></p>
             <button type="button" class="screen-btn cutscene-next-btn" data-action="cutscene-next" data-role="cutscene-next">PRÓXIMO</button>
             <button type="button" class="screen-btn screen-btn--primary cutscene-launch-btn" data-action="launch" data-role="cutscene-launch" hidden>DECOLAR</button>
           </div>
+          <div class="screen-prompt-bar cutscene-prompt-bar" data-role="cutscene-prompt" aria-live="polite"></div>
         </div>
       </div>
       <div class="screen-card briefing-card briefing-card--compact" data-role="briefing-card" hidden>
@@ -555,11 +646,12 @@ export class AppScreens {
             <p class="briefing-pilot-line" data-role="segunda-launch-status" role="status" hidden></p>
           </div>
           <div class="briefing-save-warning" role="alert" hidden></div>
-          <div class="screen-btn-row briefing-btn-row">
+          <div class="screen-btn-row briefing-btn-row" data-nav-layout="row">
             <button type="button" class="screen-btn screen-btn--primary" data-action="launch">DECOLAR</button>
             <button type="button" class="screen-btn" data-action="replay-briefing">REVER BRIEFING</button>
             <button type="button" class="screen-btn" data-action="back">MENU PRINCIPAL</button>
           </div>
+          <div class="screen-prompt-bar" data-role="briefing-card-prompt" aria-live="polite"></div>
         </div>
         <div class="suzzara-summary" hidden>
           <img alt="${SUZZARA_MAP.imageAlt}" />
@@ -597,7 +689,8 @@ export class AppScreens {
           <div class="debrief-table" data-role="debrief-table"></div>
           <div class="debrief-result" data-role="debrief-result"></div>
           <p class="debrief-result" data-role="segunda-launch-status" role="status" hidden></p>
-          <div class="screen-btn-row" data-role="debrief-actions"></div>
+          <div class="screen-btn-row" data-role="debrief-actions" data-nav-layout="row"></div>
+          <div class="screen-prompt-bar" data-role="debrief-prompt" aria-live="polite"></div>
         </div>
         <div class="segunda-diary-panel" hidden>
           <img class="illustrated-card-art" data-role="segunda-diary" alt="Diário de Roberto Pessoa Ramos, 12ª missão, 10 de dezembro de 1944. Asa direita atingida." decoding="async" hidden />
@@ -637,9 +730,10 @@ export class AppScreens {
         </div>
         <div class="briefing-save-warning" role="alert" hidden></div>
         <div class="debrief-result" data-role="suffolk-debrief-next">Próxima etapa: briefing da Missão 1 — Ponte do Piave, Itália.</div>
-        <div class="screen-btn-row">
+        <div class="screen-btn-row" data-nav-layout="row">
           <button type="button" class="screen-btn screen-btn--primary" data-action="suffolk-continue" data-role="suffolk-continue">CONTINUAR PARA O PIAVE</button>
         </div>
+        <div class="screen-prompt-bar" data-role="suffolk-debrief-prompt" aria-live="polite"></div>
       </div>`;
 
     // Game over
@@ -651,10 +745,11 @@ export class AppScreens {
         <div class="screen-eyebrow">1º GAvCa · RELATÓRIO DE PERDAS</div>
         <h1 class="screen-title gameover-title">FIM DA CAMPANHA</h1>
         <div class="gameover-text" data-role="gameover-text"></div>
-        <div class="screen-btn-row">
+        <div class="screen-btn-row" data-nav-layout="row">
           <button type="button" class="screen-btn screen-btn--primary" data-action="reorganize">REORGANIZAR ESQUADRÃO</button>
           <button type="button" class="screen-btn" data-action="menu">MENU PRINCIPAL</button>
         </div>
+        <div class="screen-prompt-bar" data-role="gameover-prompt" aria-live="polite"></div>
       </div>`;
 
     // Out of ordnance (mission compromised)
@@ -685,6 +780,7 @@ export class AppScreens {
           <button type="button" class="screen-btn screen-btn--primary" data-action="rewind-checkpoint">VOLTAR AO CHECKPOINT</button>
           <button type="button" class="screen-btn" data-action="restart-mission">REINICIAR MISSÃO</button>
         </div>
+        <div class="screen-prompt-bar" data-role="ordnance-prompt" aria-live="polite"></div>
       </div>`;
 
     // Farewell (SAIR DO JOGO)
@@ -696,9 +792,10 @@ export class AppScreens {
         <div class="screen-eyebrow">1º GAvCa · ITÁLIA 1944–1945</div>
         <h1 class="screen-title menu-title">Senta a Pua!</h1>
         <div class="gameover-text">Missão encerrada. Obrigado por voar com o 1º Grupo de Aviação de Caça.</div>
-        <div class="screen-btn-row">
+        <div class="screen-btn-row" data-nav-layout="row">
           <button type="button" class="screen-btn screen-btn--primary" data-action="farewell-back">VOLTAR AO MENU</button>
         </div>
+        <div class="screen-prompt-bar" data-role="farewell-prompt" aria-live="polite"></div>
       </div>`;
 
     // Pause
@@ -710,12 +807,14 @@ export class AppScreens {
         <div class="screen-eyebrow" data-role="pause-eyebrow">VOO SUSPENSO · MISSÃO 01</div>
         <h1 class="screen-title pause-title">PAUSADO</h1>
         <div class="screen-subtitle" data-role="pause-subtitle">${mission.title} · ${mission.subtitle}</div>
+        <div class="pause-disconnect-notice" data-role="pause-disconnect-notice" role="alert" hidden>Controle desconectado</div>
         <div class="screen-rule"></div>
         <button type="button" class="screen-btn screen-btn--primary pause-resume" data-action="resume">CONTINUAR VOO</button>
         <button type="button" class="screen-btn" data-action="review-segunda-memory" hidden>REVER LEMBRANÇA</button>
         <div class="pause-details">
           <button type="button" class="screen-btn" data-action="pause-details" aria-controls="pause-mission" aria-expanded="true">Missão</button>
-          <div class="pause-panel" id="pause-mission">
+          <div class="pause-panel" id="pause-mission" data-scroll-panel="true">
+            <p data-role="pause-instruction" hidden></p>
             <p data-role="pause-task" data-pause-focus tabindex="-1"></p>
             <ul data-role="pause-objectives" data-pause-focus tabindex="-1"></ul>
             <section hidden>
@@ -727,21 +826,17 @@ export class AppScreens {
               <div class="pause-rules-lines" data-role="pause-rules-lines" data-pause-focus tabindex="-1"></div>
             </div>
           </div>
-          <button type="button" class="screen-btn" data-action="pause-details" aria-controls="pause-controls" aria-expanded="false">Controles</button>
-          <div class="pause-panel" id="pause-controls" data-pause-focus tabindex="-1" hidden>
-            <p data-role="pause-instruction" hidden></p>
-            <div data-role="pause-legend"></div>
-          </div>
+          <button type="button" class="screen-btn" data-action="open-pause-controls" aria-controls="pause-controls" aria-expanded="false">Controles</button>
           <button type="button" class="screen-btn" data-action="pause-details" aria-controls="pause-radio" aria-expanded="false">Rádio</button>
-          <div class="pause-panel" id="pause-radio" hidden></div>
+          <div class="pause-panel" id="pause-radio" data-scroll-panel="true" hidden></div>
         </div>
         <div class="pause-actions">
           <button type="button" class="screen-btn" data-action="restart-checkpoint">REINICIAR CHECKPOINT</button>
           <button type="button" class="screen-btn" data-action="toggle-sound" data-role="sound-toggle">SOM: LIGADO</button>
           <button type="button" class="screen-btn" data-action="toggle-invert" data-role="invert-toggle">INVERTER ARFAGEM: NÃO</button>
-          <button type="button" class="screen-btn screen-btn--mode" data-action="toggle-input-mode" data-role="pause-input-mode">CONTROLES: TECLADO</button>
           <button type="button" class="screen-btn screen-btn--danger" data-action="pause-menu">MENU PRINCIPAL</button>
         </div>
+        <div class="screen-prompt-bar" data-role="pause-prompt" aria-live="polite"></div>
       </div>`;
 
     // Flashback cutscene "A Vida Num Instante" (6 slides, distinct destination -> Suffolk briefing)
@@ -770,7 +865,7 @@ export class AppScreens {
             <div class="diary-credit">Narrativa inspirada no diário de Roberto Pessoa Ramos</div>
           </div>
           <div class="cutscene-dots" data-role="fb-dots" aria-label="Progresso do flashback"></div>
-          <div class="cutscene-controls">
+          <div class="cutscene-controls" data-nav-layout="row">
             <button type="button" class="cutscene-ctrl-btn cutscene-ctrl-btn--audio" data-action="cutscene-retry-audio" data-role="fb-audio-prompt" hidden>TOQUE PARA OUVIR</button>
             <button type="button" class="cutscene-ctrl-btn" data-action="toggle-sound" data-role="fb-sound">SOM: LIGADO</button>
             <button type="button" class="cutscene-ctrl-btn cutscene-ctrl-btn--skip" data-action="flashback-skip" data-role="fb-skip">PULAR</button>
@@ -780,16 +875,47 @@ export class AppScreens {
         <div class="flashback-title-card" data-role="fb-titlecard" hidden></div>
         <div class="cutscene-bottom">
           <div class="cutscene-caption" data-role="fb-caption" aria-live="polite"></div>
-          <div class="cutscene-bottom-actions">
+          <div class="cutscene-bottom-actions" data-nav-layout="row">
             <button type="button" class="screen-btn cutscene-next-btn" data-action="flashback-next" data-role="fb-next">PRÓXIMO</button>
           </div>
+          <div class="screen-prompt-bar cutscene-prompt-bar" data-role="flashback-prompt" aria-live="polite"></div>
         </div>
       </div>`;
 
-    root.append(menu, missions, briefing, flashback, debrief, suffolkDebrief, gameover, ordnance, farewell, pause);
+    this.controlsView = new ControlsSettingsView({
+      onApply: (next) => {
+        this.lastInvertPitch = next.invertPitch;
+        this.callbacks.onApplyControls?.(next);
+      },
+      onRestoreDefaults: () => {
+        this.lastInvertPitch = false;
+        this.callbacks.onRestoreDefaultControls?.();
+      },
+      onToggleSound: () => this.callbacks.onToggleSound(),
+      onBack: () => this.closeSettings(),
+    });
+    const settings = this.controlsView.root;
+
+    this.confirmDialogEl = document.createElement('div');
+    this.confirmDialogEl.className = 'screen-confirm-backdrop';
+    this.confirmDialogEl.dataset.role = 'confirm-dialog';
+    this.confirmDialogEl.hidden = true;
+    this.confirmDialogEl.innerHTML = `
+      <div class="screen-card confirm-dialog-card" role="dialog" aria-modal="true" aria-labelledby="confirm-dialog-title">
+        <h2 class="confirm-dialog-title" id="confirm-dialog-title" data-role="confirm-title"></h2>
+        <p class="confirm-dialog-body" data-role="confirm-body"></p>
+        <div class="screen-btn-row confirm-actions" data-nav-layout="row">
+          <button type="button" class="screen-btn screen-btn--primary" data-action="confirm-cancel" data-role="confirm-cancel">CANCELAR</button>
+          <button type="button" class="screen-btn screen-btn--danger" data-action="confirm-accept" data-role="confirm-accept"></button>
+        </div>
+        <div class="screen-prompt-bar" data-role="confirm-prompt" aria-live="polite"></div>
+      </div>`;
+
+    root.append(menu, missions, settings, briefing, flashback, debrief, suffolkDebrief, gameover, ordnance, farewell, pause, this.confirmDialogEl);
     this.screens = {
       menu,
       missions,
+      settings,
       briefing,
       flashback,
       debrief,
@@ -879,10 +1005,25 @@ export class AppScreens {
     this.ordnanceAmmoEl = q<HTMLSpanElement>(ordnance, '[data-role="ordnance-ammo"]');
     this.ordnanceBombsEl = q<HTMLSpanElement>(ordnance, '[data-role="ordnance-bombs"]');
     this.ordnanceTextEl = q<HTMLDivElement>(ordnance, '[data-role="ordnance-text"]');
-    this.menuInputModeBtn = q<HTMLButtonElement>(menu, '[data-role="menu-input-mode"]');
-    this.pauseInputModeBtn = q<HTMLButtonElement>(pause, '[data-role="pause-input-mode"]');
+    this.confirmTitleEl = q<HTMLHeadingElement>(this.confirmDialogEl, '[data-role="confirm-title"]');
+    this.confirmBodyEl = q<HTMLParagraphElement>(this.confirmDialogEl, '[data-role="confirm-body"]');
+    this.confirmCancelBtn = q<HTMLButtonElement>(this.confirmDialogEl, '[data-role="confirm-cancel"]');
+    this.confirmAcceptBtn = q<HTMLButtonElement>(this.confirmDialogEl, '[data-role="confirm-accept"]');
+    this.confirmPromptEl = q<HTMLDivElement>(this.confirmDialogEl, '[data-role="confirm-prompt"]');
+    this.menuSettingsBtn = q<HTMLButtonElement>(menu, '[data-role="menu-settings"]');
     this.menuFooterEl = q<HTMLDivElement>(menu, '[data-role="menu-footer"]');
-    this.pauseLegendEl = q<HTMLDivElement>(pause, '[data-role="pause-legend"]');
+    this.menuPromptEl = q<HTMLDivElement>(menu, '[data-role="menu-prompt"]');
+    this.missionsPromptEl = q<HTMLDivElement>(missions, '[data-role="missions-prompt"]');
+    this.briefingCardPromptEl = q<HTMLDivElement>(briefing, '[data-role="briefing-card-prompt"]');
+    this.cutscenePromptEl = q<HTMLDivElement>(briefing, '[data-role="cutscene-prompt"]');
+    this.flashbackPromptEl = q<HTMLDivElement>(flashback, '[data-role="flashback-prompt"]');
+    this.debriefPromptEl = q<HTMLDivElement>(debrief, '[data-role="debrief-prompt"]');
+    this.suffolkDebriefPromptEl = q<HTMLDivElement>(suffolkDebrief, '[data-role="suffolk-debrief-prompt"]');
+    this.gameoverPromptEl = q<HTMLDivElement>(gameover, '[data-role="gameover-prompt"]');
+    this.ordnancePromptEl = q<HTMLDivElement>(ordnance, '[data-role="ordnance-prompt"]');
+    this.farewellPromptEl = q<HTMLDivElement>(farewell, '[data-role="farewell-prompt"]');
+    this.pausePromptEl = q<HTMLDivElement>(pause, '[data-role="pause-prompt"]');
+    this.pauseDisconnectEl = q<HTMLDivElement>(pause, '[data-role="pause-disconnect-notice"]');
     this.pauseInstructionEl = q<HTMLParagraphElement>(pause, '[data-role="pause-instruction"]');
     this.pauseTaskEl = q<HTMLParagraphElement>(pause, '[data-role="pause-task"]');
     this.pauseObjectivesEl = q<HTMLUListElement>(pause, '[data-role="pause-objectives"]');
@@ -903,10 +1044,58 @@ export class AppScreens {
       if (requirePress && event.repeat && (event.key === 'Enter' || event.code === 'Space')) {
         event.preventDefault();
       }
-      if (event.key === 'Escape' && this.active === 'missions') {
+      if (this.isConfirmDialogOpen()) {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          if (!event.repeat) this.handleCancel('keyboard');
+          return;
+        }
+        if (event.key === 'Tab') {
+          event.preventDefault();
+          const next = document.activeElement === this.confirmCancelBtn
+            ? this.confirmAcceptBtn
+            : this.confirmCancelBtn;
+          this.focusElement(next, false);
+          return;
+        }
+      }
+      if (this.active === 'settings' && event.key === 'Tab') {
+        const list = this.visibleActionButtons();
+        if (list.length > 0) {
+          event.preventDefault();
+          const cur = list.indexOf(document.activeElement as HTMLElement);
+          const step = event.shiftKey ? -1 : 1;
+          const nextIdx = cur < 0 ? 0 : (cur + step + list.length) % list.length;
+          this.focusElement(list[nextIdx]!, false);
+          return;
+        }
+      }
+      if (
+        (this.active !== null || this.isConfirmDialogOpen()) &&
+        (event.key === 'ArrowUp' || event.key === 'ArrowDown' || event.key === 'ArrowLeft' || event.key === 'ArrowRight')
+      ) {
         event.preventDefault();
-        event.stopPropagation();
-        this.closeMissions();
+        const deltaY = event.key === 'ArrowUp' ? -1 : event.key === 'ArrowDown' ? 1 : 0;
+        const deltaX = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0;
+        this.handleKeyboardNav(deltaY, deltaX);
+        return;
+      }
+      if (event.key === 'Escape' && !event.repeat) {
+        if (
+          this.active === 'settings' ||
+          this.active === 'missions' ||
+          this.active === 'pause' ||
+          (this.active === 'briefing' && !this.isCutsceneActive()) ||
+          this.active === 'farewell' ||
+          this.active === 'debrief' ||
+          this.active === 'game_over' ||
+          this.active === 'suffolk_debrief'
+        ) {
+          if (this.handleCancel('keyboard')) {
+            event.preventDefault();
+          }
+          return;
+        }
       }
     });
     root.addEventListener('click', (event) => {
@@ -918,6 +1107,7 @@ export class AppScreens {
         this.handleAction(btn.dataset.action ?? '', btn);
         return;
       }
+      if (this.isConfirmDialogOpen()) return;
       if (this.active === 'flashback' && target?.closest('[data-role="flashback-cutscene"]')) {
         event.preventDefault();
         this.advanceCutscene(false);
@@ -935,8 +1125,24 @@ export class AppScreens {
   }
 
   private handleAction(action: string, button: HTMLElement): void {
+    if (this.isConfirmDialogOpen() && action !== 'confirm-cancel' && action !== 'confirm-accept') {
+      return;
+    }
     if (this.piave.scene !== null && !this.briefingCutsceneEl.contains(button)) return;
+    if (action.startsWith('settings-')) {
+      this.controlsView.handleAction(action, button);
+      return;
+    }
     switch (action) {
+      case 'confirm-cancel':
+        this.closeConfirmDialog(true);
+        break;
+      case 'confirm-accept': {
+        const run = this.confirmCallback;
+        this.closeConfirmDialog(false);
+        run?.();
+        break;
+      }
       case 'piave-pause':
         this.piave.togglePause();
         break;
@@ -944,19 +1150,37 @@ export class AppScreens {
         if (!this.isOpening()) return;
         this.dismissTitle();
         this.callbacks.onStart?.();
-        q(this.screens.menu, '.menu-actions button:not([hidden])').focus({ preventScroll: true });
+        this.callbacks.onScreenTransition?.();
+        this.focusElement(q(this.screens.menu, '.menu-actions button:not([hidden])'));
+        this.updateAllPrompts();
         break;
       case 'continue':
         this.callbacks.onContinue();
         break;
       case 'new-game':
-        this.callbacks.onNewGame();
+        if (this.hasValidSave) {
+          this.openConfirmDialog(
+            'Substituir o progresso salvo?',
+            'Iniciar um novo jogo apaga a campanha salva atual.',
+            'NOVO JOGO',
+            button,
+            () => this.callbacks.onNewGame(),
+          );
+        } else {
+          this.callbacks.onNewGame();
+        }
         break;
       case 'open-missions':
         if (this.active === 'menu') this.openMissions();
         break;
       case 'close-missions':
         if (this.active === 'missions') this.closeMissions();
+        break;
+      case 'open-settings':
+        if (this.active === 'menu') this.openSettings('menu', button);
+        break;
+      case 'open-pause-controls':
+        if (this.active === 'pause') this.openSettings('pause', button);
         break;
       case 'select-chapter': {
         const chapter = button.dataset.chapter;
@@ -1002,6 +1226,10 @@ export class AppScreens {
         this.callbacks.onRetryBriefingAudio?.(() => {
           this.cutsceneAudioPromptBtn.hidden = true;
           this.flashbackAudioPromptBtn.hidden = true;
+          if (this.isCutsceneActive()) {
+            const primary = this.primaryFocusForActiveScreen();
+            if (primary) this.focusElement(primary);
+          }
         });
         break;
       case 'replay-briefing':
@@ -1023,6 +1251,8 @@ export class AppScreens {
         this.farewellActive = false;
         this.lastKey = '';
         this.callbacks.onFarewellBack();
+        this.show('menu');
+        this.focusElement(q(this.screens.menu, '[data-action="quit"]'));
         break;
       case 'resume':
         this.callbacks.onResume();
@@ -1037,7 +1267,17 @@ export class AppScreens {
         break;
       }
       case 'restart-checkpoint':
-        this.callbacks.onRestartCheckpoint();
+        if (this.pauseHasLossRisk) {
+          this.openConfirmDialog(
+            'Reiniciar checkpoint?',
+            'O progresso desde o último checkpoint será perdido.',
+            'REINICIAR CHECKPOINT',
+            button,
+            () => this.callbacks.onRestartCheckpoint(),
+          );
+        } else {
+          this.callbacks.onRestartCheckpoint();
+        }
         break;
       case 'toggle-sound':
         this.callbacks.onToggleSound();
@@ -1046,7 +1286,17 @@ export class AppScreens {
         this.callbacks.onToggleInvertPitch();
         break;
       case 'pause-menu':
-        this.callbacks.onPauseMenu();
+        if (this.pauseHasLossRisk) {
+          this.openConfirmDialog(
+            'Voltar ao menu principal?',
+            'O progresso não salvo deste voo será perdido.',
+            'MENU PRINCIPAL',
+            button,
+            () => this.callbacks.onPauseMenu(),
+          );
+        } else {
+          this.callbacks.onPauseMenu();
+        }
         break;
       case 'rewind-checkpoint':
         this.callbacks.onRewindCheckpoint();
@@ -1055,13 +1305,113 @@ export class AppScreens {
         this.callbacks.onRestartMission();
         break;
       case 'toggle-input-mode':
-        this.callbacks.onToggleInputMode();
+        this.callbacks.onToggleInputMode?.();
         break;
       case 'suffolk-continue':
         this.callbacks.onSuffolkContinue?.();
         break;
       default:
         break;
+    }
+  }
+
+  private openConfirmDialog(
+    title: string,
+    body: string,
+    acceptLabel: string,
+    opener: HTMLElement,
+    onAccept: () => void,
+  ): void {
+    this.confirmTitleEl.textContent = title;
+    this.confirmBodyEl.textContent = body;
+    this.confirmAcceptBtn.textContent = acceptLabel;
+    this.confirmOpener = opener;
+    this.confirmCallback = onAccept;
+    this.confirmDialogEl.hidden = false;
+    this.callbacks.onScreenTransition?.();
+    this.updateAllPrompts();
+    this.focusElement(this.confirmCancelBtn);
+  }
+
+  private closeConfirmDialog(restoreFocus: boolean): void {
+    if (this.confirmDialogEl.hidden) return;
+    const opener = this.confirmOpener;
+    this.confirmDialogEl.hidden = true;
+    this.confirmCallback = null;
+    this.confirmOpener = null;
+    this.callbacks.onScreenTransition?.();
+    this.updateAllPrompts();
+    if (restoreFocus) {
+      if (opener && opener.isConnected && opener.closest('[hidden]') === null && !opener.matches(':disabled')) {
+        this.focusElement(opener);
+      } else {
+        const primary = this.primaryFocusForActiveScreen();
+        if (primary) this.focusElement(primary);
+      }
+    }
+  }
+
+  isConfirmDialogOpen(): boolean {
+    return !this.confirmDialogEl.hidden;
+  }
+
+  isSettingsOpen(): boolean {
+    return this.active === 'settings';
+  }
+
+  hasActiveScreen(): boolean {
+    return this.active !== null || this.isConfirmDialogOpen();
+  }
+
+  updateSettingsLiveGamepad(pad: GamepadLike | null | undefined): void {
+    if (this.active !== 'settings') return;
+    this.controlsView.updateLiveGamepad(pad);
+  }
+
+  private openSettings(origin: 'menu' | 'pause', opener: HTMLElement): void {
+    this.settingsOrigin = origin;
+    this.settingsOpener = opener;
+    this.controlsView.open({
+      activeMode: this.lastModeUi.mode,
+      brand: this.lastModeUi.brand,
+      connected: this.lastModeUi.connected,
+      recognizedMapping: this.lastModeUi.recognizedMapping ?? true,
+      appliedScheme: this.lastModeUi.scheme ?? 'classic',
+      appliedInvertPitch: this.lastInvertPitch,
+      muted: this.lastMuted,
+      chapter: this.chapter,
+      pauseInstruction: this.lastPauseInstruction,
+      openedFromPause: origin === 'pause',
+    });
+    this.show('settings');
+    this.callbacks.onSettingsVisibilityChange?.(true);
+    this.controlsView.syncSnapshot({
+      activeMode: this.lastModeUi.mode,
+      brand: this.lastModeUi.brand,
+      connected: this.lastModeUi.connected,
+      recognizedMapping: this.lastModeUi.recognizedMapping ?? true,
+      appliedScheme: this.lastModeUi.scheme ?? 'classic',
+      appliedInvertPitch: this.lastInvertPitch,
+      muted: this.lastMuted,
+      chapter: this.chapter,
+      pauseInstruction: this.lastPauseInstruction,
+      openedFromPause: origin === 'pause',
+    });
+    this.focusElement(this.controlsView.getPrimaryFocusTarget());
+  }
+
+  private closeSettings(): void {
+    if (this.active !== 'settings') return;
+    const origin = this.settingsOrigin ?? 'menu';
+    const opener = this.settingsOpener;
+    this.show(origin);
+    if (opener && opener.isConnected && opener.closest('[hidden]') === null && !opener.matches(':disabled')) {
+      this.focusElement(opener);
+    } else {
+      const fallback = origin === 'pause'
+        ? q<HTMLElement>(this.screens.pause, '[data-action="open-pause-controls"]')
+        : this.menuSettingsBtn;
+      this.focusElement(fallback);
     }
   }
 
@@ -1093,12 +1443,13 @@ export class AppScreens {
     }));
     this.show('missions');
     this.screens.missions.scrollTop = 0;
-    q(this.screens.missions, '#missions-title').focus({ preventScroll: true });
+    const firstChapter = this.screens.missions.querySelector<HTMLElement>('button[data-action="select-chapter"]');
+    this.focusElement(firstChapter ?? q(this.screens.missions, '[data-action="close-missions"]'));
   }
 
   private closeMissions(): void {
     this.show('menu');
-    q(this.screens.menu, '[data-action="open-missions"]').focus();
+    this.focusElement(q(this.screens.menu, '[data-action="open-missions"]'));
   }
 
   get flashbackSlideId(): string | undefined {
@@ -1163,9 +1514,11 @@ export class AppScreens {
     this.briefingCutsceneEl.hidden = true;
     this.briefingCardEl.hidden = false;
     this.screens.briefing.classList.remove('is-cutscene');
-    this.clearGamepadFocus();
-    if (this.chapter !== 'suffolk' || this.replay) {
-      this.briefingCardLaunchBtn.focus({ preventScroll: true });
+    this.clearGamepadFocusClass();
+    this.callbacks.onScreenTransition?.();
+    this.updateAllPrompts();
+    if (!this.briefingCardLaunchBtn.disabled) {
+      this.focusElement(this.briefingCardLaunchBtn);
     }
   }
 
@@ -1224,7 +1577,7 @@ export class AppScreens {
     this.flashbackCaptionEl.textContent = '';
     this.fbEndTailSec = null;
     this.callbacks.onStopBriefingAudio?.();
-    this.clearGamepadFocus();
+    this.clearGamepadFocusClass();
     this.callbacks.onFlashbackComplete?.();
   }
 
@@ -1418,7 +1771,7 @@ export class AppScreens {
     q(this.flashbackCutsceneEl, '.diary-credit').hidden = index !== 0;
     updateTacticalKey(this.flashbackCutsceneEl, slide.id);
     this.flashbackAudioPromptBtn.hidden = true;
-    this.clearGamepadFocus();
+    this.clearGamepadFocusClass();
 
     const nextSlot: 0 | 1 = this.fbActivePlateSlot === 0 ? 1 : 0;
     const prevImg = this.flashbackPlates[this.fbActivePlateSlot];
@@ -1477,6 +1830,7 @@ export class AppScreens {
     const isLast = index === this.flashbackSlides.length - 1;
     this.flashbackNextBtn.hidden = false;
     this.flashbackNextBtn.textContent = isLast ? 'CONTINUAR' : 'PRÓXIMO';
+    this.focusElement(this.flashbackNextBtn);
 
     const initialCaption = getCaptionAtTime(slide, 0);
     this.fbLastCaption = initialCaption;
@@ -1537,7 +1891,7 @@ export class AppScreens {
     }
     updateTacticalKey(this.briefingCutsceneEl, slide.id);
     this.cutsceneAudioPromptBtn.hidden = true;
-    this.clearGamepadFocus();
+    this.clearGamepadFocusClass();
 
     const active = this.cutscenePlates[this.activePlateSlot];
     const opening = index === 0 && this.chapter === 'suffolk';
@@ -1639,6 +1993,12 @@ export class AppScreens {
     this.cutsceneNextBtn.textContent = segunda && isLast ? 'CONTINUAR' : 'PRÓXIMO';
     this.cutsceneLaunchBtn.hidden = !lastLaunchSlide || this.chapter === 'prologue' || piave;
     this.cutscenePauseHintEl.hidden = this.cutsceneLaunchBtn.hidden;
+    const primarySlideBtn = !this.cutsceneNextBtn.hidden
+      ? this.cutsceneNextBtn
+      : !this.cutsceneLaunchBtn.hidden
+        ? this.cutsceneLaunchBtn
+        : q<HTMLElement>(this.briefingCutsceneEl, '[data-action="cutscene-skip"]');
+    this.focusElement(primarySlideBtn);
 
     if (piave) return;
     const initialCaption = this.waitingForPlate ? '' : getCaptionAtTime(slide, 0);
@@ -1705,6 +2065,10 @@ export class AppScreens {
     this.cutsceneLaunchBtn.hidden = false;
     this.cutscenePauseHintEl.hidden = false;
     this.cutsceneNextBtn.hidden = true;
+    this.callbacks.onScreenTransition?.();
+    if (!this.cutsceneLaunchBtn.disabled) {
+      this.focusElement(this.cutsceneLaunchBtn);
+    }
   }
 
   private applyChapterView(chapter: ChapterId): void {
@@ -1773,20 +2137,146 @@ export class AppScreens {
   }
 
   getUsbControlsContainer(): HTMLElement {
-    return q(this.screens.pause, '#pause-controls');
+    return this.controlsView.getUsbContainer();
   }
 
   private dismissTitle(): void {
     this.startButton.hidden = true;
     q(this.screens.menu, '.menu-card').hidden = false;
-    this.clearGamepadFocus();
+    this.clearGamepadFocusClass();
+  }
+
+  private focusBucketKey(): string {
+    return `${this.active ?? 'none'}:${this.chapter}:${this.active === 'briefing' ? this.briefingMode : ''}`;
+  }
+
+  private clearGamepadFocusClass(): void {
+    for (const node of this.root.querySelectorAll('.is-gamepad-focus')) {
+      node.classList.remove('is-gamepad-focus');
+    }
+  }
+
+  private paintSingleGamepadFocus(el: HTMLElement | null): void {
+    this.clearGamepadFocusClass();
+    if (el && this.lastModeUi.menuDevice === 'gamepad') {
+      el.classList.add('is-gamepad-focus');
+    }
+  }
+
+  private currentFocusedElement(): HTMLElement | null {
+    const active = document.activeElement as HTMLElement | null;
+    if (active && this.root.contains(active)) return active;
+    if (
+      !this.root.isConnected &&
+      this.focusedElement &&
+      this.root.contains(this.focusedElement) &&
+      this.focusedElement.closest('[hidden]') === null &&
+      !this.focusedElement.matches(':disabled')
+    ) {
+      return this.focusedElement;
+    }
+    return null;
+  }
+
+  private focusElement(el: HTMLElement | null, scrollIntoView = true): void {
+    if (!el || !this.root.contains(el) || el.closest('[hidden]') !== null || el.matches(':disabled')) return;
+    this.focusedElement = el;
+    el.focus({ preventScroll: !scrollIntoView });
+    if (scrollIntoView && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ block: 'nearest' });
+    }
+    this.paintSingleGamepadFocus(el);
+    if (this.active && !this.isConfirmDialogOpen()) this.lastValidFocus.set(this.focusBucketKey(), el);
+  }
+
+  onMenuDeviceChange(device: MenuInputDevice): void {
+    this.lastModeUi = { ...this.lastModeUi, menuDevice: device };
+    if (device === 'mouse') {
+      this.hoveredButton = this.pointerTarget;
+      this.clearGamepadFocusClass();
+    } else if (device !== 'gamepad') {
+      this.hoveredButton = null;
+      this.clearGamepadFocusClass();
+    } else {
+      const active = this.currentFocusedElement();
+      if (active && active.closest('[hidden]') === null) {
+        this.paintSingleGamepadFocus(active);
+      }
+    }
+    this.updateOpeningPrompt();
+    this.updateAllPrompts();
+  }
+
+  private primaryFocusForActiveScreen(): HTMLElement | null {
+    if (this.isConfirmDialogOpen()) return this.confirmCancelBtn;
+    if (!this.active) return null;
+    if (this.active === 'menu') {
+      if (this.isOpening()) return this.startButton;
+      return !this.continueBtn.hidden && !this.continueBtn.disabled
+        ? this.continueBtn
+        : q<HTMLElement>(this.screens.menu, '[data-action="new-game"]');
+    }
+    if (this.active === 'missions') {
+      return (
+        this.screens.missions.querySelector<HTMLElement>('button[data-action="select-chapter"]:not(:disabled)') ??
+        q<HTMLElement>(this.screens.missions, '[data-action="close-missions"]')
+      );
+    }
+    if (this.active === 'settings') {
+      return this.controlsView.getPrimaryFocusTarget();
+    }
+    if (this.active === 'pause') {
+      return q<HTMLElement>(this.screens.pause, '[data-action="resume"]');
+    }
+    if (this.active === 'briefing') {
+      if (this.isCutsceneActive()) {
+        if (!this.cutsceneNextBtn.hidden && !this.cutsceneNextBtn.disabled) return this.cutsceneNextBtn;
+        if (!this.cutsceneLaunchBtn.hidden && !this.cutsceneLaunchBtn.disabled) return this.cutsceneLaunchBtn;
+        return q<HTMLElement>(this.briefingCutsceneEl, '[data-action="cutscene-skip"]');
+      }
+      return this.visibleActionButtons()[0] ?? null;
+    }
+    if (this.active === 'flashback') {
+      return !this.flashbackNextBtn.hidden ? this.flashbackNextBtn : q<HTMLElement>(this.flashbackCutsceneEl, '[data-action="flashback-skip"]');
+    }
+    if (this.active === 'debrief') {
+      const piaveCont = this.debriefActionsEl.querySelector<HTMLElement>('[data-action="piave-continue"]:not(:disabled)');
+      if (piaveCont && piaveCont.closest('[hidden]') === null) return piaveCont;
+      const retry = this.debriefActionsEl.querySelector<HTMLElement>('[data-action="retry"]:not(:disabled)');
+      if (retry && retry.closest('[hidden]') === null) return retry;
+      return this.debriefActionsEl.querySelector<HTMLElement>('button[data-action]:not(:disabled)');
+    }
+    if (this.active === 'suffolk_debrief') {
+      return q<HTMLElement>(this.screens.suffolk_debrief, '[data-action="suffolk-continue"]');
+    }
+    if (this.active === 'game_over') {
+      return q<HTMLElement>(this.screens.game_over, '[data-action="reorganize"]');
+    }
+    if (this.active === 'out_of_ordnance') {
+      return q<HTMLElement>(this.screens.out_of_ordnance, '[data-action="rewind-checkpoint"]');
+    }
+    if (this.active === 'farewell') {
+      return q<HTMLElement>(this.screens.farewell, '[data-action="farewell-back"]');
+    }
+    return this.visibleActionButtons()[0] ?? null;
   }
 
   show(screen: ScreenName | null, piaveScene: PiaveScene = 0): void {
     if (this.active === screen) return;
     const prev = this.active;
+    const leavingSettings = prev === 'settings' && screen !== 'settings';
+    if (this.isConfirmDialogOpen()) this.closeConfirmDialog(false);
+    if (leavingSettings) {
+      this.settingsOrigin = null;
+      this.settingsOpener = null;
+      this.controlsView.updateLiveGamepad(null);
+    }
     this.active = screen;
-    this.clearGamepadFocus();
+    this.focusedElement = null;
+    this.hoveredButton = null;
+    this.pointerTarget = null;
+    this.clearGamepadFocusClass();
+    this.callbacks.onScreenTransition?.();
     if (prev === 'briefing' && screen !== 'briefing') {
       this.piave.cancel();
       this.callbacks.onStopBriefingAudio?.();
@@ -1804,25 +2294,29 @@ export class AppScreens {
       node.classList.toggle('is-visible', on);
       node.hidden = !on;
     }
-    if (this.isOpening()) this.startButton.focus({ preventScroll: true });
-    else if (!this.startButton.hidden) this.dismissTitle();
+    if (this.isOpening()) {
+      this.focusElement(this.startButton, false);
+    } else if (!this.startButton.hidden) {
+      this.dismissTitle();
+    }
     if (screen === 'pause') {
       const pause = this.screens.pause;
       const compact = window.matchMedia('(min-width: 540px) and (max-height: 420px)').matches;
-      for (const button of pause.querySelectorAll<HTMLButtonElement>('[data-action="pause-details"]')) {
-        const panel = pause.querySelector<HTMLElement>(`#${button.getAttribute('aria-controls')}`)!;
-        panel.hidden = compact || panel.id !== 'pause-mission';
-        button.setAttribute('aria-expanded', String(!panel.hidden));
+      if (prev !== 'settings') {
+        for (const button of pause.querySelectorAll<HTMLButtonElement>('[data-action="pause-details"]')) {
+          const panel = pause.querySelector<HTMLElement>(`#${button.getAttribute('aria-controls')}`)!;
+          panel.hidden = compact || panel.id !== 'pause-mission';
+          button.setAttribute('aria-expanded', String(!panel.hidden));
+        }
+        q<HTMLElement>(pause, '.pause-card').scrollTop = 0;
+        this.focusElement(q<HTMLButtonElement>(pause, '[data-action="resume"]'), false);
       }
-      q<HTMLElement>(pause, '.pause-card').scrollTop = 0;
-      q<HTMLButtonElement>(pause, '[data-action="resume"]').focus({ preventScroll: true });
     } else if (screen === 'briefing') {
       const apron = prev === 'flashback' && this.flashbackSlides[this.fbSlideIndex]?.id === 'flashback_06_suffolk';
       if (this.cutsceneSlides.length) {
         const previous = prev === 'suffolk_debrief' ? q<HTMLImageElement>(this.screens.suffolk_debrief, '.suffolk-pencil').src
           : apron ? this.flashbackPlates[this.fbActivePlateSlot].src : '';
         this.enterCutsceneSlide(0, previous, piaveScene);
-        if (prev === 'missions' && !this.cutsceneNextBtn.hidden) this.cutsceneNextBtn.focus({ preventScroll: true });
       } else {
         this.skipCutscene();
       }
@@ -1843,79 +2337,274 @@ export class AppScreens {
       this.fbDots = dots;
       this.flashbackCutsceneEl.classList.add('is-cutscene');
       this.enterFlashbackSlide(0);
+    } else if (
+      screen === 'menu' ||
+      screen === 'game_over' ||
+      screen === 'out_of_ordnance' ||
+      screen === 'farewell' ||
+      screen === 'suffolk_debrief'
+    ) {
+      if (screen !== 'menu' || !this.isOpening()) {
+        const primary = this.primaryFocusForActiveScreen();
+        if (primary) this.focusElement(primary, false);
+      }
+    }
+    this.updateAllPrompts();
+    if (leavingSettings) {
+      this.callbacks.onSettingsVisibilityChange?.(false);
     }
   }
 
   private visibleActionButtons(): HTMLElement[] {
+    if (this.isConfirmDialogOpen()) {
+      return [this.confirmCancelBtn, this.confirmAcceptBtn].filter(
+        (b) => b.closest('[hidden]') === null && !b.matches(':disabled'),
+      );
+    }
     if (!this.active) return [];
     const node = this.screens[this.active];
-    const list = Array.from(node.querySelectorAll<HTMLElement>('button[data-action], [data-pause-focus]'));
+    const selector = 'button[data-action], [data-pause-focus], summary, [data-usb-connect]';
+    const list = Array.from(node.querySelectorAll<HTMLElement>(selector));
     return list.filter((item) => item.closest('[hidden]') === null && !item.matches(':disabled'));
   }
 
-  private clearGamepadFocus(): void {
-    for (const btn of this.focusList) btn.classList.remove('is-gamepad-focus');
-    this.focusList = [];
-    this.focusIndex = -1;
+  private buildNavRows(list: HTMLElement[]): HTMLElement[][] {
+    const rows: HTMLElement[][] = [];
+    const consumed = new Set<HTMLElement>();
+    for (const el of list) {
+      if (consumed.has(el)) continue;
+      const rowContainer = el.closest<HTMLElement>('[data-nav-layout="row"]');
+      if (rowContainer) {
+        const row = list.filter((candidate) => !consumed.has(candidate) && rowContainer.contains(candidate));
+        for (const item of row) consumed.add(item);
+        if (row.length > 0) rows.push(row);
+        continue;
+      }
+      const gridContainer = el.closest<HTMLElement>('[data-nav-layout="grid"]');
+      if (gridContainer) {
+        const gridItems = list.filter((candidate) => !consumed.has(candidate) && gridContainer.contains(candidate));
+        for (const item of gridItems) consumed.add(item);
+        const cols = typeof window !== 'undefined' && window.innerWidth <= 430 ? 1 : 2;
+        for (let i = 0; i < gridItems.length; i += cols) {
+          rows.push(gridItems.slice(i, i + cols));
+        }
+        continue;
+      }
+      consumed.add(el);
+      rows.push([el]);
+    }
+    return rows;
   }
 
-  private paintGamepadFocus(): void {
-    for (let i = 0; i < this.focusList.length; i += 1) {
-      this.focusList[i]!.classList.toggle('is-gamepad-focus', i === this.focusIndex);
+  private applyNavSourceDevice(source: 'gamepad' | 'keyboard'): void {
+    if (this.lastModeUi.menuDevice !== source) {
+      this.lastModeUi = { ...this.lastModeUi, menuDevice: source };
+      if (source !== 'gamepad') this.clearGamepadFocusClass();
+      this.updateOpeningPrompt();
+      this.updateAllPrompts();
     }
   }
 
-  handleGamepadNav(deltaY: number): void {
-    if (!deltaY) return;
+  handleKeyboardNav(deltaY: number, deltaX = 0): void {
+    this.navigate2D(deltaY, deltaX, 'keyboard');
+  }
+
+  handleGamepadNav(deltaY: number, deltaX = 0): void {
+    this.navigate2D(deltaY, deltaX, 'gamepad');
+  }
+
+  private navigate2D(deltaY: number, deltaX: number, source: 'gamepad' | 'keyboard'): void {
+    if (!deltaY && !deltaX) return;
+    this.applyNavSourceDevice(source);
+
+    if (this.isConfirmDialogOpen()) {
+      if (deltaX === 0) return;
+      const buttons = [this.confirmCancelBtn, this.confirmAcceptBtn];
+      const cur = buttons.indexOf(this.currentFocusedElement() as HTMLButtonElement);
+      const start = cur >= 0 ? cur : 0;
+      const next = Math.max(0, Math.min(buttons.length - 1, start + (deltaX > 0 ? 1 : -1)));
+      this.focusElement(buttons[next]!);
+      return;
+    }
+
     if (this.isCutsceneActive()) {
+      const container = this.active === 'flashback' ? this.flashbackCutsceneEl : this.briefingCutsceneEl;
       const retry = this.active === 'flashback' ? this.flashbackAudioPromptBtn : this.cutsceneAudioPromptBtn;
-      this.clearGamepadFocus();
-      if (!retry.hidden && deltaY < 0) {
-        this.focusList = [retry];
-        this.focusIndex = 0;
-        this.paintGamepadFocus();
+      const topBtns = Array.from(container.querySelectorAll<HTMLElement>('.cutscene-controls button[data-action]'))
+        .filter((b) => b.closest('[hidden]') === null && !b.matches(':disabled'));
+      const bottomBtns = Array.from(container.querySelectorAll<HTMLElement>('.cutscene-bottom-actions button[data-action]'))
+        .filter((b) => b.closest('[hidden]') === null && !b.matches(':disabled'));
+
+      const cur = this.currentFocusedElement();
+      const inTop = cur ? topBtns.indexOf(cur) : -1;
+      const inBottom = cur ? bottomBtns.indexOf(cur) : -1;
+
+      if (deltaY < 0) {
+        if (inTop >= 0) return;
+        const target = !retry.hidden ? retry : topBtns[0] ?? null;
+        if (target) this.focusElement(target);
+        return;
+      }
+      if (deltaY > 0) {
+        if (inBottom >= 0) return;
+        const target = bottomBtns[0] ?? null;
+        if (target) this.focusElement(target);
+        return;
+      }
+      if (deltaX !== 0) {
+        const activeRow = inTop >= 0 ? topBtns : inBottom >= 0 ? bottomBtns : bottomBtns.length > 0 ? bottomBtns : topBtns;
+        if (activeRow.length <= 1) return;
+        const idx = cur ? activeRow.indexOf(cur) : 0;
+        const base = idx >= 0 ? idx : 0;
+        const next = Math.max(0, Math.min(activeRow.length - 1, base + (deltaX > 0 ? 1 : -1)));
+        this.focusElement(activeRow[next]!);
       }
       return;
     }
+
     const list = this.visibleActionButtons();
     if (list.length === 0) return;
-    if (this.focusList.length !== list.length || this.focusList.some((b, i) => b !== list[i])) {
-      this.clearGamepadFocus();
-      this.focusList = list;
+
+    // Scrollable long text container handling when activeElement is inside a scrollable panel.
+    const activeEl = this.currentFocusedElement();
+    if (deltaY !== 0 && activeEl) {
+      const scrollHost = activeEl.closest<HTMLElement>('[data-scroll-panel], .cutscene-tactical-key, .suffolk-results');
+      if (scrollHost && scrollHost.scrollHeight > scrollHost.clientHeight + 2 && !activeEl.matches('button[data-action]')) {
+        const maxScroll = scrollHost.scrollHeight - scrollHost.clientHeight;
+        const atTop = scrollHost.scrollTop <= 1;
+        const atBottom = scrollHost.scrollTop >= maxScroll - 1;
+        if ((deltaY < 0 && !atTop) || (deltaY > 0 && !atBottom)) {
+          scrollHost.scrollTop = Math.max(0, Math.min(maxScroll, scrollHost.scrollTop + deltaY * 48));
+          this.paintSingleGamepadFocus(activeEl);
+          return;
+        }
+      }
     }
-    if (this.active === 'pause') this.focusIndex = list.indexOf(document.activeElement as HTMLElement);
-    const step = deltaY > 0 ? 1 : -1;
-    if (this.focusIndex < 0) this.focusIndex = step > 0 ? 0 : list.length - 1;
-    else this.focusIndex = (this.focusIndex + step + list.length) % list.length;
-    this.paintGamepadFocus();
-    if (this.active === 'pause') this.focusList[this.focusIndex]?.focus();
+
+    const rows = this.buildNavRows(list);
+    if (rows.length === 0) return;
+
+    const findPos = (el: HTMLElement | null): { r: number; c: number } | null => {
+      if (!el) return null;
+      for (let r = 0; r < rows.length; r += 1) {
+        const c = rows[r]!.indexOf(el);
+        if (c >= 0) return { r, c };
+      }
+      return null;
+    };
+
+    const hoverStart = this.hoveredButton && list.includes(this.hoveredButton) ? this.hoveredButton : null;
+    this.hoveredButton = null;
+    const saved = this.lastValidFocus.get(this.focusBucketKey()) ?? null;
+    const currentPos = findPos(hoverStart) ?? findPos(activeEl) ?? findPos(saved);
+
+    if (!currentPos) {
+      const primary = this.primaryFocusForActiveScreen() ?? rows[0]![0]!;
+      this.focusElement(primary);
+      return;
+    }
+
+    if (deltaX !== 0) {
+      const row = rows[currentPos.r]!;
+      // Vertical lists ignore horizontal movement.
+      if (row.length <= 1) return;
+      const nextCol = Math.max(0, Math.min(row.length - 1, currentPos.c + (deltaX > 0 ? 1 : -1)));
+      this.focusElement(row[nextCol]!);
+      return;
+    }
+
+    if (deltaY !== 0) {
+      const nextRowIdx = Math.max(0, Math.min(rows.length - 1, currentPos.r + (deltaY > 0 ? 1 : -1)));
+      const nextRow = rows[nextRowIdx]!;
+      const nextCol = Math.min(currentPos.c, nextRow.length - 1);
+      this.focusElement(nextRow[nextCol]!);
+    }
+  }
+
+  handleKeyboardConfirm(): boolean {
+    return this.handleConfirm('keyboard');
   }
 
   handleGamepadConfirm(): boolean {
-    if (this.isCutsceneActive()) {
-      const selected = this.focusList[this.focusIndex];
-      if (selected?.dataset.action === 'cutscene-retry-audio' && !selected.hidden) {
-        this.clearGamepadFocus();
-        selected.click();
+    return this.handleConfirm('gamepad');
+  }
+
+  private handleConfirm(source: 'gamepad' | 'keyboard'): boolean {
+    this.applyNavSourceDevice(source);
+
+    if (this.isConfirmDialogOpen()) {
+      const active = this.currentFocusedElement();
+      if (active === this.confirmCancelBtn || active === this.confirmAcceptBtn) {
+        active.click();
         return true;
       }
-      return this.advanceCutscene(true);
+      this.focusElement(this.confirmCancelBtn);
+      return false;
     }
+
+    if (this.isCutsceneActive()) {
+      const container = this.active === 'flashback' ? this.flashbackCutsceneEl : this.briefingCutsceneEl;
+      const active = this.currentFocusedElement();
+      if (
+        active &&
+        container.contains(active) &&
+        active.matches('button[data-action]') &&
+        active.closest('[hidden]') === null &&
+        !active.matches(':disabled')
+      ) {
+        active.click();
+        return true;
+      }
+      const primary = this.primaryFocusForActiveScreen();
+      if (primary) this.focusElement(primary);
+      return false;
+    }
+
     const list = this.visibleActionButtons();
     if (list.length === 0) return false;
-    if (this.active === 'pause' || this.focusIndex < 0 || this.focusIndex >= list.length) {
-      this.clearGamepadFocus();
-      this.focusList = list;
-      this.focusIndex = this.active === 'pause' ? Math.max(0, list.indexOf(document.activeElement as HTMLElement)) : 0;
+    const active = this.currentFocusedElement();
+    if (!active || !list.includes(active)) {
+      const primary = this.primaryFocusForActiveScreen() ?? list[0]!;
+      this.focusElement(primary);
+      return false;
     }
-    const btn = list[this.focusIndex]!;
-    this.paintGamepadFocus();
-    if (!btn.matches('button[data-action]')) return false;
-    btn.click();
+    this.paintSingleGamepadFocus(active);
+    // Browser WebUSB permission picker requires a real click, touch, or keyboard action.
+    if (source === 'gamepad' && active.hasAttribute('data-usb-connect')) return false;
+    if (!active.matches('button[data-action], summary, [data-usb-connect]')) return false;
+    active.click();
     return true;
   }
 
+  handleKeyboardCancel(): boolean {
+    return this.handleCancel('keyboard');
+  }
+
+  handleWindowEscape(event: KeyboardEvent): boolean {
+    if (event.defaultPrevented || event.repeat) return false;
+    if (!this.hasActiveScreen()) return false;
+    if (event.target instanceof Node && this.root.contains(event.target)) return false;
+    if (this.handleCancel('keyboard')) {
+      event.preventDefault();
+      return true;
+    }
+    return false;
+  }
+
   handleGamepadCancel(): boolean {
+    return this.handleCancel('gamepad');
+  }
+
+  private handleCancel(source: 'gamepad' | 'keyboard'): boolean {
+    this.applyNavSourceDevice(source);
+    if (this.isConfirmDialogOpen()) {
+      this.closeConfirmDialog(true);
+      return true;
+    }
+    if (this.active === 'settings') {
+      this.controlsView.discardAndClose();
+      return true;
+    }
     if (this.active === 'missions') {
       this.closeMissions();
       return true;
@@ -1923,17 +2612,107 @@ export class AppScreens {
     if (this.isCutsceneActive()) {
       return this.skipCutscene();
     }
+    if (this.active === 'briefing') {
+      this.callbacks.onStopBriefingAudio?.();
+      this.callbacks.onBackToMenu();
+      return true;
+    }
     if (this.active === 'pause') {
+      const activeEl = this.currentFocusedElement();
+      const focusedPanel = activeEl?.closest<HTMLElement>('.pause-panel');
+      if (focusedPanel && !focusedPanel.hidden) {
+        focusedPanel.hidden = true;
+        const header = this.screens.pause.querySelector<HTMLButtonElement>(
+          `[aria-controls="${focusedPanel.id}"]`,
+        );
+        if (header) {
+          header.setAttribute('aria-expanded', 'false');
+          this.focusElement(header);
+        }
+        return true;
+      }
+      const radioPanel = this.pauseRadioEl;
+      if (!radioPanel.hidden) {
+        radioPanel.hidden = true;
+        const radioHeader = this.screens.pause.querySelector<HTMLButtonElement>(
+          '[aria-controls="pause-radio"]',
+        );
+        if (radioHeader) {
+          radioHeader.setAttribute('aria-expanded', 'false');
+          this.focusElement(radioHeader);
+        }
+        return true;
+      }
       this.callbacks.onResume();
       return true;
+    }
+    if (this.active === 'debrief' || this.active === 'game_over') {
+      const menuBtn = this.screens[this.active].querySelector<HTMLButtonElement>(
+        'button[data-action="menu"]:not(:disabled)',
+      );
+      if (menuBtn && menuBtn.closest('[hidden]') === null) {
+        menuBtn.click();
+        return true;
+      }
+      return false;
+    }
+    if (this.active === 'suffolk_debrief') {
+      if (this.replay) {
+        const btn = q<HTMLButtonElement>(this.screens.suffolk_debrief, '[data-action="suffolk-continue"]');
+        btn.click();
+        return true;
+      }
+      return false;
     }
     if (this.active === 'farewell') {
       this.farewellActive = false;
       this.lastKey = '';
       this.callbacks.onFarewellBack();
+      this.show('menu');
+      this.focusElement(q(this.screens.menu, '[data-action="quit"]'));
       return true;
     }
     return false;
+  }
+
+  private updateOpeningPrompt(): void {
+    const device = this.lastModeUi.menuDevice ?? (this.lastModeUi.mode === 'touch' ? 'touch' : this.lastModeUi.mode === 'gamepad' ? 'gamepad' : 'keyboard');
+    q(this.startButton, '[data-role="start-prompt"]').textContent = getOpeningPrompt(
+      device,
+      this.lastModeUi.brand,
+      this.lastModeUi.recognizedMapping ?? true,
+    );
+  }
+
+  private setPromptBar(el: HTMLElement, backLabel: 'Voltar' | 'Pular' | null, showConfirm = true): void {
+    const device = this.lastModeUi.menuDevice ?? (this.lastModeUi.mode === 'touch' ? 'touch' : this.lastModeUi.mode === 'gamepad' ? 'gamepad' : 'keyboard');
+    const prompt = getMenuPrompt(device, this.lastModeUi.brand, {
+      showConfirm,
+      backLabel,
+      recognizedMapping: this.lastModeUi.recognizedMapping ?? true,
+    });
+    el.textContent = prompt.text;
+    el.setAttribute('aria-label', prompt.accessibleText);
+    el.hidden = !prompt.text;
+  }
+
+  private updateAllPrompts(): void {
+    this.setPromptBar(this.confirmPromptEl, 'Voltar', true);
+    this.setPromptBar(this.menuPromptEl, null, true);
+    this.setPromptBar(this.missionsPromptEl, 'Voltar', true);
+    this.setPromptBar(this.controlsView.getPromptElement(), 'Voltar', true);
+    this.setPromptBar(this.briefingCardPromptEl, 'Voltar', true);
+    this.setPromptBar(this.cutscenePromptEl, 'Pular', true);
+    this.setPromptBar(this.flashbackPromptEl, 'Pular', true);
+    const debriefHasMenu = Boolean(
+      this.debriefActionsEl.querySelector('button[data-action="menu"]:not([hidden]):not(:disabled)'),
+    );
+    this.setPromptBar(this.debriefPromptEl, debriefHasMenu ? 'Voltar' : null, true);
+    this.setPromptBar(this.suffolkDebriefPromptEl, this.replay ? 'Voltar' : null, true);
+    this.setPromptBar(this.gameoverPromptEl, 'Voltar', true);
+    this.setPromptBar(this.ordnancePromptEl, null, true);
+    this.setPromptBar(this.farewellPromptEl, 'Voltar', true);
+    this.setPromptBar(this.pausePromptEl, 'Voltar', true);
   }
 
   sync(
@@ -1945,7 +2724,20 @@ export class AppScreens {
     extras: ScreenSyncExtras = {},
   ): void {
     this.replay = extras.replay === true;
-    const modeUi = inputModeUi ?? DEFAULT_INPUT_MODE_UI;
+    const modeUi: InputModeUi = inputModeUi
+      ? {
+          ...inputModeUi,
+          scheme: inputModeUi.scheme ?? 'classic',
+          recognizedMapping: inputModeUi.recognizedMapping ?? true,
+          menuDevice: inputModeUi.menuDevice ?? (inputModeUi.mode === 'touch' ? 'touch' : inputModeUi.mode === 'gamepad' ? 'gamepad' : 'keyboard'),
+        }
+      : { ...DEFAULT_INPUT_MODE_UI };
+    this.lastModeUi = modeUi;
+    this.lastMuted = muted;
+    this.lastInvertPitch = state.mission.invertPitch;
+    this.hasValidSave = state.save.continueVisible;
+    this.pauseHasLossRisk = state.mission.screen === 'mission';
+
     const retryLabel = modeUi.mode === 'gamepad' ? '↑ OUVIR' : 'TOQUE PARA OUVIR';
     if (this.cutsceneAudioPromptBtn.textContent !== retryLabel) {
       this.cutsceneAudioPromptBtn.textContent = this.flashbackAudioPromptBtn.textContent = retryLabel;
@@ -1954,6 +2746,7 @@ export class AppScreens {
     const chapter = getChapter(state);
     if (name_farewell(this.farewellActive, screen)) {
       this.show('farewell');
+      this.updateAllPrompts();
       return;
     }
     const chapterChanged = !this.chapterViewApplied || chapter !== this.chapter;
@@ -1975,12 +2768,14 @@ export class AppScreens {
     const restoreFlight = state.mission.hasPendingRestore && state.mission.pendingCheckpointId !== 'piave_briefing';
     const intro = extras.piaveBriefing?.intro ?? (restoreFlight ? 'orders' : 'quiet');
     const piaveScene = closing ? 'return' : chapter === 'piave' && intro !== 'orders' ? intro : 0;
+    const keepSettingsOnMenu = this.active === 'settings' && this.settingsOrigin === 'menu';
+    const keepSettingsOnPause = this.active === 'settings' && this.settingsOrigin === 'pause';
     const name: ScreenName | null = flashback
       ? 'flashback'
       : screen === 'mission' && state.mission.paused
-        ? 'pause'
+        ? (keepSettingsOnPause ? 'settings' : 'pause')
         : screen === 'menu'
-          ? (this.active === 'missions' ? 'missions' : 'menu')
+          ? (this.active === 'missions' ? 'missions' : keepSettingsOnMenu ? 'settings' : 'menu')
           : screen === 'briefing' || closing
             ? 'briefing'
             : screen === 'debrief' || screen === 'victory'
@@ -2001,11 +2796,14 @@ export class AppScreens {
     this.piaveBriefing = extras.piaveBriefing;
     const restartBriefing = name === 'briefing' && this.active === 'briefing' &&
       (chapterChanged || newPiave || (this.piave.scene === 'return' && !closing));
-    const openingPause = name === 'pause' && this.active !== 'pause';
+    const openingPause = name === 'pause' && this.active !== 'pause' && this.active !== 'settings';
     this.show(name, piaveScene);
     const saveWarning = !this.replay && !state.mission.hasPendingRestore && state.mission.campaignStarted &&
       state.save.lastWriteOk === false && (chapter === 'suffolk' || (chapter === 'piave' && screen === 'briefing'))
       ? 'Não foi possível salvar. ' + saveRecoveryText(state.save) : '';
+    if (extras.pauseDetails?.pauseInstruction !== undefined) {
+      this.lastPauseInstruction = extras.pauseDetails.pauseInstruction;
+    }
     if (name === 'pause') {
       q<HTMLButtonElement>(this.screens.pause, '[data-action="review-segunda-memory"]').hidden =
         !extras.segundaMemoryReplay;
@@ -2019,6 +2817,20 @@ export class AppScreens {
         this.pauseInstructionEl.textContent = instruction;
         this.pauseInstructionEl.hidden = !instruction;
       }
+    }
+    if (name === 'settings') {
+      this.controlsView.syncSnapshot({
+        activeMode: modeUi.mode,
+        brand: modeUi.brand,
+        connected: modeUi.connected,
+        recognizedMapping: modeUi.recognizedMapping ?? true,
+        appliedScheme: modeUi.scheme ?? 'classic',
+        appliedInvertPitch: state.mission.invertPitch,
+        muted,
+        chapter,
+        pauseInstruction: this.lastPauseInstruction,
+        openedFromPause: this.settingsOrigin === 'pause',
+      });
     }
     if (restartBriefing) {
       this.piave.cancel();
@@ -2043,19 +2855,36 @@ export class AppScreens {
         el.textContent = saveWarning;
         el.hidden = !saveWarning;
       });
-      const pauseKey = getControlHints(modeUi.mode, modeUi.brand).rows.find(({ action }) => action === 'Pausa')?.keys;
+      const bindings = getControlBindings({
+        mode: modeUi.mode,
+        brand: modeUi.brand,
+        scheme: modeUi.scheme ?? 'classic',
+        invertPitch: state.mission.invertPitch,
+        recognizedMapping: modeUi.recognizedMapping ?? true,
+        hasBombs: chapter !== 'segunda',
+      });
+      const pauseKey = bindings.tokens.pause;
+      const weaponsHint = bindings.tokens.launchWeaponsHint
+        ? `${bindings.tokens.launchWeaponsHint}.`
+        : '';
       const pauseHint = `Pausa para ver objetivos e controles (${pauseKey}).`;
       const instruction = chapter === 'piave' ? 'Destrua 2 dos 3 pilares e volte à pista.' : '';
-      this.briefingPauseHintEl.textContent = instruction ? instruction + ' ' + pauseHint : pauseHint;
-      this.cutscenePauseHintEl.textContent = instruction ? instruction + ` Pausa (${pauseKey}).` : pauseHint;
+      const baseCutsceneHint = instruction ? `${instruction} Pausa (${pauseKey}).` : pauseHint;
+      this.briefingPauseHintEl.textContent = [weaponsHint, instruction, pauseHint].filter(Boolean).join(' ');
+      this.cutscenePauseHintEl.textContent = [weaponsHint, baseCutsceneHint].filter(Boolean).join(' ');
     } else if (name === 'flashback') this.updateFlashback(muted);
     else if (name === 'debrief') {
       if (chapter === 'segunda') this.updateSegundaDebrief(state, extras.segundaDebrief ?? null);
       else this.updateDebrief(state, summary);
+      const primary = this.primaryFocusForActiveScreen();
+      if (primary && !this.screens.debrief.contains(document.activeElement)) {
+        this.focusElement(primary, false);
+      }
     } else if (name === 'suffolk_debrief') this.updateSuffolkDebrief(state, extras.suffolkDebrief ?? null, saveWarning);
     else if (name === 'game_over') this.updateGameOver(state, summary, extras.segundaDebrief?.lossCause);
     else if (name === 'pause') this.updatePause(muted, state.mission.invertPitch, modeUi, chapter);
     else if (name === 'out_of_ordnance') this.updateOrdnance(ordnance, extras.prologueMiss);
+    this.updateAllPrompts();
     if (name === 'briefing' || name === 'debrief') {
       const message = launchStatus === 'failed'
         ? 'Não foi possível carregar os recursos da missão. Verifique a conexão e recarregue a página para tentar voar.'
@@ -2233,38 +3062,19 @@ export class AppScreens {
     this.soundToggleEl.setAttribute('aria-pressed', String(muted));
     this.invertToggleEl.textContent = invertPitch ? 'INVERTER ARFAGEM: SIM' : 'INVERTER ARFAGEM: NÃO';
     this.invertToggleEl.setAttribute('aria-pressed', String(invertPitch));
+    this.pauseDisconnectEl.hidden = !modeUi.disconnectPauseNotice;
     this.applyInputModeUi(modeUi);
   }
 
   private applyInputModeUi(ui: InputModeUi): void {
-    const hints = getControlHints(ui.mode, ui.brand);
+    const hints = getControlHints(ui.mode, ui.brand, ui.scheme ?? 'classic', this.lastInvertPitch);
     const preferredMode = ui.preferredMode ?? ui.mode;
-    const buttonText = inputModeButtonText(
-      preferredMode,
-      ui.brand,
-      ui.connected,
-      ui.available.length,
-    );
-    const canCycle = ui.available.length > 1;
-    q(this.startButton, '[data-role="start-prompt"]').textContent = ui.mode === 'touch'
-      ? 'Toque para iniciar'
-      : ui.mode === 'gamepad' ? `Pressione ${ui.brand === 'playstation' ? '×' : 'A'} para iniciar`
-        : 'Pressione Enter para iniciar';
-    this.menuInputModeBtn.hidden = !canCycle;
-    this.pauseInputModeBtn.hidden = !canCycle;
-    this.menuInputModeBtn.textContent = buttonText;
-    this.pauseInputModeBtn.textContent = buttonText;
-    this.menuInputModeBtn.setAttribute('aria-label', `${buttonText} (alternar)`);
-    this.pauseInputModeBtn.setAttribute('aria-label', `${buttonText} (alternar)`);
-    const disconnected = preferredMode === 'gamepad' && !ui.connected ? 'Controle desconectado' : '';
-    const rows = hints.rows
-      .filter(({ action }) => this.chapter !== 'segunda' || action !== 'Bomba')
-      .map(({ action, keys }) => {
-        const line = document.createElement('p');
-        line.textContent = `${action} · ${keys}`;
-        return line;
-      });
-    this.pauseLegendEl.replaceChildren(...(disconnected ? [disconnected, ...rows] : rows));
+    this.updateOpeningPrompt();
+    const disconnected = preferredMode === 'gamepad' && !ui.connected
+      ? 'Controle desconectado'
+      : ui.connected && ui.recognizedMapping === false
+        ? 'Controle não reconhecido'
+        : '';
     this.menuFooterEl.textContent = `${hints.footer}${disconnected ? ` · ${disconnected}` : ''}${DEBUG_GATE ? ' · F9 CHECKPOINTS' : ''}`;
   }
 

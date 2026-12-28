@@ -5,7 +5,13 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MEMORY_LINES, SEGUNDA_MEMORY_MASTERS, type MemoryCue, type MemoryMasters } from '../audio/segundaAudio.ts';
 import { FixedTimestepClock } from '../core/clock.ts';
 import { createFlightInput } from '../core/input.ts';
-import type { ControllerBrand, GamepadUiActions, InputMode, InputSource } from '../core/input.ts';
+import type {
+  ControllerBrand,
+  FlightControlScheme,
+  GamepadUiActions,
+  InputMode,
+  InputSource,
+} from '../core/input.ts';
 import { CADET_FLIGHT, SegundaMemoryFlight, type MemoryPhase } from '../mission/segundaMemoryFlight.ts';
 import { TouchControls } from '../platform/touchControls.ts';
 import { WING_DIP_SEC, SegundaMemoryView } from '../world/segundaMemoryView.ts';
@@ -121,18 +127,31 @@ export class SegundaMemory {
     return button;
   }
 
-  private navigate(direction: number) {
+  private navigate(direction: number, wrap = true) {
     const buttons = [this.pause, this.skip, this.help, this.left, this.right].filter(b => !b.hidden);
+    if (buttons.length === 0) return;
     const index = buttons.findIndex(b => b === document.activeElement);
-    buttons[(index + direction + buttons.length) % buttons.length]?.focus();
+    if (index < 0) {
+      buttons[0]?.focus();
+      return;
+    }
+    const next = wrap
+      ? (index + direction + buttons.length) % buttons.length
+      : Math.max(0, Math.min(buttons.length - 1, index + direction));
+    buttons[next]?.focus();
   }
 
   gamepad(ui: GamepadUiActions) {
     if (ui.cancel) this.skip.click();
     else if (ui.pause) this.pause.click();
-    else if (ui.navY) this.navigate(ui.navY);
-    else if (ui.confirm && document.activeElement instanceof HTMLButtonElement &&
-      this.root.contains(document.activeElement)) document.activeElement.click();
+    else if (ui.navX || ui.navY) this.navigate(ui.navX || ui.navY, false);
+    else if (ui.confirm) {
+      if (document.activeElement instanceof HTMLButtonElement && this.root.contains(document.activeElement)) {
+        document.activeElement.click();
+      } else {
+        this.pause.focus();
+      }
+    }
   }
 
   get active() { return !!this.flight; }
@@ -290,13 +309,19 @@ export class SegundaMemory {
     if (before !== flight.phase) this.phaseSeconds = 0;
   }
 
-  tick(dt: number, mode: InputMode, brand: ControllerBrand, invertPitch = false) {
+  tick(
+    dt: number,
+    mode: InputMode,
+    brand: ControllerBrand,
+    invertPitch = false,
+    scheme: FlightControlScheme = 'classic',
+  ) {
     if (!this.flight || this.paused) return;
     this.clock.step(dt, step => this.step(step, mode === 'touch', invertPitch));
-    if (this.flight) this.paint(mode, brand);
+    if (this.flight) this.paint(mode, brand, scheme);
   }
 
-  private paint(mode: InputMode, brand: ControllerBrand) {
+  private paint(mode: InputMode, brand: ControllerBrand, scheme: FlightControlScheme = 'classic') {
     const flight = this.flight!;
     const { phase, assist } = flight;
     if (flight.canSteer && mode === 'touch' && !this.touch) {
@@ -310,7 +335,7 @@ export class SegundaMemory {
     this.left.hidden = this.right.hidden = assist !== 'choose';
     if ([this.help, this.left, this.right].some(b => b.hidden && document.activeElement === b)) this.pause.focus();
     label(this.pause, 'Pausar');
-    label(this.hint, this.cue === 'reply' ? '' : flight.hint(mode, brand));
+    label(this.hint, this.cue === 'reply' ? '' : flight.hint(mode, brand, scheme));
     const cadetSeconds = this.elapsed - this.cadetsStartedAt;
     const place = this.onDeck && this.phaseSeconds < 3 ? 'Maceió · Brasil'
       : phase === 'italy' && this.phaseSeconds < 3 ? 'Itália · Dezembro de 1944'

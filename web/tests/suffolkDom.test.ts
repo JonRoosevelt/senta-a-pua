@@ -582,6 +582,8 @@ it('opens the landing instructions and retries final through the pause screen', 
   expect(root.querySelector('[data-role="pause-instruction"]')?.textContent).toContain('arremeta com potência máxima');
   expect(root.querySelector('[data-role="pause-objectives"]')?.textContent).toContain('Pousar e parar na pista');
   root.querySelector<HTMLButtonElement>('[data-action="restart-checkpoint"]')!.click();
+  expect(document.activeElement).toBe(root.querySelector('[data-action="confirm-cancel"]'));
+  root.querySelector<HTMLButtonElement>('[data-action="confirm-accept"]')!.click();
   expect(session.suffolk.phase).toBe('FINAL');
   expect(state.player.pos.x).toBe(0);
   expect(state.mission.paused).toBe(false);

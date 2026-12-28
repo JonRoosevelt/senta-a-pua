@@ -193,6 +193,10 @@ export class TouchControls implements InputSource {
     this.clearHeldActions();
   }
 
+  isInteracting(): boolean {
+    return this.stickPointer !== null || this.throttlePointer !== null || this.buttonPointerKeys.size > 0;
+  }
+
   private bind<K extends keyof HTMLElementEventMap>(
     target: HTMLElement,
     type: K,

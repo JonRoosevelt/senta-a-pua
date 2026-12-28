@@ -5,16 +5,21 @@ import { SEGUNDA_TRAIN, segundaCarPoseAt } from './combat/segundaTrain.ts';
 import { FixedTimestepClock } from './core/clock.ts';
 import {
   CONTROLLER_BRAND_STORAGE_KEY,
+  FLIGHT_SCHEME_STORAGE_KEY,
   GamepadUiTracker,
   INPUT_MODE_STORAGE_KEY,
+  INVERT_PITCH_STORAGE_KEY,
   availableInputModes,
-  createFlightInput,
+  isGamepadGameplayNeutral,
   nextInputMode,
   parseStoredControllerBrand,
   parseStoredInputMode,
+  parseStoredInvertPitch,
+  resolveFlightModeOnConnectionChange,
+  resolveFlightScheme,
   resolveInputMode,
-  sampleGamepad,
   type ControllerBrand,
+  type FlightControlScheme,
   type GamepadUiActions,
   type InputMode,
 } from './core/input.ts';
@@ -63,6 +68,7 @@ import { SegundaMemory } from './ui/segundaMemory.ts';
 import { buildSegundaHudOverlay, tickStopDetail } from './ui/segundaHud.ts';
 import { buildSuffolkHudOverlay } from './ui/suffolkHud.ts';
 import { shouldResetCanopyOverlay } from './ui/canopyOverlayGuard.ts';
+import { InputDeviceTracker, eventFiresTouch } from './ui/inputDeviceTracker.ts';
 import { AppScreens, type InputModeUi, type ScreenCallbacks } from './ui/screens.ts';
 import { PoValleyWorldScene } from './world/worldScene.ts';
 import { MemoryStorage } from './save/storage.ts';
@@ -136,6 +142,8 @@ async function boot(): Promise<void> {
       reconSavedInvincible = null;
     }
     session.suppressHeldInput();
+    keyboard.waitForNeutralGamepad();
+    gamepadUi.requireRelease();
     touch?.syncThrottle();
   };
 
@@ -205,12 +213,17 @@ async function boot(): Promise<void> {
     }
   };
   let storedMode = parseStoredInputMode(readStored(INPUT_MODE_STORAGE_KEY));
+  let flightScheme: FlightControlScheme = resolveFlightScheme(readStored(FLIGHT_SCHEME_STORAGE_KEY));
+  state.mission.invertPitch = parseStoredInvertPitch(readStored(INVERT_PITCH_STORAGE_KEY));
+  keyboard.setFlightScheme(flightScheme);
   let cachedBrand: ControllerBrand =
     parseStoredControllerBrand(readStored(CONTROLLER_BRAND_STORAGE_KEY)) ?? 'generic';
   let padInfo = keyboard.getGamepadInfo();
   let gamepadConnected = padInfo.connected;
   let liveBrand: ControllerBrand = padInfo.brand;
   let livePadId = padInfo.id;
+  let recognizedMapping = padInfo.recognizedMapping;
+  let disconnectPauseNotice = false;
   if (gamepadConnected) {
     cachedBrand = padInfo.brand;
     writeStored(CONTROLLER_BRAND_STORAGE_KEY, cachedBrand);
@@ -227,19 +240,32 @@ async function boot(): Promise<void> {
   const resolveEffectiveMode = (): InputMode => resolveInputMode({
     stored: storedMode,
     available: availableModes,
-    connected: gamepadConnected,
+    connected: gamepadConnected && recognizedMapping,
     touch: hasTouch,
   });
   let inputMode = resolveEffectiveMode();
+  let activeFlightGamepad = inputMode === 'gamepad';
   const preferredInputMode = (): InputMode =>
     storedMode && availableModes.includes(storedMode) ? storedMode : inputMode;
   const activeBrand = (): ControllerBrand => (gamepadConnected ? liveBrand : cachedBrand);
+  const deviceTracker = new InputDeviceTracker({
+    initialDevice: hasTouch ? 'touch' : 'keyboard',
+    onChange: (device) => {
+      deviceTracker.syncBodyClasses(document.body);
+      screens?.onMenuDeviceChange(device);
+    },
+  });
+  deviceTracker.syncBodyClasses(document.body);
   const inputModeUi = (): InputModeUi => ({
     mode: inputMode,
     preferredMode: preferredInputMode(),
     brand: activeBrand(),
     connected: gamepadConnected,
     available: availableModes,
+    scheme: flightScheme,
+    recognizedMapping,
+    menuDevice: deviceTracker.getDevice(),
+    disconnectPauseNotice,
   });
 
   function applyModeVisuals(): void {
@@ -409,6 +435,7 @@ async function boot(): Promise<void> {
         isTouch: inputMode === 'touch',
         inputMode,
         controllerBrand: activeBrand(),
+        flightScheme,
         lesson: overlay.lesson,
         paused,
         suppressed: reconActive || overlay.dead || overlay.stall || overlay.flakWarning ||
@@ -436,7 +463,7 @@ async function boot(): Promise<void> {
         viewport.height,
         session.prologue.respawnTimerSec,
         sound.isMuted,
-        { mode: inputMode, brand: activeBrand() },
+        { mode: inputMode, brand: activeBrand(), scheme: flightScheme },
       );
       latestOverlay = prologueOverlay;
       if (prologueBlast) {
@@ -445,7 +472,7 @@ async function boot(): Promise<void> {
         return;
       }
       applyGuidance(prologueOverlay, session.prologue.combat.stats);
-      hud.update(renderState, prologueOverlay, inputMode);
+      hud.update(renderState, prologueOverlay, inputMode, activeBrand());
       touch?.setHudLockHighlights(prologueOverlay);
       return;
     }
@@ -459,21 +486,21 @@ async function boot(): Promise<void> {
         viewport.height,
         session.suffolk.respawnTimerSec,
         sound.isMuted,
-        { mode: inputMode, brand: activeBrand() },
+        { mode: inputMode, brand: activeBrand(), scheme: flightScheme },
       );
       latestOverlay = suffolkOverlay;
       applyGuidance(suffolkOverlay, session.suffolk.combat.stats);
-      hud.update(renderState, suffolkOverlay, inputMode);
+      hud.update(renderState, suffolkOverlay, inputMode, activeBrand());
       touch?.setHudLockHighlights(suffolkOverlay);
       return;
     }
     if (segundaChapter) {
       microTips.dismissCurrent();
       const overlay = buildSegundaHudOverlay(
-        state, session.segunda, camera, viewport.width, viewport.height, sound.isMuted, inputMode, activeBrand(),
+        state, session.segunda, camera, viewport.width, viewport.height, sound.isMuted, inputMode, activeBrand(), flightScheme,
       );
       latestOverlay = overlay;
-      hud.update(renderState, overlay, inputMode);
+      hud.update(renderState, overlay, inputMode, activeBrand());
       if (hud.taskVisible && !memoryActive && onMission) tickStopDetail(session.segunda, overlay, realDtSec);
       touch?.setHudLockHighlights(overlay);
       return;
@@ -490,6 +517,7 @@ async function boot(): Promise<void> {
       {
         mode: inputMode,
         brand: activeBrand(),
+        scheme: flightScheme,
         reconActive,
         reconProgress: spotter.getProgress(),
         realDtSec,
@@ -497,7 +525,7 @@ async function boot(): Promise<void> {
     );
     applyGuidance(overlay, session.combat.stats);
     latestOverlay = overlay;
-    hud.update(renderState, overlay, inputMode);
+    hud.update(renderState, overlay, inputMode, activeBrand());
     if (reconActive) touch?.setLockHighlights(false, false);
     else touch?.setHudLockHighlights(overlay);
   };
@@ -581,8 +609,7 @@ async function boot(): Promise<void> {
         !gym?.choosing &&
         !flashback &&
         !memory.active &&
-        state.mission.screen === 'mission' &&
-        state.mission.paused,
+        screens.isSettingsOpen(),
     );
   };
 
@@ -602,12 +629,16 @@ async function boot(): Promise<void> {
         (session.isSegundaChapter() && session.segunda.phase === 'memory')) return;
     if (debugSelectorOpen?.() ?? false) return;
     if (state.mission.paused) {
+      disconnectPauseNotice = false;
       session.resume();
+      keyboard.waitForNeutralGamepad();
+      gamepadUi.requireRelease();
       sound.unlock();
       applyPauseState();
       return;
     }
     session.pause();
+    gamepadUi.requireRelease();
     applyPauseState();
   }
 
@@ -694,10 +725,9 @@ async function boot(): Promise<void> {
       }
       const pending = state.mission.pendingCheckpointId;
       session.launchMission();
-      if (session.isPrologueChapter() || suffolkExercise || piaveExercise) {
-        resetInputs();
-        keyboard.waitForNeutralGamepad();
-      }
+      resetInputs();
+      keyboard.waitForNeutralGamepad();
+      gamepadUi.requireRelease();
       if (session.isSuffolkChapter()) resetSuffolkWorldState();
       snapView();
       if (state.mission.screen === 'mission' && (!pending || pending.endsWith('_briefing'))) {
@@ -708,7 +738,9 @@ async function boot(): Promise<void> {
       sound.stopVoiceover();
       sound.setBlastMuffle(false);
       canopyOil.reset();
+      disconnectPauseNotice = false;
       session.returnToMenu();
+      gamepadUi.requireRelease();
       snapView();
     },
     onRetry: () => {
@@ -716,27 +748,40 @@ async function boot(): Promise<void> {
       spotter.resetForNewRun();
       sound.setBlastMuffle(false);
       canopyOil.reset();
+      disconnectPauseNotice = false;
       session.retryMissionFromDebrief();
+      resetInputs();
+      keyboard.waitForNeutralGamepad();
+      gamepadUi.requireRelease();
       snapView();
     },
     onReorganize: () => {
       sound.setBlastMuffle(false);
       canopyOil.reset();
+      disconnectPauseNotice = false;
       session.organizeSquadronFromGameOver();
       if (session.isPrologueChapter()) resetPrologueWorldState();
       if (session.isSuffolkChapter()) resetSuffolkWorldState();
+      resetInputs();
+      keyboard.waitForNeutralGamepad();
+      gamepadUi.requireRelease();
       snapView();
     },
     onFarewellBack: () => {
       session.returnToMenu();
+      gamepadUi.requireRelease();
       snapView();
     },
     onResume: () => {
+      disconnectPauseNotice = false;
       session.resume();
+      keyboard.waitForNeutralGamepad();
+      gamepadUi.requireRelease();
       sound.unlock();
       applyPauseState();
     },
     onRestartCheckpoint: () => {
+      disconnectPauseNotice = false;
       endReconIfActive();
       sound.setBlastMuffle(false);
       canopyOil.reset();
@@ -746,6 +791,8 @@ async function boot(): Promise<void> {
         sound.syncRadio(session.suffolk.flow.radio);
         resetSuffolkWorldState();
       }
+      keyboard.waitForNeutralGamepad();
+      gamepadUi.requireRelease();
       applyPauseState();
       snapView();
     },
@@ -756,13 +803,16 @@ async function boot(): Promise<void> {
     },
     onToggleInvertPitch: () => {
       state.mission.invertPitch = !state.mission.invertPitch;
+      writeStored(INVERT_PITCH_STORAGE_KEY, state.mission.invertPitch ? '1' : '0');
       syncScreens();
     },
     onPauseMenu: () => {
+      disconnectPauseNotice = false;
       endReconIfActive();
       sound.setBlastMuffle(false);
       canopyOil.reset();
       session.returnToMenuFromPause();
+      gamepadUi.requireRelease();
       applyPauseState();
       snapView();
     },
@@ -771,6 +821,8 @@ async function boot(): Promise<void> {
       sound.handleEvents([{ type: 'ui_confirm' }]);
       session.returnToCheckpointFromOutOfOrdnance();
       resetInputs();
+      keyboard.waitForNeutralGamepad();
+      gamepadUi.requireRelease();
       snapView();
     },
     onToggleInputMode: () => {
@@ -785,6 +837,78 @@ async function boot(): Promise<void> {
       updateHud();
       syncScreens();
     },
+    onApplyControls: ({ scheme, invertPitch, restoreDefaults }) => {
+      sound.unlock();
+      sound.handleEvents([{ type: 'ui_confirm' }]);
+      flightScheme = scheme;
+      state.mission.invertPitch = invertPitch;
+      writeStored(FLIGHT_SCHEME_STORAGE_KEY, scheme);
+      writeStored(INVERT_PITCH_STORAGE_KEY, invertPitch ? '1' : '0');
+      if (restoreDefaults) {
+        storedMode = null;
+        try {
+          window.localStorage?.removeItem(INPUT_MODE_STORAGE_KEY);
+        } catch {
+          // Ignore storage errors.
+        }
+        inputMode = resolveFlightModeOnConnectionChange({
+          currentMode: inputMode,
+          stored: storedMode,
+          available: availableModes,
+          connected: gamepadConnected && recognizedMapping,
+          touch: hasTouch,
+          inLiveFlight: state.mission.screen === 'mission',
+        });
+        applyModeVisuals();
+      }
+      keyboard.setFlightScheme(scheme);
+      keyboard.waitForNeutralGamepad();
+      gamepadUi.requireRelease();
+      resetInputs();
+      session.suppressHeldInput();
+      session.prologue.suppressHeldInput();
+      session.suffolk.suppressHeldInput();
+      updateHud();
+      syncScreens();
+    },
+    onRestoreDefaultControls: () => {
+      sound.unlock();
+      sound.handleEvents([{ type: 'ui_confirm' }]);
+      flightScheme = 'classic';
+      state.mission.invertPitch = false;
+      storedMode = null;
+      writeStored(FLIGHT_SCHEME_STORAGE_KEY, 'classic');
+      writeStored(INVERT_PITCH_STORAGE_KEY, '0');
+      try {
+        window.localStorage?.removeItem(INPUT_MODE_STORAGE_KEY);
+      } catch {
+        // Ignore storage errors.
+      }
+      inputMode = resolveFlightModeOnConnectionChange({
+        currentMode: inputMode,
+        stored: storedMode,
+        available: availableModes,
+        connected: gamepadConnected && recognizedMapping,
+        touch: hasTouch,
+        inLiveFlight: state.mission.screen === 'mission',
+      });
+      applyModeVisuals();
+      keyboard.setFlightScheme('classic');
+      keyboard.waitForNeutralGamepad();
+      gamepadUi.requireRelease();
+      resetInputs();
+      session.suppressHeldInput();
+      session.prologue.suppressHeldInput();
+      session.suffolk.suppressHeldInput();
+      updateHud();
+      syncScreens();
+    },
+    onScreenTransition: () => {
+      gamepadUi.requireRelease();
+    },
+    onSettingsVisibilityChange: () => {
+      syncScreens();
+    },
     onRestartMission: () => {
       sound.unlock();
       sound.handleEvents([{ type: 'ui_confirm' }]);
@@ -792,6 +916,8 @@ async function boot(): Promise<void> {
       spotter.resetForNewRun();
       if (!session.restartSegundaFromDebrief()) session.restartMissionFromOutOfOrdnance();
       resetInputs();
+      keyboard.waitForNeutralGamepad();
+      gamepadUi.requireRelease();
       snapView();
     },
     onPiaveReturnEnd: () => syncScreens(),
@@ -921,6 +1047,25 @@ async function boot(): Promise<void> {
       const suffolkSpawnRevision = session.suffolk.runwaySpawnRevision;
       const piaveSpawnRevision = session.piaveRunwaySpawnRevision;
       const input = inputSource.sample(dt);
+      const sources = keyboard.getLastSampleSources();
+      const touchInteracting = Boolean(touch?.isInteracting());
+      if (state.mission.screen === 'mission' && !state.mission.paused && !memory.active && !session.isFlashbackActive()) {
+        let nextFlightMode: InputMode | null = null;
+        if (touchInteracting && availableModes.includes('touch')) {
+          nextFlightMode = 'touch';
+          activeFlightGamepad = false;
+        } else if (sources.gamepad && gamepadConnected && recognizedMapping) {
+          nextFlightMode = 'gamepad';
+          activeFlightGamepad = true;
+        } else if (sources.keyboard && availableModes.includes('keyboard')) {
+          nextFlightMode = 'keyboard';
+          activeFlightGamepad = false;
+        }
+        if (nextFlightMode && nextFlightMode !== inputMode) {
+          inputMode = nextFlightMode;
+          applyModeVisuals();
+        }
+      }
       gym?.tick(input.fire);
       const call = session.prologue.flow.radio;
       if (call?.id === 'pro_hit_blind') call.playing = sound.isBlastRadioPlaying;
@@ -929,9 +1074,8 @@ async function boot(): Promise<void> {
           piaveSpawnRevision !== session.piaveRunwaySpawnRevision) {
         resetInputs();
         if (previousSuffolkPhase === 'CLEARANCE' && session.suffolk.phase === 'FINAL') arrival.start(null);
-        const heldPad = createFlightInput();
-        sampleGamepad(keyboard.getActiveGamepad(), heldPad);
-        keyboard.waitForNeutralGamepad(Object.values(heldPad).some(Boolean));
+        const pad = keyboard.getActiveGamepad();
+        keyboard.waitForNeutralGamepad(!isGamepadGameplayNeutral(pad, flightScheme));
         touch?.syncThrottle();
         cameraController.snapToPlayer(state.player);
         lastObservedDead = state.player.isDead;
@@ -983,19 +1127,46 @@ async function boot(): Promise<void> {
     if (
       info.connected === gamepadConnected &&
       info.id === livePadId &&
+      info.recognizedMapping === recognizedMapping &&
       (!info.connected || info.brand === liveBrand)
     ) {
       return;
     }
+    const wasConnected = gamepadConnected;
+    const wasActiveInFlight =
+      wasConnected &&
+      !info.connected &&
+      (inputMode === 'gamepad' || activeFlightGamepad) &&
+      state.mission.screen === 'mission' &&
+      !state.mission.paused &&
+      !memory.active &&
+      !session.isFlashbackActive();
+
     gamepadConnected = info.connected;
     liveBrand = info.brand;
     livePadId = info.id;
+    recognizedMapping = info.recognizedMapping;
     if (gamepadConnected) {
       cachedBrand = info.brand;
       writeStored(CONTROLLER_BRAND_STORAGE_KEY, cachedBrand);
+      disconnectPauseNotice = false;
+    } else {
+      activeFlightGamepad = false;
     }
-    const nextMode = resolveEffectiveMode();
-    if (nextMode !== inputMode || nextMode === 'gamepad') {
+    const inLiveFlight =
+      state.mission.screen === 'mission' &&
+      !state.mission.paused &&
+      !memory.active &&
+      !session.isFlashbackActive();
+    const nextMode = resolveFlightModeOnConnectionChange({
+      currentMode: inputMode,
+      stored: storedMode,
+      available: availableModes,
+      connected: gamepadConnected && recognizedMapping,
+      touch: hasTouch,
+      inLiveFlight,
+    });
+    if (nextMode !== inputMode) {
       inputMode = nextMode;
       applyModeVisuals();
     }
@@ -1005,15 +1176,24 @@ async function boot(): Promise<void> {
     session.suffolk.suppressHeldInput();
     if (gamepadConnected) {
       keyboard.waitForNeutralGamepad();
+      gamepadUi.requireRelease();
       gamepadUi.sample(keyboard.getActiveGamepad());
     } else {
       gamepadUi.reset();
+    }
+    if (wasActiveInFlight) {
+      disconnectPauseNotice = true;
+      session.pause();
+      sound.setPaused(true);
     }
     updateHud();
     syncScreens();
   }
 
   function handleGamepadUi(ui: GamepadUiActions): void {
+    if (ui.anyFreshInput) {
+      deviceTracker.onFreshGamepadInput();
+    }
     if (memory.active) {
       memory.gamepad(ui);
       return;
@@ -1028,6 +1208,7 @@ async function boot(): Promise<void> {
     }
     if (ui.pause) {
       if (screens.piave.scene !== null) screens.piave.togglePause();
+      else if (screens.isSettingsOpen()) screens.handleGamepadCancel();
       else if (state.mission.screen === 'mission') {
         sound.unlock();
         handlePauseToggle();
@@ -1035,7 +1216,7 @@ async function boot(): Promise<void> {
       return;
     }
     if (state.mission.screen === 'mission' && !state.mission.paused && !session.isFlashbackActive()) return;
-    if (ui.navY !== 0) screens.handleGamepadNav(ui.navY);
+    if (ui.navY !== 0 || (ui.navX ?? 0) !== 0) screens.handleGamepadNav(ui.navY, ui.navX ?? 0);
     if (ui.confirm) {
       sound.unlock();
       screens.handleGamepadConfirm();
@@ -1046,7 +1227,11 @@ async function boot(): Promise<void> {
 
   window.addEventListener('gamepadconnected', () => refreshGamepadState());
   window.addEventListener('gamepaddisconnected', () => refreshGamepadState());
-  window.addEventListener('blur', () => resetInputs());
+  window.addEventListener('blur', () => {
+    resetInputs();
+    gamepadUi.requireRelease();
+    keyboard.waitForNeutralGamepad();
+  });
   window.addEventListener('pointercancel', () => resetInputs());
   window.addEventListener('touchcancel', () => resetInputs());
   document.addEventListener('visibilitychange', () => {
@@ -1055,9 +1240,53 @@ async function boot(): Promise<void> {
     if (document.visibilityState === 'hidden') {
       sound.syncMusic(null);
       resetInputs();
+      gamepadUi.requireRelease();
+      keyboard.waitForNeutralGamepad();
       sound.clearSegundaEffects();
     }
   });
+
+  // Menu input device switching (strictly separated from flight mode and touchAssist).
+  window.addEventListener('mousemove', (event) => {
+    deviceTracker.onMouseMove(event.clientX, event.clientY, eventFiresTouch(event));
+  }, { passive: true });
+  window.addEventListener('mousedown', (event) => {
+    deviceTracker.onMouseClickOrWheel(eventFiresTouch(event));
+  }, { passive: true });
+  window.addEventListener('wheel', (event) => {
+    deviceTracker.onMouseClickOrWheel(eventFiresTouch(event));
+  }, { passive: true });
+  const restoreTouchFlightIfActive = (target: EventTarget | null): void => {
+    if (!hasTouch || !availableModes.includes('touch') || inputMode === 'touch') return;
+    if (
+      state.mission.screen !== 'mission' ||
+      state.mission.paused ||
+      memory.active ||
+      session.isFlashbackActive() ||
+      spotter.isActive()
+    ) {
+      return;
+    }
+    if (target instanceof Element && target.closest('button, [data-action]')) return;
+    inputMode = 'touch';
+    activeFlightGamepad = false;
+    applyModeVisuals();
+    updateHud();
+  };
+  window.addEventListener('touchstart', (event) => {
+    deviceTracker.onTouchDown();
+    restoreTouchFlightIfActive(event.target);
+    sound.unlock();
+  }, { passive: true });
+  window.addEventListener('pointerdown', (event) => {
+    if (event.pointerType === 'touch') {
+      deviceTracker.onTouchDown();
+      restoreTouchFlightIfActive(event.target);
+    } else if (event.pointerType === 'mouse') {
+      deviceTracker.onMouseClickOrWheel(false);
+    }
+    sound.unlock();
+  }, { passive: true });
 
   const preventSelection = (event: Event): void => {
     event.preventDefault();
@@ -1067,20 +1296,38 @@ async function boot(): Promise<void> {
   document.addEventListener('dragstart', preventSelection);
   document.addEventListener('gesturestart', preventSelection, { passive: false });
 
-  // Audio unlock + mute toggle (M).
-  window.addEventListener('pointerdown', () => sound.unlock(), { passive: true });
-  window.addEventListener('touchstart', () => sound.unlock(), { passive: true });
+  // Audio unlock + mute toggle (M) + keyboard navigation detection.
   window.addEventListener('keydown', (event) => {
     sound.unlock();
+    if (
+      event.key === 'Tab' ||
+      event.key === 'Enter' ||
+      event.key === 'Escape' ||
+      event.key === ' ' ||
+      event.key.startsWith('Arrow')
+    ) {
+      deviceTracker.onKeyboardNav();
+    }
     if (screens.isOpening() && event.key === 'Enter') {
       event.preventDefault();
-      if (!event.repeat) screens.handleGamepadConfirm();
+      if (!event.repeat) screens.handleKeyboardConfirm();
+      return;
+    }
+    if (
+      (event.key === 'ArrowUp' || event.key === 'ArrowDown' || event.key === 'ArrowLeft' || event.key === 'ArrowRight') &&
+      screens.hasActiveScreen() &&
+      !(event.target instanceof Node && screensRoot.contains(event.target))
+    ) {
+      event.preventDefault();
+      const deltaY = event.key === 'ArrowUp' ? -1 : event.key === 'ArrowDown' ? 1 : 0;
+      const deltaX = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0;
+      screens.handleKeyboardNav(deltaY, deltaX);
       return;
     }
     if (memory.active && event.code !== 'KeyM') {
       if (event.code === 'Space' || event.code === 'Escape' || event.code === 'KeyP') event.preventDefault();
       if (!event.repeat && (event.code === 'Escape' || event.code === 'KeyP')) {
-        memory.gamepad({ cancel: event.code === 'Escape', pause: event.code === 'KeyP', navY: 0, confirm: false });
+        memory.gamepad({ cancel: event.code === 'Escape', pause: event.code === 'KeyP', navX: 0, navY: 0, confirm: false });
       }
       return;
     }
@@ -1112,7 +1359,17 @@ async function boot(): Promise<void> {
       updateHud();
       return;
     }
-    if (event.code === 'Escape' && !event.repeat) {
+    if ((event.code === 'Escape' || event.key === 'Escape') && !event.repeat) {
+      if (event.defaultPrevented) return;
+      if (screens.hasActiveScreen()) {
+        screens.handleWindowEscape(event);
+        return;
+      }
+      if (state.mission.paused) {
+        event.preventDefault();
+        screens.handleKeyboardCancel();
+        return;
+      }
       if (state.mission.screen === 'mission' && !(debugSelectorOpen?.() ?? false)) {
         event.preventDefault();
         handlePauseToggle();
@@ -1219,15 +1476,23 @@ async function boot(): Promise<void> {
     if (wasInMemory) {
       memory.suspend(document.hidden || contextLost || !!gym?.choosing);
       if (memory.paused) keyboard.sample(0);
-      else memory.tick(realDtSec, inputMode, activeBrand(), state.mission.invertPitch);
+      else memory.tick(realDtSec, inputMode, activeBrand(), state.mission.invertPitch, flightScheme);
     }
     const pad = keyboard.getActiveGamepad();
+    if (screens.isSettingsOpen()) {
+      screens.updateSettingsLiveGamepad(pad);
+    }
     const uiActions = gamepadUi.sample(pad, realDtSec);
     if (waitForMemoryPad) {
       waitForMemoryPad = !!pad && (Boolean(pad.pendingInput) ||
         pad.buttons.some(button => button.pressed || button.value > 0.1) ||
         pad.axes.some(axis => Math.abs(axis) > 0.15));
-    } else if (!gym?.choosing && !document.hidden && !contextLost && (uiActions.pause || uiActions.confirm || uiActions.cancel || uiActions.navY !== 0)) {
+    } else if (
+      !gym?.choosing &&
+      !document.hidden &&
+      !contextLost &&
+      (uiActions.pause || uiActions.confirm || uiActions.cancel || uiActions.navX !== 0 || uiActions.navY !== 0)
+    ) {
       handleGamepadUi(uiActions);
     }
 

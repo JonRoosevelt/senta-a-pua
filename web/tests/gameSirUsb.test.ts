@@ -266,7 +266,8 @@ describe('GameSir G7 SE WebUSB UI flow, errors, disconnect/reconnect and fallbac
     expect(button.textContent).toBe('Conectar controle USB');
     expect(button.textContent).not.toMatch(/gamesir/i);
     expect(button.hidden).toBe(false);
-    expect(root.querySelector('[data-role="menu-input-mode"]')?.textContent).toBe('CONTROLES: TECLADO');
+    expect(root.querySelector('[data-role="menu-settings"]')?.textContent).toBe('CONFIGURAÇÕES');
+    expect(root.querySelector('[data-role="menu-footer"]')?.textContent).toContain('Espaço metralhar');
 
     // Keyboard activation on the button must not propagate to window shortcuts.
     const winKeydown = vi.fn();
@@ -294,12 +295,11 @@ describe('GameSir G7 SE WebUSB UI flow, errors, disconnect/reconnect and fallbac
       connected: true,
       brand: 'xbox',
       id: GAMESIR_G7_SE_ID,
+      recognizedMapping: true,
     });
     expect(source.getActiveGamepad()?.pendingInput).toBe(true);
     syncMenu();
-    expect(root.querySelector('[data-role="menu-input-mode"]')?.textContent).toBe(
-      'CONTROLES: CONTROLE (XBOX)',
-    );
+    expect(root.querySelector('[data-role="menu-footer"]')?.textContent).toContain('A metralhar');
     expect(source.sample(1 / 60).fire).toBe(false);
     expect(ui.sample(source.getActiveGamepad(), 1 / 60).confirm).toBe(false);
 
@@ -348,10 +348,11 @@ describe('GameSir G7 SE WebUSB UI flow, errors, disconnect/reconnect and fallbac
 
     // Multiple RAF frames pass before the first 0x20 packet arrives.
     for (let i = 0; i < 4; i += 1) {
-      expect(ui.sample(source.getActiveGamepad(), 1 / 60)).toEqual({
+      expect(ui.sample(source.getActiveGamepad(), 1 / 60)).toMatchObject({
         pause: false,
         confirm: false,
         cancel: false,
+        navX: 0,
         navY: 0,
       });
       expect(source.sample(1 / 60)).toMatchObject({ fire: false, roll: 0, pitch: 0 });
@@ -361,10 +362,11 @@ describe('GameSir G7 SE WebUSB UI flow, errors, disconnect/reconnect and fallbac
     fake.pushReport(gipReport({ bits: 0x0010, ly: -32768 }));
     await flush();
     for (let i = 0; i < 40; i += 1) {
-      expect(ui.sample(source.getActiveGamepad(), 1 / 60)).toEqual({
+      expect(ui.sample(source.getActiveGamepad(), 1 / 60)).toMatchObject({
         pause: false,
         confirm: false,
         cancel: false,
+        navX: 0,
         navY: 0,
       });
       expect(source.sample(1 / 60)).toMatchObject({ fire: false, pitch: 0 });
@@ -373,10 +375,11 @@ describe('GameSir G7 SE WebUSB UI flow, errors, disconnect/reconnect and fallbac
     // Releasing controls arms UI and flight; fresh press confirms and navigates.
     fake.pushReport(gipReport());
     await flush();
-    expect(ui.sample(source.getActiveGamepad(), 1 / 60)).toEqual({
+    expect(ui.sample(source.getActiveGamepad(), 1 / 60)).toMatchObject({
       pause: false,
       confirm: false,
       cancel: false,
+      navX: 0,
       navY: 0,
     });
     expect(source.sample(1 / 60)).toMatchObject({ fire: false, pitch: 0 });
@@ -589,6 +592,7 @@ describe('GameSir G7 SE WebUSB UI flow, errors, disconnect/reconnect and fallbac
       connected: true,
       brand: 'playstation',
       id: 'DualSense Wireless Controller',
+      recognizedMapping: true,
     });
 
     // Visibility control hides and blurs the button during flight/cutscenes/ordinary-gamepad mode.
@@ -631,6 +635,7 @@ describe('GameSir G7 SE WebUSB UI flow, errors, disconnect/reconnect and fallbac
         ...makeCallbacks(),
         onStart: () => syncAll(),
         onFarewellBack: () => syncAll(),
+        onSettingsVisibilityChange: () => syncAll(),
       },
       'TEST1234',
     );
@@ -642,7 +647,7 @@ describe('GameSir G7 SE WebUSB UI flow, errors, disconnect/reconnect and fallbac
         connected: info.connected,
         available: ['keyboard', 'gamepad'],
       });
-      handle?.setVisible(!info.connected && state.mission.screen === 'mission' && state.mission.paused);
+      handle?.setVisible(!info.connected && screens.isSettingsOpen());
     };
     handle = mountGameSirUsb(window, {
       onStateChange: () => syncAll(),
@@ -687,26 +692,26 @@ describe('GameSir G7 SE WebUSB UI flow, errors, disconnect/reconnect and fallbac
     syncAll();
     expect(button.hidden).toBe(true);
 
-    // Pause default view: #pause-controls is collapsed so Pause screen stays clean.
+    // Pause default view: shared settings screen is hidden so Pause stays clean.
     session.pause();
     syncAll();
     expect(root.querySelectorAll('.gamesir-usb-connect')).toHaveLength(1);
-    const controlsPanel = root.querySelector<HTMLElement>('#pause-controls')!;
-    expect(controlsPanel.hidden).toBe(true);
-    expect(button.closest('[hidden]')).toBe(controlsPanel);
+    const settingsScreen = root.querySelector<HTMLElement>('[data-screen="settings"]')!;
+    expect(settingsScreen.hidden).toBe(true);
+    expect(button.closest('[hidden]')).toBe(button);
 
-    // Expanding Pause -> Controles reveals the generic in-flow USB setup button.
+    // Opening Pause -> Controles reveals the shared Controls view with the generic in-flow USB setup button.
     root.querySelector<HTMLButtonElement>('[aria-controls="pause-controls"]')!.click();
-    expect(controlsPanel.hidden).toBe(false);
+    expect(settingsScreen.hidden).toBe(false);
     expect(button.hidden).toBe(false);
     expect(button.closest('[hidden]')).toBeNull();
 
-    // Clicking connects and hides button, switching Pause to CONTROLE (XBOX).
+    // Clicking connects and hides button, switching active status to Controle (Xbox).
     button.click();
     await flush();
     expect(button.hidden).toBe(true);
-    expect(root.querySelector('[data-role="pause-input-mode"]')?.textContent).toBe(
-      'CONTROLES: CONTROLE (XBOX)',
+    expect(root.querySelector('[data-role="settings-active-mode"]')?.textContent).toBe(
+      'Controle (Xbox)',
     );
   });
 
@@ -741,6 +746,7 @@ describe('GameSir G7 SE WebUSB UI flow, errors, disconnect/reconnect and fallbac
       connected: false,
       brand: 'playstation',
       id: 'DualSense Wireless Controller',
+      recognizedMapping: true,
     });
     expect(activeDuringEvent).toBeNull();
     expect(fireDuringEvent).toBe(false);
@@ -765,5 +771,83 @@ describe('GameSir G7 SE WebUSB UI flow, errors, disconnect/reconnect and fallbac
     expect(button.hidden).toBe(false);
     expect(button.textContent).toBe('Reconectar controle USB');
     expect(changes).toBe(changesBeforeHide + 1);
+  });
+
+  it('does not trap neutral gate on 1-LSB resting trigger noise (Bruno F2)', async () => {
+    const fake = makeFakeDevice();
+    const { usb } = makeFakeUsb({ requestDevice: async () => fake.device });
+    setNavigatorUsb(usb);
+
+    const handle = mountGameSirUsb(window);
+    handles.push(handle);
+    const source = new BrowserInputSource(window, () => [], handle.getGamepad);
+    sources.push(source);
+
+    document.querySelector<HTMLButtonElement>('.gamesir-usb-connect')!.click();
+    await flush();
+
+    // Classic scheme: 1-LSB resting RT noise (1/1023) must clear neutral gate.
+    fake.pushReport(gipReport({ lx: 0, rt: 1 }));
+    await flush();
+    expect(source.sample(1 / 60)).toMatchObject({ roll: 0, throttleDelta: 0 });
+    fake.pushReport(gipReport({ lx: 32767, rt: 1 }));
+    await flush();
+    expect(source.sample(1 / 60).roll).toBeGreaterThan(0.95);
+
+    // Arcade scheme: 1-LSB resting LT/RT noise must also clear neutral gate after scheme change.
+    source.setFlightScheme('arcade');
+    fake.pushReport(gipReport({ lx: 0, lt: 1, rt: 1 }));
+    await flush();
+    expect(source.sample(1 / 60)).toMatchObject({ roll: 0, fire: false, bomb: false });
+    fake.pushReport(gipReport({ lx: 32767, lt: 1, rt: 1 }));
+    await flush();
+    expect(source.sample(1 / 60).roll).toBeGreaterThan(0.95);
+  });
+
+  it('preserves steady change-only held deflections without heuristic disconnect, and recovers immediately on explicit transfer/disconnect failure (Bruno F4)', async () => {
+    const fake = makeFakeDevice();
+    const { usb } = makeFakeUsb({ requestDevice: async () => fake.device });
+    setNavigatorUsb(usb);
+
+    const handle = mountGameSirUsb(window);
+    handles.push(handle);
+    const source = new BrowserInputSource(window, () => [], handle.getGamepad);
+    sources.push(source);
+
+    document.querySelector<HTMLButtonElement>('.gamesir-usb-connect')!.click();
+    await flush();
+
+    // Clear initial neutral gate, then ramp stick to full deflection like an event-driven GIP stream.
+    fake.pushReport(gipReport({ lx: 0 }));
+    await flush();
+    expect(source.sample(1 / 60).roll).toBe(0);
+
+    for (const lx of [8000, 16000, 24000, 32767]) {
+      fake.pushReport(gipReport({ lx }));
+      await flush();
+    }
+    expect(source.sample(1 / 60).roll).toBeGreaterThan(0.95);
+
+    // Sustained silence and non-0x20 heartbeats during a steady hold must NEVER force neutralization or disconnect.
+    const heartbeat = new DataView(new ArrayBuffer(18));
+    heartbeat.setUint8(0, 0x03);
+    for (let i = 0; i < 6; i += 1) {
+      fake.pushReport(heartbeat);
+      await flush();
+      expect(source.getGamepadInfo().connected).toBe(true);
+      expect(source.sample(1 / 60).roll).toBeGreaterThan(0.95);
+    }
+    expect(fake.closeCount()).toBe(0);
+
+    // Explicit transferIn status error or rejection immediately drops stale roll, closes device, and exposes reconnect.
+    const pending = fake.pendingReads.shift()!;
+    pending.resolve({ status: 'stall' });
+    await flush();
+    expect(source.sample(1 / 60).roll).toBe(0);
+    expect(source.getGamepadInfo().connected).toBe(false);
+    expect(fake.closeCount()).toBe(1);
+    const button = document.querySelector<HTMLButtonElement>('.gamesir-usb-connect')!;
+    expect(button.hidden).toBe(false);
+    expect(button.textContent).toBe('Reconectar controle USB');
   });
 });

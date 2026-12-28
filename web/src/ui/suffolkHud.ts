@@ -1,7 +1,12 @@
 import type * as THREE from 'three';
 import { BOMB_CONFIG } from '../combat/config.ts';
 import { WORLD_CONFIG } from '../core/config.ts';
-import { getControlHints, type ControllerBrand, type InputMode } from '../core/input.ts';
+import {
+  getControlHints,
+  type ControllerBrand,
+  type FlightControlScheme,
+  type InputMode,
+} from '../core/input.ts';
 import { DEG_TO_RAD, wrapDegrees } from '../core/math.ts';
 import type { ActiveMicroTip, MicroTipId } from '../core/spotterGuidance.ts';
 import type { GameState, MissionState, Vec3 } from '../core/state.ts';
@@ -36,8 +41,9 @@ export function getSuffolkHint(
   phase: SuffolkPhase,
   mode: InputMode = 'keyboard',
   brand: ControllerBrand = 'generic',
+  scheme: FlightControlScheme = 'classic',
 ): string {
-  const rows = getControlHints(mode, brand).rows;
+  const rows = getControlHints(mode, brand, scheme).rows;
   const pitch = hintKey(rows, 'Arfagem', 'Voar');
   const throttle = hintKey(rows, 'Manete');
   const fire = hintKey(rows, 'Metralhar');
@@ -68,6 +74,7 @@ const SUFFOLK_LESSON_IDS: Partial<Record<SuffolkPhase, MicroTipId>> = {
 export interface SuffolkHudExtras {
   mode?: InputMode;
   brand?: ControllerBrand;
+  scheme?: FlightControlScheme;
 }
 
 export function buildSuffolkHudOverlay(
@@ -84,6 +91,7 @@ export function buildSuffolkHudOverlay(
   const player = state.player;
   const mode = extras.mode ?? 'keyboard';
   const brand = extras.brand ?? 'generic';
+  const scheme = extras.scheme ?? 'classic';
   const phase = flow.phase;
   const cfg = SUFFOLK_CONFIG;
   const panelsDestroyed = Math.max(countSuffolkPanelsDestroyed(combat), state.mission.objectives.progress.suffolk_gunnery ?? 0);
@@ -106,7 +114,7 @@ export function buildSuffolkHudOverlay(
     else if (player.speed > FLIGHT_CONFIG.runway.maxTouchdownSpeed) landingTask = 'Reduza para 300 MPH';
     else landingTask = 'Mantenha o rumo para a pista';
   }
-  const hint = getSuffolkHint(phase, mode, brand);
+  const hint = getSuffolkHint(phase, mode, brand, scheme);
   let tip: ActiveMicroTip | null = null;
 
   const objectives: HudObjectiveRow[] = [
@@ -273,7 +281,7 @@ export function buildSuffolkHudOverlay(
         onScreen: p.onScreen,
         angleRad: p.angleRad,
         onTarget,
-        releaseCommand: state.mission.paused ? null : bombReleaseCommand('CÍRCULO', mode, brand),
+        releaseCommand: state.mission.paused ? null : bombReleaseCommand('CÍRCULO', mode, brand, scheme),
         released: Boolean(activeBomb),
         timeSec: impact.timeSec,
         showImpactDiamond: true,

@@ -2,7 +2,7 @@ import type * as THREE from 'three';
 import { BOMB_CONFIG } from '../combat/config.ts';
 import { bombReleaseState, predictBallisticImpact } from '../combat/weapons.ts';
 import { WORLD_CONFIG } from '../core/config.ts';
-import { type ControllerBrand, type InputMode } from '../core/input.ts';
+import { type ControllerBrand, type FlightControlScheme, type InputMode } from '../core/input.ts';
 import type { ActiveMicroTip } from '../core/spotterGuidance.ts';
 import type { GameState, Vec3 } from '../core/state.ts';
 import { FLIGHT_CONFIG, hudSpeedMph } from '../flight/config.ts';
@@ -36,6 +36,7 @@ import { HUD_EDGE_PADDING_PX, projectGunSight, projectHudPoint } from './hudProj
 export interface PrologueHudExtras {
   mode?: InputMode;
   brand?: ControllerBrand;
+  scheme?: FlightControlScheme;
 }
 
 function lockLabel(lockedTargetId: string): string {
@@ -259,7 +260,7 @@ export function buildPrologueHudOverlay(
         angleRad: p.angleRad,
         onTarget,
         releaseCommand: !activeBomb && !combat.prevBomb && !tooLow && !state.mission.paused
-          ? bombReleaseCommand('DEPÓSITO', extras.mode, extras.brand) : null,
+          ? bombReleaseCommand('DEPÓSITO', extras.mode, extras.brand, extras.scheme) : null,
         released: Boolean(activeBomb),
         timeSec: impact.timeSec,
         showImpactDiamond: true,

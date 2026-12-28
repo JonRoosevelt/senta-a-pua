@@ -1,4 +1,4 @@
-import type { InputMode } from '../core/input.ts';
+import { getControlBindings, type ControllerBrand, type InputMode } from '../core/input.ts';
 import type { WorldRenderState } from '../core/state.ts';
 import {
   bombReleaseActionable,
@@ -110,6 +110,7 @@ export class HudShell {
   private readonly spotterEl: HTMLDivElement;
   private readonly spotterFooter = el('div', 'hud-spotter-footer');
   private readonly spotterSubtitleEl: HTMLDivElement;
+  private readonly spotterSkipBtn: HTMLButtonElement;
   private readonly spotterProgressFillEl: HTMLDivElement;
   private readonly spotterBracketPool: PooledBracket[] = [];
   private readonly tipEl: HTMLDivElement;
@@ -341,6 +342,7 @@ export class HudShell {
       event.stopPropagation();
       this.options.onSkipRecon?.();
     });
+    this.spotterSkipBtn = skipBtn;
     this.spotterFooter.append(spotterLeft, skipBtn);
     this.spotterEl.append(spotterTop, spotterBracketsLayer, this.spotterFooter);
 
@@ -433,7 +435,12 @@ export class HudShell {
     }
   }
 
-  update(renderState: WorldRenderState, overlay?: HudOverlayData, inputMode: InputMode = 'keyboard'): void {
+  update(
+    renderState: WorldRenderState,
+    overlay?: HudOverlayData,
+    inputMode: InputMode = 'keyboard',
+    brand: ControllerBrand = 'generic',
+  ): void {
     // Convert Three.js Y-rotation (180 deg = +Z) to compass heading (0..359 deg).
     const heading = (((360 - renderState.player.rotationDeg.y) % 360) + 360) % 360;
     const roundedHeading = Math.round(heading * 10) / 10;
@@ -456,14 +463,19 @@ export class HudShell {
       this.pitchContainer.style.transform = `translate3d(0, ${pitchShift.toFixed(1)}px, 0)`;
     }
 
-    if (overlay) this.updateOverlay(overlay, renderState.player.rotationDeg.y, inputMode);
+    if (overlay) this.updateOverlay(overlay, renderState.player.rotationDeg.y, inputMode, brand);
   }
 
   get taskVisible(): boolean {
     return !this.stateEl.hidden && this.stateEl.style.visibility !== 'hidden';
   }
 
-  private updateOverlay(overlay: HudOverlayData, playerYawDeg: number, inputMode: InputMode): void {
+  private updateOverlay(
+    overlay: HudOverlayData,
+    playerYawDeg: number,
+    inputMode: InputMode,
+    brand: ControllerBrand = 'generic',
+  ): void {
     this.root.classList.toggle('is-suffolk-dive', overlay.state === 'SUFFOLK_DIVE_BOMB');
     this.root.classList.toggle('is-depot-run', overlay.state === 'PROLOGUE_HANGAR_ATTACK');
     this.stateEl.hidden = !overlay.task;
@@ -657,7 +669,7 @@ export class HudShell {
       piave || isPiaveApproachPhase(overlay.state),
       overlay.aimLock?.id,
     );
-    this.updateSpotter(overlay.spotter);
+    this.updateSpotter(overlay.spotter, inputMode, brand);
     this.updateOutOfBounds(overlay, playerYawDeg);
     this.updateCheckpoint(overlay, releaseReady);
     this.avoidMarkerCollisions(
@@ -1243,7 +1255,11 @@ export class HudShell {
     }
   }
 
-  private updateSpotter(spotter: HudSpotterOverlay | null): void {
+  private updateSpotter(
+    spotter: HudSpotterOverlay | null,
+    inputMode: InputMode = 'keyboard',
+    brand: ControllerBrand = 'generic',
+  ): void {
     const active = Boolean(spotter?.active);
     if (active !== this.lastSpotterActive) {
       this.lastSpotterActive = active;
@@ -1253,6 +1269,12 @@ export class HudShell {
     if (!active || !spotter) {
       this.updateWorldBrackets(this.spotterBracketPool, [], false);
       return;
+    }
+    const skipLabel = inputMode === 'gamepad'
+      ? `${getControlBindings({ mode: 'gamepad', brand }).tokens.back} · PULAR`
+      : 'PULAR';
+    if (this.spotterSkipBtn.textContent !== skipLabel) {
+      this.spotterSkipBtn.textContent = skipLabel;
     }
     if (this.spotterSubtitleEl.textContent !== spotter.subtitle) {
       this.spotterSubtitleEl.textContent = spotter.subtitle;
