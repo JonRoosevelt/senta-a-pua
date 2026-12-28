@@ -5,7 +5,7 @@ import { FIXED_DT } from '../src/core/clock.ts';
 import { createFlightInput, type FlightInput } from '../src/core/input.ts';
 import { createInitialGameState, type GameState } from '../src/core/state.ts';
 import { CheckpointRegistry } from '../src/mission/checkpoints.ts';
-import { RADIO_LINES } from '../src/mission/missionFlow.ts';
+import { playRadio, RADIO_LINES } from '../src/mission/missionFlow.ts';
 import { createMissionSession, type MissionSession } from '../src/mission/session.ts';
 import { SaveManager } from '../src/save/saveManager.ts';
 import { MemoryStorage } from '../src/save/storage.ts';
@@ -207,6 +207,8 @@ describe('Pause freezes simulation and timers', () => {
     const { state, session } = makeSession();
     launchNewGame(session);
     expect(session.jumpToCheckpoint('target_run')).toBe(true);
+    expect(session.flow.radio).toBeNull();
+    playRadio(session.flow, RADIO_LINES.targetRun);
     stepFor(session, 1, makeInput());
     expect(session.flow.state).toBe('TARGET_RUN');
     const train = session.combat.train;
@@ -232,7 +234,7 @@ describe('Pause freezes simulation and timers', () => {
     expect(state.mission.simTimeMs).toBe(before.simTimeMs);
 
     session.resume();
-    stepFor(session, 1, makeInput());
+    stepFor(session, 0.1, makeInput());
     expect(session.combat.train.headZ).toBeGreaterThan(before.headZ);
     expect(session.combat.timeSec).toBeGreaterThan(before.combatTime);
     expect(session.flow.radio?.remainingSec ?? 1).toBeLessThan(before.radio);

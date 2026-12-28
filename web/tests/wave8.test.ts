@@ -134,7 +134,7 @@ describe('Wave 8 dynamic hidden -> discovered secondary objectives', () => {
     expect(nav.flow.discovered.train).toBe(true);
     expect(nav.flow.discoverySeq.train).toBe(1);
     expect(nav.flow.discoveryAtSec.train).not.toBeNull();
-    expect(nav.flow.radio?.text).toBe(RADIO_LINES.reconSmoke.text);
+    expect(nav.flow.radio).toBeNull();
     for (const id of ['depot_south', 'depot_west']) {
       expect(nav.combat.smokeColumns.find((c) => c.id === id)!.active).toBe(true);
     }
@@ -157,7 +157,7 @@ describe('Wave 8 dynamic hidden -> discovered secondary objectives', () => {
     expect(run.flow.reconFlakCuePlayed).toBe(true);
     expect(run.flow.discovered.flak).toBe(true);
     expect(run.flow.discoveryAtSec.flak).not.toBeNull();
-    expect(run.flow.radio?.text).toBe(RADIO_LINES.reconFlak.text);
+    expect(run.flow.radio).toBeNull();
     expect(run.combat.smokeColumns.find((c) => c.id === 'beacon_flak')!.active).toBe(true);
     const runOverlay = overlayFor(run.state, run.combat, run.flow, camera);
     expect(runOverlay.secondaryReveals.map((r) => r.id)).toEqual(['flak']);
@@ -169,19 +169,18 @@ describe('Wave 8 dynamic hidden -> discovered secondary objectives', () => {
   });
 
   it('discovers groups from proximity, observed fire, damage, recon, suppress, trucks and fighters', () => {
-    // Train proximity (<= 950 m) during NAVIGATE, with its own callout.
     const near = makeFlowWorld('NAVIGATE', { x: 80, y: 40, z: 1500 });
+    near.state.player.rotationDeg.y = 0;
     stepFlow(near.flow, near.state, near.combat, 0.1);
     expect(near.flow.discovered.train).toBe(true);
-    expect(near.flow.radio?.text).toBe(RADIO_LINES.discoverTrain.text);
+    expect(near.flow.radio).toBeNull();
 
-    // Visible Flak opening fire reveals the flak group via the wingman callout.
     const firing = makeFlowWorld('TARGET_RUN', { x: 80, y: 100, z: 3300 });
     firing.combat.flaks[0]!.shotsFired = 1;
     stepFlow(firing.flow, firing.state, firing.combat, 0.05);
     expect(firing.flow.discovered.flak).toBe(true);
     expect(firing.flow.wingFlakCuePlayed).toBe(true);
-    expect(firing.flow.radio?.text).toBe(RADIO_LINES.wingFlak.text);
+    expect(firing.flow.radio).toBeNull();
 
     // Flak damage reveals silently (no extra radio line).
     const hit = makeFlowWorld('NAVIGATE', { x: 0, y: 100, z: 500 });
@@ -204,26 +203,23 @@ describe('Wave 8 dynamic hidden -> discovered secondary objectives', () => {
     stepFlow(trainHit.flow, trainHit.state, trainHit.combat, 0.05);
     expect(trainHit.flow.discovered.train).toBe(true);
     expect(trainHit.flow.discoveryAtSec.train).not.toBeNull();
-    // Train damage reveals silently: only the existing first-hit cue plays, no extra discovery line.
-    expect(trainHit.flow.radio?.text).toBe(RADIO_LINES.firstHit.text);
+    // Train damage reveals silently without triggering bridge-pillar praise or extra discovery radio.
+    expect(trainHit.flow.radio).toBeNull();
     expect(trainHit.flow.queuedRadio.some((q) => q.id === 'discover_train')).toBe(false);
 
-    // Entering SUPPRESS_DEFENSES reveals flak, with the suppress callout (700 m from the bridge).
     const suppress = makeFlowWorld('TARGET_RUN', { x: 80, y: 100, z: 3150 });
     stepFlow(suppress.flow, suppress.state, suppress.combat, 0.05);
     expect(suppress.flow.state).toBe('SUPPRESS_DEFENSES');
     expect(suppress.flow.discovered.flak).toBe(true);
-    expect(suppress.flow.radio?.text).toBe(RADIO_LINES.suppress.text);
+    expect(suppress.flow.radio).toBeNull();
 
-    // Trucks starting (trucksFleeing) reveals the convoy and plays its callout.
     const trucks = makeFlowWorld('SUPPRESS_DEFENSES', { x: 80, y: 100, z: 4500 });
     startTrucks(trucks.combat);
     stepFlow(trucks.flow, trucks.state, trucks.combat, 0.05);
     expect(trucks.flow.discovered.trucks).toBe(true);
     expect(trucks.flow.discoveryAtSec.trucks).not.toBeNull();
-    expect(trucks.flow.radio?.text).toBe(RADIO_LINES.trucksFleeing.text);
+    expect(trucks.flow.radio).toBeNull();
 
-    // Entering GERMAN_RESPONSE reveals fighters + trucks with the germanResponse callout.
     const german = makeFlowWorld('ATTACK_TARGET', { x: 80, y: 150, z: 3000 });
     damagePillar(german.combat, german.combat.pillars[0]!, 999, 'bomb');
     damagePillar(german.combat, german.combat.pillars[1]!, 999, 'bomb');
@@ -231,15 +227,14 @@ describe('Wave 8 dynamic hidden -> discovered secondary objectives', () => {
     expect(german.flow.state).toBe('GERMAN_RESPONSE');
     expect(german.flow.discovered.fighters).toBe(true);
     expect(german.flow.discovered.trucks).toBe(true);
-    expect(german.flow.radio?.text).toBe(RADIO_LINES.germanResponse.text);
+    expect(german.flow.radio).toBeNull();
 
-    // A Bf-109 spawning before the response cue reveals fighters via its own callout.
     const spawn = makeFlowWorld('ATTACK_TARGET', { x: 80, y: 150, z: 3000 });
     spawn.combat.fighter.active = true;
     spawn.combat.fighter.alive = true;
     stepFlow(spawn.flow, spawn.state, spawn.combat, 0.05);
     expect(spawn.flow.discovered.fighters).toBe(true);
-    expect(spawn.flow.radio?.text).toBe(RADIO_LINES.discoverFighter.text);
+    expect(spawn.flow.radio).toBeNull();
   });
 
   it('renders discovered rows in canonical order and gates TREM/COMBOIO markers and Flak brackets', () => {
@@ -289,12 +284,12 @@ describe('Wave 8 dynamic hidden -> discovered secondary objectives', () => {
     expect(session.flow.discovered).toEqual(none);
     for (let i = 0; i < Math.round(0.5 / FIXED_DT); i += 1) session.step(FIXED_DT, makeInput());
     expect(session.flow.discovered).toEqual({ flak: false, train: true, trucks: false, fighters: false });
-    expect(session.flow.radio?.text).toBe(RADIO_LINES.discoverTrain.text);
+    expect(session.flow.radio).toBeNull();
     clearRadio(session.flow);
     for (let i = 0; i < Math.round(0.6 / FIXED_DT); i += 1) session.step(FIXED_DT, makeInput());
     expect(session.flow.discovered.flak).toBe(true);
     expect(session.flow.discoveryAtSec.flak).not.toBeNull();
-    expect(session.flow.radio?.text).toBe(RADIO_LINES.reconFlak.text);
+    expect(session.flow.radio).toBeNull();
 
     // Progress with destroyed secondaries restores those groups as already-known (no flash).
     expect(session.jumpToCheckpoint('target_run')).toBe(true);

@@ -9,7 +9,7 @@ import {
   WEAPONS_CONFIG,
   WINGMEN_CONFIG,
 } from '../combat/config.ts';
-import { trainCars, type CombatState, type ExplosionEvent } from '../combat/targets.ts';
+import { isTrainCarRenderedLive, isTrainWreckVisible, trainCars, type CombatState, type ExplosionEvent } from '../combat/targets.ts';
 import { clamp, lerp, quatFromEulerYXZDeg, quatSlerp, smoothstep } from '../core/math.ts';
 import { createRng, randomInSphere } from '../core/rng.ts';
 import type { WorldRenderState } from '../core/state.ts';
@@ -726,7 +726,7 @@ export class CombatVisuals {
       gunMat,
       TRAIN_CONFIG.boxcarCount,
     );
-    this.addPool('train_boxcars', this.trainBoxcars);
+    this.addPool('train_boxcars', this.trainBoxcars, true);
 
     this.trucks = new THREE.InstancedMesh(createTruckGeometry(), gunMat, TRUCKS_CONFIG.count);
     this.addPool('trucks', this.trucks);
@@ -810,9 +810,6 @@ export class CombatVisuals {
             }
           });
           const model = i === 0 ? loaded.object : loaded.object.clone(true);
-          model.traverse((child) => {
-            if (child instanceof THREE.Mesh) child.frustumCulled = false;
-          });
           group.add(model);
           this.wingmenPropNodes[i] = model.getObjectByName('propeller') ?? null;
         }
@@ -865,9 +862,6 @@ export class CombatVisuals {
         loaded.object.position.set(0, 0, 0);
         loaded.object.rotation.set(0, Math.PI / 2, 0);
         loaded.object.scale.set(0.92, 1.05, 1.15);
-        loaded.object.traverse((child) => {
-          if (child instanceof THREE.Mesh) child.frustumCulled = false;
-        });
         wrapper.add(loaded.object);
         this.piaveEntitiesGroup.add(wrapper);
         this.locoGlbNode = wrapper;
@@ -905,9 +899,9 @@ export class CombatVisuals {
     this.piaveEntitiesGroup.visible = visible;
   }
 
-  private addPool(name: string, mesh: THREE.InstancedMesh): void {
+  private addPool(name: string, mesh: THREE.InstancedMesh, frustumCulled = false): void {
     mesh.name = name;
-    mesh.frustumCulled = false;
+    mesh.frustumCulled = frustumCulled;
     this.submitPool(mesh, 0);
     this.piaveEntitiesGroup.add(mesh);
   }
@@ -916,6 +910,7 @@ export class CombatVisuals {
     mesh.count = count;
     mesh.visible = count > 0;
     if (!mesh.visible) return;
+    if (mesh.frustumCulled) mesh.computeBoundingSphere();
     mesh.instanceMatrix.needsUpdate = true;
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
   }
@@ -938,6 +933,7 @@ export class CombatVisuals {
     renderState: WorldRenderState,
     alpha: number,
     camera: THREE.PerspectiveCamera,
+    bridgeDown = false,
   ): void {
     const simTimeSec = renderState.simTimeSec;
     if (this.lastSimTimeSec >= 0 && simTimeSec < this.lastSimTimeSec - 0.5) {
@@ -950,7 +946,7 @@ export class CombatVisuals {
     this.syncBombs(combat);
     this.syncExplosions(combat, simTimeSec);
     this.syncFlakFx(combat, simTimeSec, camera);
-    this.syncSmoke(combat, simTimeSec);
+    this.syncSmoke(combat, simTimeSec, bridgeDown);
     this.syncTrain(combat, alpha);
     this.syncTrucks(combat, alpha);
     this.syncFighter(combat, alpha, propDt);
@@ -967,7 +963,7 @@ export class CombatVisuals {
     const locoZ = lerp(loco.prevPos.z, loco.pos.z, alpha);
     const locoSurfaceY = railSurfaceYAtZ(locoZ, locoY);
     const locoPitch = railPitchAtS(loco.s);
-    const locoVisible = train.started && !loco.destroyed && locoZ < TRAIN_HIDE_Z;
+    const locoVisible = isTrainCarRenderedLive(train, loco) && locoZ < TRAIN_HIDE_Z;
     if (this.locoGlbNode) {
       this.locoGlbNode.visible = locoVisible;
       if (locoVisible) {
@@ -993,7 +989,7 @@ export class CombatVisuals {
     let count = 0;
     for (let i = 0; i < this.trainBoxcars.instanceMatrix.count; i += 1) {
       const car = train.boxcars[i];
-      if (!train.started || !car || car.destroyed) continue;
+      if (!car || !isTrainCarRenderedLive(train, car)) continue;
       const cz = lerp(car.prevPos.z, car.pos.z, alpha);
       if ((model ? cz : car.pos.z) >= TRAIN_HIDE_Z) continue;
       const cx = lerp(car.prevPos.x, car.pos.x, alpha);
@@ -1459,7 +1455,7 @@ export class CombatVisuals {
     this.submitPool(this.flakFx, puffCursor);
   }
 
-  private syncSmoke(combat: CombatState, simTimeSec: number): void {
+  private syncSmoke(combat: CombatState, simTimeSec: number, bridgeDown: boolean): void {
     let cursor = 0;
     const capacity = this.smokePuffs.instanceMatrix.count;
     let fireCursor = 0;
@@ -1553,11 +1549,12 @@ export class CombatVisuals {
     };
 
     for (const pillar of combat.pillars) {
-      if (!pillar.destroyed) continue;
-      writeFireCore(pillar.pos.x, pillar.pos.y + 6.5, pillar.pos.z, 5.4, pillar.index * 2.1);
+      if (!pillar.destroyed || (bridgeDown && pillar.index === 1)) continue;
+      const x = pillar.pos.x + (bridgeDown ? 9 : 0);
+      writeFireCore(x, bridgeDown ? 1.2 : pillar.pos.y + 6.5, pillar.pos.z, 5.4, pillar.index * 2.1);
       writeColumn(
-        pillar.pos.x,
-        pillar.pos.y + 8,
+        x,
+        bridgeDown ? 2 : pillar.pos.y + 8,
         pillar.pos.z,
         pillar.destroyedAtSec,
         PILLAR_SMOKE_PUFFS,
@@ -1566,6 +1563,7 @@ export class CombatVisuals {
         6.0,
         38.0,
       );
+      if (bridgeDown) break;
     }
     for (const flak of combat.flaks) {
       if (!flak.destroyed) continue;
@@ -1635,7 +1633,7 @@ export class CombatVisuals {
     );
 
     // Live steam/coal locomotive plume emitted at chimney and trailing behind along -heading.
-    if (combat.train.started && !combat.train.loco.destroyed && combat.train.loco.pos.z < TRAIN_HIDE_Z) {
+    if (isTrainCarRenderedLive(combat.train, combat.train.loco) && combat.train.loco.pos.z < TRAIN_HIDE_Z) {
       const loco = combat.train.loco;
       const fwdX = Math.sin(loco.headingRad);
       const fwdZ = Math.cos(loco.headingRad);
@@ -1681,7 +1679,7 @@ export class CombatVisuals {
 
     if (combat.train.started) {
       for (const car of trainCars(combat.train)) {
-        if (!car.destroyed || !car.destroyedPos) continue;
+        if (!isTrainWreckVisible(combat.train, car) || !car.destroyedPos) continue;
         const wreckY = railSurfaceYAtZ(car.destroyedPos.z, car.destroyedPos.y);
         writeFireCore(car.destroyedPos.x, wreckY + 2.2, car.destroyedPos.z, 3.6, car.index * 2.7);
         writeColumn(

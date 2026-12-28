@@ -13,6 +13,7 @@ export const MISSION_ID_PROLOGUE = 'prologue';
 export const MISSION_ID_SUFFOLK = 'suffolk';
 export const MISSION_ID_PIAVE = 'piave';
 export const MISSION_ID_SEGUNDA = 'segunda';
+export const PIAVE_BRIDGE_OBJECTIVE = 'pillar_1';
 export const SEGUNDA_EXIT_OBJECTIVE = 'segunda_safe_exit';
 
 export const CAMPAIGN_ORDER: ReadonlyArray<ChapterId> = [
@@ -135,8 +136,8 @@ export const MISSIONS: ReadonlyArray<MissionDef> = [
       'Recém-chegados à Itália, o 1º GAvCa recebe sua primeira missão de combate real. Uma ponte ferroviária vital sobre o Rio Piave está sendo usada pelos alemães para mover suprimentos à Linha Gótica. O comando aliado ordena sua destruição imediata.\n\nA ponte é defendida por artilharia antiaérea e caças inimigos patrulham a área. A neblina matinal do outono italiano pode dificultar a visibilidade — use-a a seu favor.\n\nLembre-se: esta é a primeira impressão do Brasil na guerra aérea. Senta a Pua!',
     objectives: [
       {
-        id: 'pillar_1',
-        label: 'Destruir pilar norte da ponte',
+        id: PIAVE_BRIDGE_OBJECTIVE,
+        label: 'Destruir 2 pilares da ponte',
         type: 'bridge_pillar',
         target: 1,
       },

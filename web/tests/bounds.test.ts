@@ -158,8 +158,7 @@ describe('Operations area bounds (Wave 6)', () => {
       teleportAir(session, 0, 300, 1200, 180);
       session.step(FIXED_DT, makeInput());
     }
-    const activeRadio = session.flow.radio;
-    expect(activeRadio?.id).toBe(RADIO_LINES.formUp.id);
+    expect(session.flow.radio).toBeNull();
     const serialBeforeReexit = session.flow.radioSerial;
     teleportAir(session, -2600, 300, 1200, 180);
     session.step(FIXED_DT, makeInput());
@@ -167,15 +166,7 @@ describe('Operations area bounds (Wave 6)', () => {
     expect(overlay.outOfBounds).toBe(true);
     expect(overlay.outOfBoundsCountdownSec).toBeCloseTo(OPERATIONS_BOUNDS.countdownSec - FIXED_DT, 5);
     expect(overlay.returnHeadingDeg).toBeCloseTo(bearingDegTo(state.player.pos, OPERATIONS_CENTER), 3);
-    expect(session.flow.radio).toBe(activeRadio);
-    expect(session.flow.radioSerial).toBe(serialBeforeReexit);
-    expect(session.flow.queuedRadio[0]).toBe(RADIO_LINES.outOfBounds);
-
-    holdOutOfBounds(
-      session,
-      RADIO_LINES.formUp.durationSec + FIXED_DT,
-      () => session.flow.radio?.id === RADIO_LINES.outOfBounds.id,
-    );
+    expect(session.flow.queuedRadio).toEqual([]);
     expect(session.flow.radio?.id).toBe(RADIO_LINES.outOfBounds.id);
     expect(session.flow.radioSerial).toBe(serialBeforeReexit + 1);
   });
@@ -188,14 +179,14 @@ describe('Operations area bounds (Wave 6)', () => {
     const overlay = buildHudOverlay(state, session.combat, session.flow, new THREE.PerspectiveCamera(), 640, 320, 0);
     expect(overlay.outOfBounds).toBe(true);
     expect(overlay.outOfBoundsCountdownSec).toBeLessThan(OPERATIONS_BOUNDS.countdownSec);
-    expect(session.flow.radio?.id).toBe(RADIO_LINES.formUp.id);
-    expect(session.flow.queuedRadio).toContain(RADIO_LINES.outOfBounds);
+    expect(session.flow.radio?.id).toBe(RADIO_LINES.outOfBounds.id);
+    expect(session.flow.queuedRadio).toEqual([]);
 
     teleportAir(session, 0, 300, 1200, 180);
     session.step(FIXED_DT, makeInput());
     expect(state.mission.outOfBounds).toBe(false);
     expect(session.flow.queuedRadio).not.toContain(RADIO_LINES.outOfBounds);
-    expect(session.flow.radio?.id).toBe(RADIO_LINES.formUp.id);
+    expect(session.flow.radio).toBeNull();
 
     holdOutOfBounds(session, RADIO_LINES.formUp.durationSec + FIXED_DT);
     expect(state.mission.outOfBounds).toBe(true);

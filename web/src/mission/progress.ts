@@ -1,10 +1,9 @@
 import { ENEMY_CONFIG, LIVE_EVENTS_CONFIG } from '../combat/config.ts';
-import { RAIL_POINTS } from '../combat/railPath.ts';
 import {
   activateSmokeColumn,
   countKilledFighters,
-  isBridgeDestroyed,
   startTrucks,
+  syncTrainBridgeGap,
   trainCars,
   type CombatState,
 } from '../combat/targets.ts';
@@ -113,15 +112,8 @@ export function applyMissionProgress(
   const train = combat.train;
   if (train.loco.destroyed) {
     train.stopRequested = true;
-  } else if (isBridgeDestroyed(combat)) {
-    const liveOnDeck = trainCars(train).some(
-      (car) =>
-        !car.destroyed &&
-        car.pos.z >= RAIL_POINTS.deckStartZ &&
-        car.pos.z <= RAIL_POINTS.deckEndZ,
-    );
-    if (liveOnDeck) train.stopRequested = true;
   }
+  syncTrainBridgeGap(combat);
 
   if (progress.trucks_started || destroyed.trucks.length > 0) {
     combat.strikeStarted = true;

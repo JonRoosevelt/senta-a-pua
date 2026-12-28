@@ -128,6 +128,8 @@ export function createPaintedSky(): THREE.ShaderMaterial {
     toneMapped: false,
     uniforms: {
       panorama: { value: null },
+      piave: { value: false },
+      horizonDrop: { value: 0 },
       afternoon: { value: false },
       azimuth: { value: 0 },
       pole: { value: new THREE.Color() },
@@ -142,16 +144,34 @@ export function createPaintedSky(): THREE.ShaderMaterial {
     `,
     fragmentShader: `
       uniform sampler2D panorama;
+      uniform bool piave;
+      uniform float horizonDrop;
       uniform bool afternoon;
       uniform float azimuth;
       uniform vec3 pole;
       uniform vec3 haze;
       varying vec3 direction;
+
+      float relief(float x) {
+        vec2 samples = fract(sin(floor(x) + vec2(0.0, 1.0)) * 4375.5);
+        return mix(samples.x, samples.y, smoothstep(0.0, 1.0, fract(x))) - 0.5;
+      }
+
       void main() {
         vec3 dir = normalize(direction);
         float longitude = abs(dir.y) > 0.99999 ? 0.0 : atan(dir.x, dir.z);
+        // Bring the flanking summits into the approach view while keeping both headings fixed.
+        if (piave) longitude += 0.44 * sin(longitude) + 0.21 * sin(2.0 * longitude);
         float u = 0.5 + (azimuth - longitude) / 6.2831853;
-        float v = asin(clamp(dir.y, 0.0, 1.0)) / 1.5707963;
+        float height = dir.y + (piave ? horizonDrop + 0.019 : 0.0);
+        float v = asin(clamp(height, 0.0, 1.0)) / 1.5707963;
+        if (piave) {
+          float approach = smoothstep(-0.5, 0.75, dir.z);
+          float bearing = fract(u + 0.5) - 0.5;
+          float hills = 5.7 + 1.9 * relief(27.0 * bearing) + 0.7 * relief(83.0 * bearing);
+          float scale = mix(hills, 3.35, approach);
+          v = scale * v / (1.0 + (scale - 1.0) * v);
+        }
         if (afternoon) v = 3.2 * v / (1.0 + 2.2 * v);
         // Longitude jumps by a full turn at -Z. Wrap its derivatives before mip selection.
         vec2 uvSky = vec2(u, v);
@@ -160,6 +180,10 @@ export function createPaintedSky(): THREE.ShaderMaterial {
         dx.x -= floor(dx.x + 0.5);
         dy.x -= floor(dy.x + 0.5);
         vec3 color = textureGrad(panorama, uvSky, dx, dy).rgb;
+        if (piave) {
+          float mist = mix(0.34, 0.14, smoothstep(-0.6, 0.7, dir.z));
+          color = mix(haze, color, smoothstep(0.0, mist, v));
+        }
         if (afternoon) {
           float cloud = smoothstep(0.13, 0.49, color.r);
           float highlight = smoothstep(0.49, 0.93, color.r);
@@ -169,7 +193,7 @@ export function createPaintedSky(): THREE.ShaderMaterial {
           color = mix(haze, color, smoothstep(0.0, 0.045, dir.y));
         }
         color = mix(color, pole, smoothstep(0.97778, 1.0, v));
-        gl_FragColor = vec4(mix(haze, color, smoothstep(-0.06, 0.0, dir.y)), 1.0);
+        gl_FragColor = vec4(mix(haze, color, smoothstep(-0.06, 0.0, height)), 1.0);
         #include <colorspace_fragment>
       }
     `,

@@ -70,6 +70,25 @@ it('restores sparse Piave pools after destruction, chapter changes and combat re
   }
 });
 
+it('lets the camera and light cull each loaded wingman and locomotive independently', async () => {
+  const scene = new THREE.Scene();
+  const loader = new AssetLoader();
+  loader.loadAssetOrProxy = async (id, proxy): Promise<LoadedAssetResult> => {
+    if (id !== 'p47' && id !== 'steam_train') return { source: 'proxy', object: proxy() };
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry());
+    mesh.name = id;
+    mesh.castShadow = true;
+    return { source: 'glb', object: new THREE.Group().add(mesh) };
+  };
+  new CombatVisuals(scene, loader);
+  await Promise.resolve();
+  for (const [id, count] of [['p47', 2], ['steam_train', 1]] as const) {
+    const models = scene.getObjectsByProperty('name', id);
+    expect(models).toHaveLength(count);
+    for (const model of models) expect(model).toMatchObject({ frustumCulled: true, castShadow: true });
+  }
+});
+
 it('keeps boxcars aligned through proxy swap, destruction, track exit and reset', async () => {
   const scene = new THREE.Scene();
   const model = new THREE.Group();
@@ -99,6 +118,7 @@ it('keeps boxcars aligned through proxy swap, destruction, track exit and reset'
   expect(batch.geometry).toBe(mesh.geometry);
   expect(batch.material).toBe(mesh.material);
   expect(batch.castShadow && batch.receiveShadow).toBe(true);
+  expect(batch.frustumCulled).toBe(true);
   expect(damageTrainCar(combat, cars[0]!, cars[0]!.health, 'gun')).toBe(true);
   car.prevPos.x -= 2;
   car.prevPos.z -= 4;
@@ -120,6 +140,14 @@ it('keeps boxcars aligned through proxy swap, destruction, track exit and reset'
     expect(actual.elements[i]).toBeCloseTo(value, 3);
   });
 
+  const start = batch.boundingSphere!.clone();
+  for (const item of cars) {
+    item.pos.x += 500;
+    item.prevPos.x += 500;
+  }
+  sync();
+  expect(batch.boundingSphere!.center.x).toBeCloseTo(start.center.x + 500, 3);
+  expect(batch.boundingSphere!.intersectsSphere(start)).toBe(false);
   for (const item of cars) item.pos.z = item.prevPos.z = 6000;
   sync();
   expect(batch.count).toBe(0);
@@ -128,6 +156,7 @@ it('keeps boxcars aligned through proxy swap, destruction, track exit and reset'
   sync();
   expect(batch.visible).toBe(true);
   expect(batch.count).toBe(cars.length);
+  expect(batch.boundingSphere!.intersectsSphere(start)).toBe(true);
 });
 
 it('draws December impact at contact, isolates Piave and clears reused particles', () => {

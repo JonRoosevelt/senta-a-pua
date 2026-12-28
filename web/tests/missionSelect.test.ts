@@ -56,6 +56,7 @@ function mountMenu(session: MissionSession, onStart?: () => void) {
   const screens = new AppScreens(root, callbacks);
   const render = () => screens.sync(session.state, null, false, null, null, {
     replay: session.isReplay,
+    piaveBriefing: session.piaveBriefing,
     flashbackActive: session.isFlashbackActive(),
   });
   const button = (selector: string) => root.querySelector<HTMLButtonElement>(selector)!;
@@ -151,9 +152,23 @@ describe('mission selection', () => {
     const briefing = ui.button('[data-screen="briefing"]');
     const expectedArt = `url("https://example.test/game/opening/${art[chapter]}.webp")`;
     expect(briefing.style.getPropertyValue('--chapter-art')).toBe(expectedArt);
-    expect(ui.button('.chapter-loading').hidden).toBe(false);
-    ui.button('.cutscene-plate.is-active').dispatchEvent(new Event(chapter === 'suffolk' ? 'error' : 'load'));
-    await Promise.resolve();
+    if (chapter === 'piave') {
+      expect(ui.screens.piave.scene).toBe('direct');
+      const cut = ui.button('[data-role="briefing-cutscene"]');
+      for (const frame of ['print', 'inah']) {
+        expect(cut.dataset.picture).toBeUndefined();
+        ui.button(`[data-frame="${frame}"]`).dispatchEvent(new Event('load'));
+        await Promise.resolve();
+        ui.screens.tickBriefing(0);
+      }
+      expect(cut.dataset.picture).toBe('print');
+      ui.click('[data-action="cutscene-skip"]');
+      expect(ui.screens.piave.scene).toBe(0);
+    } else {
+      expect(ui.button('.chapter-loading').hidden).toBe(false);
+      ui.button('.cutscene-plate.is-active').dispatchEvent(new Event(chapter === 'suffolk' ? 'error' : 'load'));
+      await Promise.resolve();
+    }
     expect(ui.button('.chapter-loading').hidden).toBe(true);
     ui.click('[data-action="cutscene-skip"]');
     if (chapter === 'segunda') ui.click('[data-action="cutscene-skip"]');

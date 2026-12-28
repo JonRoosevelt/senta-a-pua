@@ -25,7 +25,7 @@ import {
   snapshotPlayerPrevious,
   type GameState,
 } from '../src/core/state.ts';
-import { RADIO_LINES } from '../src/mission/missionFlow.ts';
+import { PIAVE_RADIO, RADIO_LINES } from '../src/mission/missionFlow.ts';
 import { createMissionSession, type MissionSession } from '../src/mission/session.ts';
 import { SaveManager } from '../src/save/saveManager.ts';
 import { MemoryStorage } from '../src/save/storage.ts';
@@ -279,7 +279,7 @@ describe('Flak 88 elevated tower hit geometry', () => {
 });
 
 describe('Scripted mid-flight events (recon callouts, smoke beacons, flak barrage, shake)', () => {
-  it('spots smoke beacons, reveals Flak by observed fire and reports discovery via pt-BR radio callouts', () => {
+  it('spots smoke beacons, reveals Flak by observed fire without competing radio calls', () => {
     const { state, session } = makeSession();
     session.newGame();
     session.launchMission();
@@ -288,7 +288,6 @@ describe('Scripted mid-flight events (recon callouts, smoke beacons, flak barrag
     expect(smoke.map((c) => c.id)).toEqual(LIVE_EVENTS_CONFIG.smokeColumns.map((d) => d.id));
     expect(smoke.every((c) => !c.active)).toBe(true);
 
-    // Let the long takeoff cue finish on the runway, then lift off away from the formation point.
     stepFor(session, 9.8, makeInput());
     teleportAir(session, 0, 40, 300, 180);
     state.player.speed = 60;
@@ -306,14 +305,11 @@ describe('Scripted mid-flight events (recon callouts, smoke beacons, flak barrag
     state.player.velocity = { x: 0, y: 0, z: 60 };
     stepFor(session, 0.1, makeInput());
     expect(session.flow.state).toBe('NAVIGATE');
-    expect(session.flow.radio?.text).toBe(RADIO_LINES.navigate.text);
+    expect(session.flow.radio?.text).toBe(PIAVE_RADIO.navigate.text);
     expect(smoke.every((c) => !c.active)).toBe(true);
-    // The rolling train is inside the 950 m sighting radius: train group discovered, callout queued.
     expect(session.flow.discovered.train).toBe(true);
     expect(session.flow.discovered.flak).toBe(false);
 
-    // Delay elapsed: depot columns light up; the static loco beacon stays off. Flak opens fire ~1.4 s in,
-    // revealing the flak group via the wingman callout.
     stepFor(session, 1.6, makeInput());
     expect(session.flow.reconSmokeCuePlayed).toBe(true);
     for (const id of LIVE_EVENTS_CONFIG.reconSmokeIds) {
@@ -327,16 +323,7 @@ describe('Scripted mid-flight events (recon callouts, smoke beacons, flak barrag
     expect(session.flow.discovered.flak).toBe(true);
     expect(session.flow.wingFlakCuePlayed).toBe(true);
 
-    // Queued callouts drain in order: train sighting, then the Flak observed-fire warning.
-    const heard = new Set<string>();
-    for (let i = 0; i < 60 * 12 && session.flow.radio !== null; i += 1) {
-      state.player.pos.z = 1000;
-      state.player.prevPos.z = 1000;
-      session.step(FIXED_DT, makeInput());
-      if (session.flow.radio) heard.add(session.flow.radio.text);
-    }
-    expect(heard.has(RADIO_LINES.discoverTrain.text)).toBe(true);
-    expect(heard.has(RADIO_LINES.wingFlak.text)).toBe(true);
+    expect(session.flow.queuedRadio).toEqual([]);
     expect(session.flow.radio).toBeNull();
     expect(session.flow.state).toBe('NAVIGATE');
 
@@ -357,7 +344,6 @@ describe('Scripted mid-flight events (recon callouts, smoke beacons, flak barrag
     expect(smoke.every((c) => c.active || c.id === 'beacon_loco')).toBe(true);
     expect(smoke.find((c) => c.id === 'beacon_loco')!.active).toBe(false);
 
-    // The wingmen's target chatter follows.
     let heardWingTarget = false;
     for (let i = 0; i < 60 * 10 && !heardWingTarget; i += 1) {
       state.player.pos.z = 1600;
@@ -365,8 +351,7 @@ describe('Scripted mid-flight events (recon callouts, smoke beacons, flak barrag
       session.step(FIXED_DT, makeInput());
       if (session.flow.radio?.text === RADIO_LINES.wingTarget.text) heardWingTarget = true;
     }
-    expect(heardWingTarget).toBe(true);
-    expect(session.flow.wingTargetCuePlayed).toBe(true);
+    expect(heardWingTarget).toBe(false);
     expect(RADIO_LINES.wingTarget.speaker).toBe('Ala 2');
     expect(RADIO_LINES.wingFlak.speaker).toBe('Ala 3');
   });

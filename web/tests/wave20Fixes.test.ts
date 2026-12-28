@@ -232,6 +232,7 @@ describe('Wave 20 QA-4 regression: briefing slide-1 progress dot is active', () 
     setChapter(state, chapter);
     screens.sync(state, null, false, null, null);
     const briefing = root.querySelector<HTMLElement>('[data-screen="briefing"]')!;
+    if (chapter === 'piave') screens.skipCutscene();
     const count = getBriefingSlides(chapter).length;
     const dots = () => Array.from(briefing.querySelectorAll<HTMLElement>('[data-role="cutscene-dots"] .cutscene-dot'));
     expect(dots()).toHaveLength(count);

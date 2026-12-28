@@ -1,10 +1,14 @@
 import type { FlightInput } from '../core/input.ts';
 import type { Rng } from '../core/rng.ts';
 import type { GameState } from '../core/state.ts';
+import { FLIGHT_CONFIG } from '../flight/config.ts';
 import { BOMB_CONFIG, ENEMY_CONFIG, WEAPONS_CONFIG } from './config.ts';
 import { activateFighter, stepEnemyFighter } from './enemyFighter.ts';
+import { inspectOrdnance } from './ordnance.ts';
 import {
   getAimCandidates,
+  isBridgeDestroyed,
+  isFlakWarningActive,
   startTrucks,
   stepBombsAndBlasts,
   stepEnemyBullets,
@@ -21,6 +25,11 @@ import {
   spawnBomb,
   spawnPlayerVolley,
 } from './weapons.ts';
+
+const PIAVE_BOMB_RESULT_HOLD_SEC = 1.5;
+const PIAVE_PULL_UP_MAX_AGL_M = 120;
+const PIAVE_PULL_UP_PITCH_DEG = -8;
+const PIAVE_PULL_UP_SINK_MPS = -6;
 
 export interface CombatCallbacks {
   onPlayerDamage: (amount: number) => void;
@@ -76,6 +85,7 @@ export function stepCombat(
       combat.fireCooldownSec = wcfg.volleyIntervalSec;
       combat.stats.volleysFired += 1;
       combat.stats.roundsFired += spawned;
+      if (spawned > 0 && combat.bombsRemaining === 0) combat.gunRecoveryDismissed = true;
     }
   } else {
     combat.lockedTargetId = '';
@@ -88,8 +98,21 @@ export function stepCombat(
     spawnBomb(combat.bombs, player, touchAssist);
     combat.bombsRemaining -= 1;
     combat.stats.bombsDropped += 1;
+    combat.lastBombImpact = null;
+    if (
+      player.altitudeAgl < PIAVE_PULL_UP_MAX_AGL_M &&
+      (player.rotationDeg.x < PIAVE_PULL_UP_PITCH_DEG || player.velocity.y < PIAVE_PULL_UP_SINK_MPS)
+    ) {
+      combat.pullUpWarningActive = true;
+    }
   }
   combat.prevBomb = input.bomb;
+  if (
+    combat.pullUpWarningActive &&
+    (player.isDead || player.isOnGround || (player.rotationDeg.x >= 0 && player.velocity.y >= -1))
+  ) {
+    combat.pullUpWarningActive = false;
+  }
 
   stepPlayerBullets(combat, dt, groundY, groundHeightAt);
   stepEnemyBullets(
@@ -103,7 +126,11 @@ export function stepCombat(
     },
     groundHeightAt,
   );
+  const impactSeqBefore = combat.lastBombImpactSeq;
   stepBombsAndBlasts(combat, dt, groundY, player.pos, groundHeightAt);
+  if (combat.lastBombImpact && combat.lastBombImpactSeq !== impactSeqBefore) {
+    combat.lastBombImpact.phase = state.mission.state;
+  }
   stepFlak(
     combat,
     player,
@@ -117,4 +144,50 @@ export function stepCombat(
   );
   stepEnemyFighter(combat, player.isDead ? null : player.pos, dt, groundY, groundHeightAt);
   stepExplosions(combat, dt);
+
+  const activeBomb = combat.bombs.items.some((b) => b.active);
+  const bridgeDown = isBridgeDestroyed(combat);
+  const phase = state.mission.state;
+  const postCollapsePhase =
+    phase === 'GERMAN_RESPONSE' ||
+    phase === 'EGRESS' ||
+    phase === 'RETURN_TO_BASE' ||
+    phase === 'DEBRIEFING';
+  const stall = !player.isOnGround && !player.isDead && player.speed < FLIGHT_CONFIG.liftFullSpeed - 6;
+  const danger =
+    isFlakWarningActive(combat, player) ||
+    stall ||
+    state.mission.outOfBounds ||
+    player.isDead ||
+    combat.pullUpWarningActive ||
+    state.mission.reconActive;
+  const gunModeActive =
+    !postCollapsePhase &&
+    !player.isOnGround &&
+    !state.mission.reconActive &&
+    !activeBomb &&
+    !(phase === 'ATTACK_TARGET' && combat.bombsRemaining > 0);
+  const suppressRailLock =
+    (phase === 'NAVIGATE' || phase === 'TARGET_RUN') &&
+    Boolean(combat.gunAim?.id.startsWith('train:'));
+  const gunLockActive =
+    gunModeActive && Boolean(combat.gunAim?.aligned) && !suppressRailLock;
+
+  if (combat.lastBombImpact) {
+    const expired =
+      combat.timeSec - combat.lastBombImpact.timeSec < 0 ||
+      combat.timeSec - combat.lastBombImpact.timeSec > PIAVE_BOMB_RESULT_HOLD_SEC;
+    const phaseChanged =
+      combat.lastBombImpact.phase !== undefined && combat.lastBombImpact.phase !== phase;
+    const lockInterrupted = gunLockActive && combat.lastBombImpactSeq === impactSeqBefore;
+    if (danger || activeBomb || bridgeDown || postCollapsePhase || expired || phaseChanged || lockInterrupted) {
+      combat.lastBombImpact = null;
+    }
+  }
+
+  if (combat.bombsRemaining === 0 && !combat.gunRecoveryDismissed && !activeBomb &&
+      (bridgeDown || postCollapsePhase || player.isDead || player.isOnGround ||
+        !inspectOrdnance(combat, player, touchAssist, false).winnable)) {
+    combat.gunRecoveryDismissed = true;
+  }
 }

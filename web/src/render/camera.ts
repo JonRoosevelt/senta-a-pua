@@ -148,8 +148,7 @@ export class ChaseCameraController {
       const k = Math.max(0, Math.min(1, override.blendAlpha));
       this.overridePos.set(override.pos.x, override.pos.y, override.pos.z);
       this.overrideLook.set(override.lookAt.x, override.lookAt.y, override.lookAt.z);
-      this.chasePosition.lerp(this.overridePos, k);
-      this.camera.position.copy(this.chasePosition);
+      this.camera.position.copy(this.chasePosition).lerp(this.overridePos, k);
       this.blendedLook.copy(this.lookPos).lerp(this.overrideLook, k);
       this.camera.lookAt(this.blendedLook);
       return;

@@ -9,7 +9,7 @@ import { createFlightInput } from '../src/core/input.ts';
 import { createInitialGameState } from '../src/core/state.ts';
 import { FLIGHT_CONFIG } from '../src/flight/config.ts';
 import { PIAVE_RETURN } from '../src/mission/campaignRunways.ts';
-import { applyMissionState, clearBanner, clearRadio, discoverGroup, MISSION_FLOW_CONFIG, playRadio, RADIO_LINES } from '../src/mission/missionFlow.ts';
+import { applyMissionState, clearBanner, clearRadio, discoverGroup, MISSION_FLOW_CONFIG, PIAVE_RADIO, playRadio, RADIO_LINES } from '../src/mission/missionFlow.ts';
 import { runwayReturnTask } from '../src/mission/runwayReturn.ts';
 import { createMissionSession, type MissionSession } from '../src/mission/session.ts';
 import { SaveManager } from '../src/save/saveManager.ts';
@@ -76,7 +76,7 @@ describe('Piave runway return', () => {
     const { combat, flow } = session;
     player.pos.z += 300;
     session.step(FIXED_DT, idle);
-    expect(flow.radio).toMatchObject(RADIO_LINES.discoverTrain);
+    expect(flow.radio).toBeNull();
     for (let elapsed = 0; elapsed <= RADIO_LINES.discoverTrain.durationSec + FIXED_DT; elapsed += FIXED_DT) {
       session.step(FIXED_DT, idle);
     }
@@ -131,15 +131,15 @@ describe('Piave runway return', () => {
     expect(save.readStatus().completed).toBe(true);
   });
 
-  it('lets an on-air discovery finish and clears the pilot without playing a queued attack order', () => {
+  it('cuts off stale discovery and queued attack on return', () => {
     const { session, state, save } = setup();
     stageEscape(session);
     const { flow } = session;
     state.player.pos.z += 300;
     session.step(FIXED_DT, idle);
     expect(flow.state).toBe('EGRESS');
-    expect(flow.radio).toMatchObject(RADIO_LINES.discoverTrain);
-    const discovery = flow.radio;
+    expect(flow.radio).toBeNull();
+    playRadio(flow, RADIO_LINES.discoverTrain);
     const radioSerial = flow.radioSerial;
     playRadio(flow, RADIO_LINES.attack);
     expect(flow.queuedRadio).toEqual([RADIO_LINES.attack]);
@@ -147,13 +147,6 @@ describe('Piave runway return', () => {
     state.player.pos.z = MISSION_FLOW_CONFIG.egressExitZ;
     session.step(FIXED_DT, idle);
     expect(flow.state).toBe('RETURN_TO_BASE');
-    expect(flow.radio).toBe(discovery);
-    expect(flow.radioSerial).toBe(radioSerial);
-    expect(flow.queuedRadio).toEqual([RADIO_LINES.returnToBase]);
-
-    for (let elapsed = 0; elapsed <= RADIO_LINES.discoverTrain.durationSec && flow.radio === discovery; elapsed += FIXED_DT) {
-      session.step(FIXED_DT, idle);
-    }
     expect(flow.radio).toMatchObject(RADIO_LINES.returnToBase);
     expect(flow.radioSerial).toBe(radioSerial + 1);
     expect(flow.queuedRadio).toEqual([]);
@@ -162,7 +155,7 @@ describe('Piave runway return', () => {
     expect(session.takeEvents().some((event) => event.type === 'mission_complete')).toBe(false);
   });
 
-  it.each(['discovered', 'promoted', 'queued'] as const)('finishes train discovery %s on the gate tick before one clearance', (selection) => {
+  it.each(['discovered', 'promoted', 'queued'] as const)('drops train discovery %s on the gate tick before one clearance', (selection) => {
     const { session, state } = setup();
     stageEscape(session);
     const { flow } = session;
@@ -186,28 +179,12 @@ describe('Piave runway return', () => {
     expect(state.player.pos.z).toBeLessThanOrEqual(MISSION_FLOW_CONFIG.egressExitZ);
     expect(flow.discovered.train).toBe(true);
     if (selection !== 'promoted') expect(flow.discoveryAtSec.train).toBe(flow.missionElapsedSec);
-    if (selection === 'queued') {
-      expect(flow.radio).toMatchObject(RADIO_LINES.egress);
-      expect(flow.queuedRadio).toEqual([RADIO_LINES.discoverTrain, RADIO_LINES.returnToBase]);
-      expect(flow.radioSerial).toBe(serial);
-      for (let frame = 0; frame <= Math.ceil(RADIO_LINES.egress.durationSec / FIXED_DT); frame++) {
-        if (flow.radio?.id !== RADIO_LINES.egress.id) break;
-        session.step(FIXED_DT, idle);
-      }
-    }
-    expect(flow.radio).toMatchObject({ ...RADIO_LINES.discoverTrain, remainingSec: RADIO_LINES.discoverTrain.durationSec });
-    expect(flow.queuedRadio).toEqual([RADIO_LINES.returnToBase]);
-    expect(flow.radioSerial).toBe(serial + 1);
-
-    for (let frame = 0; frame <= Math.ceil(RADIO_LINES.discoverTrain.durationSec / FIXED_DT); frame++) {
-      if (flow.radio?.id !== RADIO_LINES.discoverTrain.id) break;
-      session.step(FIXED_DT, idle);
-    }
     expect(flow.radio).toMatchObject(RADIO_LINES.returnToBase);
     expect(flow.radio?.captionOnly).toBeFalsy();
     expect(flow.radio?.text).toBe('Jambock, pista livre para pouso.');
     expect(flow.queuedRadio).toEqual([]);
-    expect(flow.radioSerial).toBe(serial + 2);
+    expect(flow.radioSerial).toBe(serial + (selection === 'promoted' ? 2 : 1));
+    expect(session.takeEvents().filter(e => e.type === 'radio' && e.id === RADIO_LINES.returnToBase.id)).toHaveLength(1);
   });
 
   it('replaces an attack order still on air when the player escapes', () => {
@@ -253,21 +230,20 @@ describe('Piave runway return', () => {
     expect(distance()).toBeGreaterThanOrEqual(retireDistance);
   });
 
-  it('lets active clearance finish during safe rollout', () => {
+  it('cancels active clearance during safe rollout', () => {
     const { session } = setup();
     returnHome(session);
     clearRadio(session.flow);
     playRadio(session.flow, RADIO_LINES.returnToBase);
-    const active = session.flow.radio;
     setPiaveWheelContact(session);
     session.step(FIXED_DT, idle);
     expect(session.flow.runwayReturn.phase).toBe('rollout');
-    expect(session.flow.radio).toBe(active);
+    expect(session.flow.radio).toBeNull();
     for (let t = 0; t < RADIO_LINES.returnToBase.durationSec; t += FIXED_DT) session.step(FIXED_DT, idle);
     expect(session.flow.radio).toBeNull();
   });
 
-  it('cancels active clearance at touchdown and keeps the boundary warning', () => {
+  it('keeps rollout quiet even after a boundary warning', () => {
     const { session } = setup();
     returnHome(session);
     const { flow } = session;
@@ -277,7 +253,7 @@ describe('Piave runway return', () => {
     setPiaveWheelContact(session);
     session.step(FIXED_DT, idle);
     expect(flow.runwayReturn.phase).toBe('rollout');
-    expect(flow.radio).toMatchObject(RADIO_LINES.outOfBounds);
+    expect(flow.radio).toBeNull();
     expect(session.getDebrief()).toBeNull();
   });
 
@@ -293,12 +269,12 @@ describe('Piave runway return', () => {
     session.step(FIXED_DT, idle);
     expect(session.flow.runwayReturn.phase).toBe('final');
 
-    expect(session.flow.queuedRadio).toContainEqual(RADIO_LINES.returnToBase);
+    expect(session.flow.radio).toBeNull();
     player.pos.z = startZ + 100;
     expect(runwayReturnTask(runway, session.flow.runwayReturn, player)).toContain('Potência máxima');
     session.step(FIXED_DT, idle);
     expect(session.flow.runwayReturn.phase).toBe('go_around');
-    expect(session.flow.radio).toMatchObject(RADIO_LINES.discoverTrain);
+    expect(session.flow.radio).toMatchObject(PIAVE_RADIO.goAround);
     expect(session.flow.queuedRadio).toEqual([]);
     expect(player.isOnGround).toBe(false);
   });
@@ -331,6 +307,7 @@ describe('Piave runway return', () => {
       player.speed = 44;
       session.step(FIXED_DT, idle);
       expect(session.flow.runwayReturn.phase).toBe('go_around');
+      expect(session.flow.radio).toMatchObject(PIAVE_RADIO.goAround);
       for (const target of PIAVE_RETURN.circuit) {
         Object.assign(player.pos, target, { y: 200 });
         player.speed = 40;
@@ -339,6 +316,11 @@ describe('Piave runway return', () => {
         session.step(FIXED_DT, idle);
       }
       expect(session.flow.runwayReturn.phase).toBe('final');
+      expect(session.flow.radio).toBeNull();
+      Object.assign(player.pos, PIAVE_RETURN.final.pos);
+      player.throttle = 0.6;
+      session.step(FIXED_DT, idle);
+      expect(session.flow.radio).toMatchObject(PIAVE_RADIO.final);
     }
     expect(player).toMatchObject({ health: 47, ammo: 72, isDead: false });
     expect(session.combat.bombsRemaining).toBe(0);
@@ -391,6 +373,8 @@ describe('Piave runway return', () => {
     expect(player.throttle).toBe(PIAVE_RETURN.final.throttle);
     expect(restored.combat.wingmen.every((w) => !w.active)).toBe(true);
     const writes = restored.state.save.writeCount;
+    restored.step(FIXED_DT, idle);
+    expect(restored.flow.radio).toBeNull();
 
     restored.step(FIXED_DT, { ...idle, reset: true, pitch: 1, throttleDelta: 1 });
     expect(player.pos).toEqual(PIAVE_RETURN.final.pos);
@@ -457,13 +441,18 @@ describe('Piave runway return', () => {
 
     expect(session.jumpToCheckpoint('target_run')).toBe(true);
     const north = () => session.combat.pillars.find(({ id }) => id === 'pillar_north')!;
+    const south = () => session.combat.pillars.find(({ id }) => id === 'pillar_south')!;
     expect(damagePillar(session.combat, north(), north().maxHealth, 'bomb')).toBe(true);
+    session.step(FIXED_DT, idle);
+    expect(mission.score).toBe(0);
+    expect(damagePillar(session.combat, south(), south().maxHealth, 'bomb')).toBe(true);
     session.step(FIXED_DT, idle);
     expect(mission.score).toBe(1);
     const objectives = mission.objectives;
     session.killPlayer();
     finishDeathDelay(session);
     expect(north().destroyed).toBe(true);
+    expect(south().destroyed).toBe(true);
     expect(mission.objectives).toEqual(objectives);
     expect(mission.deathsAtCheckpoint).toBe(1);
     expect(mission.pilotIndex).toBe(1);

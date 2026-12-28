@@ -15,7 +15,7 @@ import {
 import { SEGUNDA_RADIO } from '../src/audio/segundaAudio.ts';
 import { FIXED_DT } from '../src/core/clock.ts';
 import { createFlightInput } from '../src/core/input.ts';
-import { advancePiaveRadio, clearRadio, playRadio, RADIO_LINES, useSpotterRadio } from '../src/mission/missionFlow.ts';
+import { PIAVE_RADIO, RADIO_LINES } from '../src/mission/missionFlow.ts';
 import { createMissionSession } from '../src/mission/session.ts';
 import { createInitialGameState } from '../src/core/state.ts';
 
@@ -133,23 +133,12 @@ it.each(['ready', 'delayed', 'replaced', 'missing'] as const)('handles cold Piav
 });
 
 describe('Wave 9 radio VO and SFX assets', () => {
-  it.each([false, true])('replaces only the suppression order when recon starts (busy %s)', busy => {
-    const { flow } = createMissionSession(createInitialGameState());
-    clearRadio(flow);
-    if (busy) playRadio(flow, RADIO_LINES.targetRun);
-    playRadio(flow, RADIO_LINES.suppress);
-    useSpotterRadio(flow);
-    if (busy) {
-      expect(flow.radio).toMatchObject(RADIO_LINES.targetRun);
-      expect(flow.queuedRadio).toEqual([RADIO_LINES.spotterRecon]);
-      advancePiaveRadio(flow, RADIO_LINES.targetRun.durationSec);
+  it('ships separate cuts for Piave without changing the source recordings', async () => {
+    const { fs } = await loadNodeModules();
+    for (const [line, file] of [[PIAVE_RADIO.navigate, 'controle-rumo'], [PIAVE_RADIO.fighter, 'ala3-caca']] as const) {
+      expect(RADIO_AUDIO_MANIFEST[line.id]).toBe(`/audio/piave/${file}.mp3`);
+      expect(fs.statSync(new URL(`../public${RADIO_AUDIO_MANIFEST[line.id]}`, import.meta.url)).size).toBeGreaterThan(5000);
     }
-    const cue = flow.radio;
-    expect(cue).toMatchObject(RADIO_LINES.spotterRecon);
-    expect(flow.queuedRadio).toEqual([]);
-    advancePiaveRadio(flow, 2.5);
-    expect(flow.radio).toBe(cue);
-    expect(cue?.remainingSec).toBeCloseTo(RADIO_LINES.spotterRecon.durationSec - 2.5);
   });
 
   it('fits the voiced Suffolk gate instruction into the clearance window', async () => {
@@ -165,7 +154,7 @@ describe('Wave 9 radio VO and SFX assets', () => {
     const { fs, cp } = await loadNodeModules();
     const lines = Object.values(RADIO_LINES);
     expect(lines).toHaveLength(21);
-    expect(Object.keys(RADIO_AUDIO_MANIFEST)).toHaveLength(21);
+    expect(Object.keys(RADIO_AUDIO_MANIFEST)).toHaveLength(23);
     let totalBytes = 0;
     for (const line of lines) {
       expect(RADIO_AUDIO_MANIFEST[line.id]).toBe(`/audio/radio/${line.id}.mp3`);
@@ -181,7 +170,7 @@ describe('Wave 9 radio VO and SFX assets', () => {
       expect(line.durationSec).toBeLessThanOrEqual(actual + (line.id === 'return_to_base' ? 0.9 : 0.5));
     }
     expect(totalBytes).toBe(652_689);
-    expect(new Set(Object.values(RADIO_AUDIO_MANIFEST)).size).toBe(21);
+    expect(new Set(Object.values(RADIO_AUDIO_MANIFEST)).size).toBe(23);
   });
 
   it('ships the 8 CC0 combat/spatial SFX MP3s under web/public/audio/sfx/ within the 350 KB budget', async () => {
@@ -270,7 +259,7 @@ describe('Wave 9 radio VO and SFX assets', () => {
     const events = session.takeEvents();
     const radioEvents = events.filter((e) => e.type === 'radio');
     expect(radioEvents).toEqual([
-      { type: 'radio', id: RADIO_LINES.takeoff.id, serial: session.flow.radioSerial },
+      { type: 'radio', id: PIAVE_RADIO.runway.id, serial: session.flow.radioSerial },
     ]);
     // Re-stepping with the same active cue does not re-emit the radio event.
     session.step(FIXED_DT, createFlightInput());

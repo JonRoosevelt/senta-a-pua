@@ -156,9 +156,10 @@ describe('Wave 20 QA-2 regression: radio serials across chapter streams', () => 
     // --- Piave: new Mission 1 launch starts its flow at serial 1 again ---
     session.newGame();
     session.launchMission();
-    stepPrologue(0.1, -690);
-    const piaveRadios = radioEvents.filter((e) => e.id === 'takeoff');
-    expect(piaveRadios[0]).toMatchObject({ id: 'takeoff', serial: 1 });
+    session.step(FIXED_DT, createFlightInput());
+    collect();
+    const piaveRadios = radioEvents.filter((e) => e.id === 'segunda_runway');
+    expect(piaveRadios[0]).toMatchObject({ id: 'segunda_runway', serial: 1 });
 
     // Feed the emitted events, in order, through the SoundEngine radio path (gate + queue).
     const queue = new RadioQueue();
@@ -182,6 +183,6 @@ describe('Wave 20 QA-2 regression: radio serials across chapter streams', () => 
     expect(ignored).toEqual([]);
     expect(started.slice(0, 3)).toEqual(['pro_flak', 'pro_wing_flak', 'pro_hit_blind']);
     expect(started).toContain('suf_takeoff');
-    expect(started).toContain('takeoff');
+    expect(started).toContain('segunda_runway');
   });
 });

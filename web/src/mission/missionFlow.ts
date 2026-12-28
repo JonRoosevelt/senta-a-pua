@@ -1,3 +1,7 @@
+import { SEGUNDA_RADIO, type RadioClip } from '../audio/segundaAudio.ts';
+import { inspectOrdnance } from '../combat/ordnance.ts';
+import { FLIGHT_CONFIG } from '../flight/config.ts';
+import { PIAVE_FINAL_ENTRY_Z, PIAVE_RETURN } from './campaignRunways.ts';
 import { CAST, type Speaker } from '../audio/characters.ts';
 import { waitingForSpeech, type SpeechClock } from '../audio/radioQueue.ts';
 import { LIVE_EVENTS_CONFIG, TARGETS_CONFIG } from '../combat/config.ts';
@@ -7,6 +11,7 @@ import {
   countDestroyedPillars,
   countKilledFighters,
   isBridgeDestroyed,
+  isTrainCarTargetable,
   trainCars,
   type CombatState,
 } from '../combat/targets.ts';
@@ -25,6 +30,7 @@ export interface RadioLine {
   durationSec: number;
   priority?: boolean;
   captionOnly?: boolean;
+  audio?: RadioClip;
 }
 
 export type DiscoveryGroupId = 'flak' | 'train' | 'trucks' | 'fighters';
@@ -43,6 +49,7 @@ export const DISCOVERY_PROXIMITY_CONFIG = {
 } as const;
 
 export interface RadioCue extends RadioLine, SpeechClock {
+  immediate?: boolean;
   remainingSec: number;
 }
 
@@ -63,7 +70,7 @@ export interface MissionFlowState {
   state: MissionState;
   stateTimerSec: number;
   missionElapsedSec: number;
-  runwayReturn: { phase: RunwayReturnPhase; circuitLeg: number };
+  runwayReturn: { phase: RunwayReturnPhase; circuitLeg: number; call?: 'final' | 'go_around' };
   radio: RadioCue | null;
   queuedRadio: RadioLine[];
   radioSerial: number;
@@ -72,10 +79,10 @@ export interface MissionFlowState {
   firstHitCuePlayed: boolean;
   flakCuePlayed: boolean;
   fighterCuePlayed: boolean;
+  fighterAnnounced: boolean;
   trucksCuePlayed: boolean;
   reconSmokeCuePlayed: boolean;
   reconFlakCuePlayed: boolean;
-  wingTargetCuePlayed: boolean;
   wingFlakCuePlayed: boolean;
   pilotLost: { name: string; remainingSec: number; seq: number } | null;
   pilotLostSerial: number;
@@ -256,13 +263,17 @@ export const RADIO_LINES = {
   },
 } as const satisfies Record<string, RadioLine>;
 
-const ATTACK_ORDER_IDS: readonly string[] = [
-  RADIO_LINES.suppress.id,
-  RADIO_LINES.spotterRecon.id,
-  RADIO_LINES.attack.id,
-  RADIO_LINES.firstHit.id,
-  RADIO_LINES.germanResponse.id,
-];
+export const PIAVE_RADIO = {
+  runway: SEGUNDA_RADIO.runway,
+  final: SEGUNDA_RADIO.final,
+  goAround: SEGUNDA_RADIO.go_around,
+  navigate: {
+    id: 'piave_rumo', speaker: CAST.control.name, text: 'Mantenha o rumo, Jambock.', durationSec: 1.645667,
+  },
+  fighter: {
+    id: 'piave_caca', speaker: CAST.wing3.name, text: 'Caça inimigo em voo!', durationSec: 1.200125,
+  },
+} as const satisfies Record<string, RadioLine>;
 
 export const CHECKPOINT_NOTICE_SEC = 1.2;
 
@@ -308,10 +319,10 @@ export function createMissionFlowState(startState: MissionState = 'TAKEOFF'): Mi
     firstHitCuePlayed: false,
     flakCuePlayed: false,
     fighterCuePlayed: false,
+    fighterAnnounced: false,
     trucksCuePlayed: false,
     reconSmokeCuePlayed: false,
     reconFlakCuePlayed: false,
-    wingTargetCuePlayed: false,
     wingFlakCuePlayed: false,
     pilotLost: null,
     pilotLostSerial: 0,
@@ -422,32 +433,53 @@ export function clearBanner(flow: MissionFlowState): void {
 
 export function playRadio(flow: MissionFlowState, line: RadioLine | null | undefined): void {
   if (!line) return;
+  if (line.id === RADIO_LINES.outOfBounds.id && flow.radio?.id !== line.id) clearRadio(flow);
   if (flow.radio) {
     if (flow.radio.id === line.id) return;
     if (flow.queuedRadio.some((q) => q.id === line.id)) return;
   }
-  if (!flow.radio || flow.radio.remainingSec <= 0 || (flow.radio.waitSec && line.id === RADIO_LINES.outOfBounds.id)) {
-    flow.radio = { ...line, remainingSec: line.durationSec };
+  if (!flow.radio || flow.radio.remainingSec <= 0) {
+    flow.radio = { ...line, immediate: true, remainingSec: line.durationSec };
     flow.radioSerial += 1;
     return;
   }
   if (line.priority) {
-    const boundaryFirst = flow.queuedRadio[0]?.id === RADIO_LINES.outOfBounds.id;
-    flow.queuedRadio.splice(boundaryFirst ? 1 : 0, 0, line);
+    flow.queuedRadio.unshift(line);
     if (flow.queuedRadio.length > 4) flow.queuedRadio.pop();
   } else if (flow.queuedRadio.length < 4) {
     flow.queuedRadio.push(line);
   }
 }
 
-export function useSpotterRadio(flow: MissionFlowState): void {
-  const cue = RADIO_LINES.spotterRecon;
-  if (flow.radio?.id === RADIO_LINES.suppress.id) {
-    flow.radio = { ...cue, remainingSec: cue.durationSec };
+function replaceCall(flow: MissionFlowState, line?: RadioLine): void {
+  if (flow.radio?.id === RADIO_LINES.outOfBounds.id) return;
+  clearRadio(flow);
+  playRadio(flow, line);
+}
+
+function updateLandingRadio(flow: MissionFlowState, player: GameState['player']): void {
+  const approach = flow.runwayReturn;
+  if (approach.phase === 'rollout' || player.isOnGround) {
+    clearRadio(flow);
     return;
   }
-  const index = flow.queuedRadio.findIndex(line => line.id === RADIO_LINES.suppress.id);
-  if (index >= 0) flow.queuedRadio[index] = cue;
+  if (approach.phase === 'go_around') {
+    if (approach.circuitLeg !== 0) replaceCall(flow);
+    else if (approach.call !== 'go_around') replaceCall(flow, PIAVE_RADIO.goAround);
+    approach.call = 'go_around';
+    return;
+  }
+  if (approach.call === 'go_around') {
+    replaceCall(flow);
+    delete approach.call;
+  }
+  if (player.pos.z > PIAVE_FINAL_ENTRY_Z) return;
+  const reduce = player.throttle > PIAVE_RETURN.final.throttle && player.altitudeAgl >= 5 &&
+    player.speed >= FLIGHT_CONFIG.liftFullSpeed + 2;
+  if (approach.call !== 'final') {
+    approach.call = 'final';
+    replaceCall(flow, reduce ? PIAVE_RADIO.final : undefined);
+  } else if (!reduce && flow.radio?.id === PIAVE_RADIO.final.id) clearRadio(flow);
 }
 
 export function advancePiaveRadio(flow: MissionFlowState, dt: number): void {
@@ -457,7 +489,7 @@ export function advancePiaveRadio(flow: MissionFlowState, dt: number): void {
       flow.radio = null;
       const next = flow.queuedRadio.shift();
       if (next) {
-        flow.radio = { ...next, remainingSec: next.durationSec };
+        flow.radio = { ...next, immediate: true, remainingSec: next.durationSec };
         flow.radioSerial += 1;
       }
     }
@@ -466,7 +498,7 @@ export function advancePiaveRadio(flow: MissionFlowState, dt: number): void {
 
 export function clearRadio(flow: MissionFlowState): void {
   flow.radio = null;
-  flow.queuedRadio = [];
+  flow.queuedRadio.length = 0;
 }
 
 export function applyMissionState(state: GameState, next: MissionState): void {
@@ -492,16 +524,9 @@ export function stepMissionFlow(
   const cfg = MISSION_FLOW_CONFIG;
   const player = state.player;
 
-  const previousRadio = flow.radio;
-  if (flow.state === 'RETURN_TO_BASE' && flow.runwayReturn.phase !== 'final') {
-    const clearance = RADIO_LINES.returnToBase.id;
-    const queued = flow.queuedRadio.findIndex(line => line.id === clearance);
-    if (queued >= 0) flow.queuedRadio.splice(queued, 1);
-    if (flow.radio?.id === clearance && (flow.runwayReturn.phase === 'go_around' ||
-        flow.radio.waitSec || flow.queuedRadio.some(line => line.priority))) flow.radio.remainingSec = 0;
-  }
+  if (player.isDead || state.mission.reconActive) clearRadio(flow);
+  if (!player.isOnGround && flow.radio?.id === PIAVE_RADIO.runway.id) clearRadio(flow);
   if (!state.mission.reconActive) advancePiaveRadio(flow, dt);
-  const promotedRadio = flow.radio !== previousRadio ? flow.radio : null;
   if (flow.banner) {
     flow.banner.remainingSec -= dt;
     if (flow.banner.remainingSec <= 0) flow.banner = null;
@@ -528,29 +553,17 @@ export function stepMissionFlow(
     flow.state = next;
     flow.stateTimerSec = 0;
     applyMissionState(state, next);
-    const boundaryCall = flow.queuedRadio.find(({ id }) => id === RADIO_LINES.outOfBounds.id);
-    const trainCall = next === 'RETURN_TO_BASE'
-      ? flow.queuedRadio.find(({ id }) => id === RADIO_LINES.discoverTrain.id)
-      : undefined;
-    flow.queuedRadio.length = 0;
-    const radioId = flow.radio?.id;
-    const staleAttackOrder = (next === 'RETURN_TO_BASE' && radioId && ATTACK_ORDER_IDS.includes(radioId)) ||
-      (next === 'ATTACK_TARGET' && radioId === RADIO_LINES.suppress.id);
-    const keepTrainDiscovery = next === 'RETURN_TO_BASE' && radioId === RADIO_LINES.discoverTrain.id;
-    // A call selected in this step hasn't reached the HUD or the audio engine yet.
-    if (staleAttackOrder || (!keepTrainDiscovery && radioId !== RADIO_LINES.outOfBounds.id &&
-      (flow.radio === promotedRadio || (cue?.priority && flow.radio !== previousRadio)))) flow.radio = null;
-    if (boundaryCall) playRadio(flow, boundaryCall);
-    if (trainCall) playRadio(flow, trainCall);
+    replaceCall(flow, state.mission.reconActive ? undefined : cue);
     if (flow.banner?.title === 'Checkpoint') flow.banner = null;
     if (banner) showBanner(flow, banner.title, banner.text);
-    if (cue) playRadio(flow, cue);
     if (discover) for (const id of discover) discoverGroup(flow, id);
     return { transition: next, previous, natural: true };
   };
 
+  if (player.isDead) return none;
   if (flow.state === 'RETURN_TO_BASE') {
-    return landingComplete && !player.isDead && player.isOnGround && player.speed === 0
+    updateLandingRadio(flow, player);
+    return landingComplete && player.isOnGround && player.speed === 0
       ? enter('DEBRIEFING') : none;
   }
   if (flow.state === 'DEBRIEFING') return none;
@@ -563,46 +576,42 @@ export function stepMissionFlow(
   const flakEngaged =
     flaksDestroyed >= 1 || combat.flaks.some((f) => !f.hidden && f.health < f.maxHealth);
 
-  const landedHit =
-    combat.pillars.some((p) => p.health < p.maxHealth) ||
-    (combat.train.started && trainCars(combat.train).some((c) => c.health < c.maxHealth));
-  if (landedHit && !flow.firstHitCuePlayed) {
+  const bombInFlight = combat.bombs.items.some(b => b.active);
+  if (pillarsDestroyed >= 1 && !flow.firstHitCuePlayed) {
     flow.firstHitCuePlayed = true;
-    playRadio(flow, RADIO_LINES.firstHit);
+    if (!bridgeDown && !bombInFlight && !state.mission.reconActive &&
+        flow.radio?.id !== RADIO_LINES.outOfBounds.id &&
+        inspectOrdnance(combat, player, state.mission.touchAssist, false).winnable) {
+      playRadio(flow, RADIO_LINES.firstHit);
+    }
+  }
+  if (bombInFlight && (flow.radio?.id === RADIO_LINES.firstHit.id || flow.radio?.id === RADIO_LINES.attack.id)) {
+    clearRadio(flow);
   }
   if (flaksCleared && !flow.flakCuePlayed) {
     flow.flakCuePlayed = true;
-    playRadio(flow, RADIO_LINES.flakCleared);
-  }
-  if (fightersKilled >= 1 && !flow.fighterCuePlayed) {
-    flow.fighterCuePlayed = true;
-    playRadio(flow, RADIO_LINES.fighterDown);
+    if (!bridgeDown && !flow.radio && !state.mission.reconActive && flow.state === 'ATTACK_TARGET') playRadio(flow, RADIO_LINES.flakCleared);
   }
   if (combat.trucksStarted && !flow.trucksCuePlayed) {
     flow.trucksCuePlayed = true;
-    discoverGroup(flow, 'trucks', RADIO_LINES.trucksFleeing);
+    discoverGroup(flow, 'trucks');
   }
 
-  if (!player.isDead && flow.state === 'NAVIGATE') {
+  if (flow.state === 'NAVIGATE') {
     if (!flow.reconSmokeCuePlayed && flow.stateTimerSec >= LIVE_EVENTS_CONFIG.reconSmokeDelaySec) {
       flow.reconSmokeCuePlayed = true;
       for (const id of LIVE_EVENTS_CONFIG.reconSmokeIds) activateSmokeColumn(combat, id);
-      discoverGroup(flow, 'train', RADIO_LINES.reconSmoke);
+      discoverGroup(flow, 'train');
     }
   }
-  if (!player.isDead && flow.state === 'TARGET_RUN') {
+  if (flow.state === 'TARGET_RUN') {
     if (!flow.reconFlakCuePlayed && flow.stateTimerSec >= LIVE_EVENTS_CONFIG.reconFlakDelaySec) {
       flow.reconFlakCuePlayed = true;
       for (const id of LIVE_EVENTS_CONFIG.reconFlakIds) activateSmokeColumn(combat, id);
-      discoverGroup(flow, 'flak', RADIO_LINES.reconFlak);
-    }
-    if (!flow.wingTargetCuePlayed && flow.stateTimerSec >= LIVE_EVENTS_CONFIG.wingTargetDelaySec) {
-      flow.wingTargetCuePlayed = true;
-      playRadio(flow, RADIO_LINES.wingTarget);
+      discoverGroup(flow, 'flak');
     }
   }
 
-  // Dynamic hidden -> discovered secondary objectives (first discovery announces the group).
   const stateOrd = phaseOrdinal(flow.state);
   if (state.mission.reconActive) {
     discoverGroup(flow, 'flak');
@@ -620,7 +629,7 @@ export function stepMissionFlow(
     !flow.discovered.flak &&
     combat.flaks.some((f) => !f.destroyed && !f.hidden && f.shotsFired > 0)
   ) {
-    if (discoverGroup(flow, 'flak', RADIO_LINES.wingFlak)) flow.wingFlakCuePlayed = true;
+    if (discoverGroup(flow, 'flak')) flow.wingFlakCuePlayed = true;
   }
   if (
     combat.train.escaped ||
@@ -629,16 +638,15 @@ export function stepMissionFlow(
     discoverGroup(flow, 'train');
   }
   if (
-    !player.isDead &&
     !player.isOnGround &&
     stateOrd >= phaseOrdinal('NAVIGATE') &&
     !flow.discovered.train &&
     !combat.train.escaped &&
     trainCars(combat.train).some(
-      (c) => !c.destroyed && dist3(player.pos, c.pos) <= DISCOVERY_PROXIMITY_CONFIG.trainM,
+      (c) => isTrainCarTargetable(combat.train, c) && dist3(player.pos, c.pos) <= DISCOVERY_PROXIMITY_CONFIG.trainM,
     )
   ) {
-    discoverGroup(flow, 'train', RADIO_LINES.discoverTrain);
+    discoverGroup(flow, 'train');
   }
   if (
     combat.trucksStarted &&
@@ -655,68 +663,76 @@ export function stepMissionFlow(
   if (combat.trucks.some((t) => t.destroyed || (t.active && t.health < t.maxHealth))) {
     discoverGroup(flow, 'trucks');
   }
-  if (combat.fighter.active && (combat.fighter.health < combat.fighter.maxHealth || !combat.fighter.alive)) {
-    discoverGroup(flow, 'fighters');
-  } else if (combat.fighter.active && combat.fighter.alive) {
-    discoverGroup(flow, 'fighters', RADIO_LINES.discoverFighter);
-  }
+  if (combat.fighter.active) discoverGroup(flow, 'fighters');
 
   state.mission.stateLabel = getStateLabel(flow.state);
-  void pillarsDestroyed;
-  if (player.isDead) return none;
+  const hasTime = (distance: number, seconds: number) => distance >= player.speed * seconds && distance > 0;
+  const bridge = cfg.bridgeMarkerPos;
+  const ahead = () => {
+    const yaw = player.rotationDeg.y * Math.PI / 180;
+    return (player.pos.x - bridge.x) * Math.sin(yaw) + (player.pos.z - bridge.z) * Math.cos(yaw) > 0;
+  };
+  if (bridgeDown && (flow.state === 'TARGET_RUN' || flow.state === 'SUPPRESS_DEFENSES' || flow.state === 'ATTACK_TARGET')) {
+    return enter('GERMAN_RESPONSE', undefined, undefined, ['fighters', 'trucks']);
+  }
 
   switch (flow.state) {
     case 'TAKEOFF': {
       if (!player.isOnGround && player.pos.y > cfg.takeoffAltitude) {
-        return enter('FORM_UP', RADIO_LINES.formUp, BANNER_FORM_UP);
+        const room = dist3(player.pos, cfg.formationPoint) - cfg.formationRadius;
+        return enter('FORM_UP', hasTime(room, RADIO_LINES.formUp.durationSec) ? RADIO_LINES.formUp : undefined, BANNER_FORM_UP);
       }
       break;
     }
     case 'FORM_UP': {
       if (dist3(player.pos, cfg.formationPoint) <= cfg.formationRadius) {
-        return enter('NAVIGATE', RADIO_LINES.navigate);
+        const room = dist3(player.pos, cfg.ipPoint) - cfg.ipRadius;
+        return enter('NAVIGATE', hasTime(room, 1.646) ? PIAVE_RADIO.navigate : undefined);
       }
       break;
     }
     case 'NAVIGATE': {
       if (dist3(player.pos, cfg.ipPoint) <= cfg.ipRadius) {
-        return enter('TARGET_RUN', RADIO_LINES.targetRun);
+        const room = dist2D(player.pos, bridge) - cfg.suppressGateRadius;
+        return enter('TARGET_RUN', ahead() && !flakEngaged && hasTime(room, RADIO_LINES.targetRun.durationSec)
+          ? RADIO_LINES.targetRun : undefined);
       }
       break;
     }
     case 'TARGET_RUN': {
-      if (bridgeDown) {
-        return enter('GERMAN_RESPONSE', RADIO_LINES.germanResponse, undefined, ['fighters', 'trucks']);
-      }
       if (flakEngaged || dist2D(player.pos, cfg.bridgeMarkerPos) <= cfg.suppressGateRadius) {
-        return enter('SUPPRESS_DEFENSES', RADIO_LINES.suppress, undefined, ['flak']);
+        return enter('SUPPRESS_DEFENSES', undefined, undefined, ['flak']);
       }
       break;
     }
     case 'SUPPRESS_DEFENSES': {
-      if (bridgeDown) {
-        return enter('GERMAN_RESPONSE', RADIO_LINES.germanResponse, undefined, ['fighters', 'trucks']);
-      }
       if (flaksDestroyed >= cfg.suppressFlaksRequired || dist2D(player.pos, cfg.bridgeMarkerPos) <= cfg.attackCommitRadius) {
-        return enter('ATTACK_TARGET', RADIO_LINES.attack);
-      }
-      break;
-    }
-    case 'ATTACK_TARGET': {
-      if (bridgeDown) {
-        return enter('GERMAN_RESPONSE', RADIO_LINES.germanResponse, undefined, ['fighters', 'trucks']);
+        const actionable = !state.mission.reconActive && !bombInFlight && ahead() &&
+          inspectOrdnance(combat, player, state.mission.touchAssist, false).winnable;
+        return enter('ATTACK_TARGET', actionable ? RADIO_LINES.attack : undefined);
       }
       break;
     }
     case 'GERMAN_RESPONSE': {
-      if (flow.stateTimerSec >= cfg.germanResponseDurationSec) {
-        return enter('EGRESS', RADIO_LINES.egress);
+      const remaining = cfg.germanResponseDurationSec - flow.stateTimerSec;
+      if (remaining <= 0) {
+        const room = player.pos.z - cfg.egressExitZ;
+        return enter('EGRESS', hasTime(room, RADIO_LINES.egress.durationSec) ? RADIO_LINES.egress : undefined);
+      }
+      if (state.mission.reconActive) break;
+      if (fightersKilled && !flow.fighterCuePlayed) {
+        flow.fighterCuePlayed = true;
+        replaceCall(flow, remaining >= RADIO_LINES.fighterDown.durationSec ? RADIO_LINES.fighterDown : undefined);
+      } else if (combat.fighter.active && combat.fighter.alive && !flow.fighterAnnounced) {
+        flow.fighterAnnounced = true;
+        if (remaining >= PIAVE_RADIO.fighter.durationSec) replaceCall(flow, PIAVE_RADIO.fighter);
       }
       break;
     }
     case 'EGRESS': {
       if (player.pos.z <= cfg.egressExitZ) {
-        return enter('RETURN_TO_BASE', RADIO_LINES.returnToBase);
+        const room = player.pos.z - PIAVE_FINAL_ENTRY_Z;
+        return enter('RETURN_TO_BASE', hasTime(room, RADIO_LINES.returnToBase.durationSec) ? RADIO_LINES.returnToBase : undefined);
       }
       break;
     }

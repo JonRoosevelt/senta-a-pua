@@ -109,7 +109,7 @@ describe('Suffolk spoken orders', () => {
     expect(caption.textContent).toMatch(/^Sinta/);
   });
 
-  it('clears both Suffolk layers before Piave and falls back to written orders on timeout', async () => {
+  it('holds the last Suffolk drawing until Piave and keeps captions on image timeout', async () => {
     const root = document.createElement('div');
     const callbacks = makeCallbacks();
     const screens = new AppScreens(root, callbacks);
@@ -126,15 +126,18 @@ describe('Suffolk spoken orders', () => {
     callbacks.onPlayBriefingAudio.mockClear();
     screens.sync(state, null);
     const cut = root.querySelector('[data-role="briefing-cutscene"]')!;
-    expect(cut.querySelectorAll('.cutscene-plate[src]')).toHaveLength(1);
-    expect(cut.querySelector('.cutscene-plate.is-active')!.getAttribute('src')).toContain('briefing_room');
+    expect(cut.querySelectorAll('.cutscene-plate[src]')).toHaveLength(0);
+    expect(cut.querySelector<HTMLElement>('.piave-stage')!.style.backgroundImage).toContain('suffolk/debrief.webp');
     expect(cut.querySelector('.cutscene-tactical-key')!.textContent).toBe('');
     expect(cut.querySelector('.cutscene-caption')!.textContent).toBe('');
     screens.tickBriefing(15);
-    expect(root.querySelector<HTMLElement>('[data-role="briefing-card"]')!.hidden).toBe(false);
-    cut.querySelector('.cutscene-plate.is-active')!.dispatchEvent(new Event('load'));
-    await Promise.resolve();
     expect(callbacks.onPlayBriefingAudio).not.toHaveBeenCalled();
+    screens.skipCutscene();
+    screens.tickBriefing(15);
+    expect(cut.querySelector('.cutscene-caption')!.textContent).toContain('Pilotos');
+    expect(callbacks.onPlayBriefingAudio).toHaveBeenCalledTimes(1);
+    screens.skipCutscene();
+    expect(root.querySelector<HTMLElement>('[data-role="briefing-card"]')!.hidden).toBe(false);
   });
 
   it.each(['ready', 'late', 'reduced'])('checks the hand once on the final phrase (%s)', async mode => {
@@ -229,6 +232,8 @@ describe('Suffolk tutorial debrief screen (AppScreens DOM)', () => {
     expect(warning.closest('[hidden]')).toBeNull();
     expect(warning.textContent).toContain(destination);
     root.querySelector<HTMLButtonElement>('[data-action="cutscene-skip"]')!.click();
+    expect(screens.piave.scene).toBe(0);
+    screens.skipCutscene();
     const orders = root.querySelector<HTMLElement>('[data-role="briefing-card"] .briefing-save-warning')!;
     expect(orders.closest('[hidden]')).toBeNull();
     expect(orders.textContent).toContain(destination);

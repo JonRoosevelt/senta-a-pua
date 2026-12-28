@@ -47,11 +47,30 @@ export function createEmptyWorldPropPlacements(): WorldPropPlacements {
   };
 }
 
-const TERRAIN_SIZE = 9600;
-const TERRAIN_SEGMENTS = 128;
-const TERRAIN_STEP = TERRAIN_SIZE / TERRAIN_SEGMENTS;
-const TERRAIN_Z_OFFSET = 1200;
-const TERRAIN_HALF = TERRAIN_SIZE * 0.5;
+// A 75 m cell can span both sides of the cutting and bury the curved track.
+function terrainAxis(start: number, bendStart: number, nearStart: number, nearEnd: number) {
+  const values: number[] = [];
+  for (let v = start; v <= start + 9600;) {
+    values.push(v);
+    if (v >= bendStart && v < bendStart + 750) v += 12.5;
+    else v += v < nearStart || v >= nearEnd ? 150 : 75;
+  }
+  return values;
+}
+
+const terrainX = terrainAxis(-4800, -750, -2400, 2400);
+const terrainZ = terrainAxis(-3600, 1125, -1800, 4350);
+
+function cellIndex(axis: number[], value: number): number {
+  let lo = 0;
+  let hi = axis.length - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (axis[mid]! <= value) lo = mid;
+    else hi = mid;
+  }
+  return lo;
+}
 
 function seededRand(seed: number): () => number {
   let s = seed >>> 0;
@@ -62,8 +81,8 @@ function seededRand(seed: number): () => number {
 }
 
 function terrainGridVertexY(ix: number, iz: number, includeCarve: boolean): number {
-  const vx = -TERRAIN_HALF + ix * TERRAIN_STEP;
-  const vz = -TERRAIN_HALF + TERRAIN_Z_OFFSET + iz * TERRAIN_STEP;
+  const vx = terrainX[ix]!;
+  const vz = terrainZ[iz]!;
   const h = samplePoValleyHeight(vx, vz);
   if (!includeCarve) return h;
   const distRiver = Math.abs(vz - getPiaveCenterZ(vx));
@@ -73,15 +92,13 @@ function terrainGridVertexY(ix: number, iz: number, includeCarve: boolean): numb
 }
 
 export function samplePoValleyVisualY(x: number, z: number, includeCarve = false): number {
-  const fx = (x + TERRAIN_HALF) / TERRAIN_STEP;
-  const fz = (z + TERRAIN_HALF - TERRAIN_Z_OFFSET) / TERRAIN_STEP;
-  if (fx < 0 || fx >= TERRAIN_SEGMENTS || fz < 0 || fz >= TERRAIN_SEGMENTS) {
+  if (x < terrainX[0]! || x > terrainX.at(-1)! || z < terrainZ[0]! || z > terrainZ.at(-1)!) {
     return samplePoValleyHeight(x, z);
   }
-  const ix = Math.floor(fx);
-  const iz = Math.floor(fz);
-  const u = fx - ix;
-  const v = fz - iz;
+  const ix = cellIndex(terrainX, x);
+  const iz = cellIndex(terrainZ, z);
+  const u = (x - terrainX[ix]!) / (terrainX[ix + 1]! - terrainX[ix]!);
+  const v = (z - terrainZ[iz]!) / (terrainZ[iz + 1]! - terrainZ[iz]!);
 
   const hA = terrainGridVertexY(ix, iz, includeCarve);
   const hB = terrainGridVertexY(ix, iz + 1, includeCarve);
@@ -112,27 +129,12 @@ export function sampleGroundedY(
 }
 
 export function createPoValleyTerrain(): THREE.Mesh {
-  const geometry = new THREE.PlaneGeometry(
-    TERRAIN_SIZE,
-    TERRAIN_SIZE,
-    TERRAIN_SEGMENTS,
-    TERRAIN_SEGMENTS,
-  );
-  geometry.rotateX(-Math.PI / 2);
-
-  const posAttr = geometry.attributes.position;
-  if (!posAttr) {
-    throw new Error('Terrain geometry missing position attribute');
-  }
-
+  const geometry = new THREE.PlaneGeometry(1, 1, terrainX.length - 1, terrainZ.length - 1);
+  const posAttr = geometry.getAttribute('position');
   for (let i = 0; i < posAttr.count; i += 1) {
-    const x = posAttr.getX(i);
-    const z = posAttr.getZ(i) + TERRAIN_Z_OFFSET;
-    posAttr.setZ(i, z);
-    const distRiver = Math.abs(z - getPiaveCenterZ(x));
-    const bedCarve = (1 - THREE.MathUtils.smoothstep(distRiver, 118, 210)) * 1.45;
-    const secondaryCarve = sampleSecondaryWaterCarve(x, z, getPiaveCenterZ);
-    posAttr.setY(i, samplePoValleyHeight(x, z) - Math.max(bedCarve, secondaryCarve));
+    const ix = i % terrainX.length;
+    const iz = Math.floor(i / terrainX.length);
+    posAttr.setXYZ(i, terrainX[ix]!, terrainGridVertexY(ix, iz, true), terrainZ[iz]!);
   }
 
   geometry.computeVertexNormals();
@@ -154,9 +156,11 @@ export function createPoValleyTerrain(): THREE.Mesh {
   const cSunlitRidge = new THREE.Color(0x8c7a58);
   const cWoodedHill = new THREE.Color(0x5b6b46);
   const cLimestone = new THREE.Color(0x9a9282);
-  const cMistSrgb = new THREE.Color(PALETTE.valleyMist).convertLinearToSRGB();
 
-  material.customProgramCacheKey = () => 'po-valley-veneto-relief-v17';
+  // Keep depth writes and opaque ordering while distant fog reveals the painted sky.
+  material.blending = THREE.CustomBlending;
+  material.blendSrcAlpha = THREE.OneFactor;
+  material.customProgramCacheKey = () => 'po-valley-veneto-relief-v20';
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uWheat = { value: cWheat };
     shader.uniforms.uOchre = { value: cOchre };
@@ -168,16 +172,13 @@ export function createPoValleyTerrain(): THREE.Mesh {
     shader.uniforms.uSunlitRidge = { value: cSunlitRidge };
     shader.uniforms.uWoodedHill = { value: cWoodedHill };
     shader.uniforms.uLimestone = { value: cLimestone };
-    shader.uniforms.uValleyMistColor = { value: cMistSrgb };
-    shader.uniforms.uMistStrength = mistStrength;
-    shader.uniforms.uMistCloseBase = SHARED_VALLEY_MIST_UNIFORMS.uMistCloseBase;
-    shader.uniforms.uMistHeightFalloff = SHARED_VALLEY_MIST_UNIFORMS.uMistHeightFalloff;
+    Object.assign(shader.uniforms, SHARED_VALLEY_MIST_UNIFORMS);
 
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', '#include <common>\nvarying vec3 vWorldPos;\nvarying vec3 vWorldNormal;')
       .replace(
         '#include <project_vertex>',
-        '#include <project_vertex>\nvWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvWorldNormal = normalize(mat3(modelMatrix) * normal);',
+        '#include <project_vertex>\nvec4 localPos = vec4(transformed, 1.0);\n#ifdef USE_INSTANCING\nlocalPos = instanceMatrix * localPos;\n#endif\nvWorldPos = (modelMatrix * localPos).xyz;\nvWorldNormal = normalize(mat3(modelMatrix) * normal);',
       );
 
     shader.fragmentShader = shader.fragmentShader
@@ -197,6 +198,9 @@ uniform vec3 uLimestone;
 uniform vec3 uValleyMistColor;
 uniform float uMistStrength;
 uniform float uMistCloseBase;
+uniform float uMistFarRamp;
+uniform float uMistBaseY;
+uniform float uMistCap;
 uniform float uMistHeightFalloff;
 varying vec3 vWorldPos;
 varying vec3 vWorldNormal;
@@ -229,10 +233,11 @@ vec4 evalParcelScale(vec2 worldXZ, vec2 rotCS, vec2 scaleM, float seedOff) {
   ) * mix(32.0, 105.0, smoothstep(300.0, 900.0, worldXZ.y));
   vec2 p = rotP + warp;
   vec2 cellUV = p / scaleM;
+  cellUV.x += pvHash(vec2(floor(cellUV.y), seedOff + 3.4));
   vec2 cellId = floor(cellUV);
   vec2 f = fract(cellUV);
   float splitRoll = pvHash(cellId + vec2(seedOff, 19.7));
-  float splitPos = 0.38 + pvHash(cellId + vec2(3.1, seedOff)) * 0.24;
+  float splitPos = 0.26 + pvHash(cellId + vec2(3.1, seedOff)) * 0.48;
   float subId = 0.0;
   float edgeDistM = min(
     min(f.x, 1.0 - f.x) * scaleM.x,
@@ -258,6 +263,8 @@ vec4 evalParcelScale(vec2 worldXZ, vec2 rotCS, vec2 scaleM, float seedOff) {
         `#include <color_fragment>
 vec2 wxz = vWorldPos.xz;
 float camDist = length(cameraPosition - vWorldPos);
+float outerFarm = smoothstep(650.0, 1150.0, abs(wxz.x))
+                * smoothstep(900.0, 1550.0, wxz.y) * (1.0 - smoothstep(2250.0, 2750.0, wxz.y));
 float macroZone = pvNoise(wxz * 0.00135 + vec2(3.7, -1.9));
 // Zone A: 110x220 m rotated +7 deg; Zone B: 180x135 m rotated -11 deg.
 vec4 parcelA = evalParcelScale(wxz, vec2(0.99255, 0.12187), vec2(110.0, 220.0), 0.0);
@@ -281,14 +288,16 @@ if (pHash < 0.25) {
   fieldCol = uMeadow;
 }
 
-float soilPatch = (pvNoise(wxz * 0.0085 + vec2(parcel.w * 11.0, 2.3)) - 0.5) * 0.075;
+float sward = pvNoise(wxz * 0.0085 + vec2(5.3, 2.3));
+float soilPatch = (sward - 0.5) * 0.21;
 float valleyGrade = smoothstep(300.0, 900.0, wxz.y);
 vec3 crop = pHash < 0.62 ? uValleyFloor : uOlive;
-fieldCol = mix(fieldCol, crop, valleyGrade * mix(0.58, 0.91, parcel.w));
-float parcelTone = (parcel.w - 0.5) * mix(0.06, 0.28, valleyGrade);
+fieldCol = mix(fieldCol, crop, valleyGrade * mix(0.38, 0.81, parcel.w));
+float parcelTone = (parcel.w - 0.5) * (mix(0.06, 0.28, valleyGrade) + outerFarm * 0.32);
 float furrowFade = 1.0 - smoothstep(700.0, 1700.0, camDist);
 float furrowAmp = (pHash < 0.62 ? 0.045 : 0.022) * furrowFade;
-float furrow = sin(parcel.z * 0.72) * furrowAmp;
+float furrow = sin(parcel.z * mix(0.51, 0.84, parcel.w)) * furrowAmp
+             * (1.0 - smoothstep(1.0, 4.0, fwidth(parcel.z)));
 float microSoil = (pvNoise(wxz * 0.16) - 0.5) * 0.04 * furrowFade;
 fieldCol *= (1.0 + soilPatch + parcelTone + furrow + microSoil);
 
@@ -297,7 +306,12 @@ float hedgeHalfW = 1.85 + hedgeNoise * 0.90;
 float pixelFootprintM = clamp(max(fwidth(wxz.x), fwidth(wxz.y)) * 1.15, 0.35, 6.0);
 float hedgeMask = 1.0 - smoothstep(hedgeHalfW - pixelFootprintM, hedgeHalfW + pixelFootprintM, edgeDistM);
 hedgeMask *= 1.0 - smoothstep(2400.0, 4600.0, camDist) * 0.45;
-fieldCol = mix(fieldCol, uHedgerow, hedgeMask * 0.92);
+fieldCol = mix(fieldCol, uHedgerow, hedgeMask * mix(0.12, 0.77, smoothstep(0.23, 0.72, sward)));
+
+float grove = pvNoise(wxz * vec2(0.0037, 0.0051) + vec2(13.7, 5.2));
+float clearing = smoothstep(0.40, 0.70, grove * 0.63 + sward * 0.28 + hedgeNoise * 0.09);
+vec3 grass = mix(uWoodedHill, uMeadow, sward) * (0.74 + soilPatch + microSoil);
+fieldCol = mix(fieldCol, grass, clearing * 0.94);
 
 // Keep airfield grass surround coherent around runway and apron.
 float afDx = max(0.0, abs(wxz.x) - 115.0);
@@ -326,27 +340,38 @@ fieldCol = mix(fieldCol, uSunlitRidge * (1.0 + soilPatch * 1.2 + microSoil), rid
 float woodElev =
   smoothstep(24.0, 42.0, vWorldPos.y) * (1.0 - smoothstep(92.0, 130.0, vWorldPos.y));
 float woodSlope = smoothstep(0.12, 0.28, slope);
-fieldCol = mix(fieldCol, uWoodedHill * (1.0 + soilPatch * 1.4), woodElev * woodSlope * 0.62);
+fieldCol = mix(fieldCol, uWoodedHill * (1.0 + soilPatch * 1.4), woodElev * max(woodSlope, clearing) * 0.86);
 
 float rockElev = smoothstep(42.0, 62.0, vWorldPos.y);
 float rockSlope = smoothstep(0.22, 0.38, slope);
 fieldCol = mix(fieldCol, uLimestone * (1.0 + microSoil * 1.5), rockElev * rockSlope * 0.72);
 
-diffuseColor.rgb = fieldCol;`,
+diffuseColor.rgb = mix(fieldCol, mix(grass, crop, pHash) * (1.0 + parcelTone + soilPatch + furrow),
+                       outerFarm * (0.32 + sward * 0.34) * (1.0 - hedgeMask));`,
+      )
+      .replace(
+        '#include <normal_fragment_begin>',
+        `#include <normal_fragment_begin>
+// The low winter sun puts the entire river-facing slope below the diffuse cutoff.
+normal = normalize(mix(normal, viewMatrix[1].xyz, outerFarm * (0.54 + 0.24 * sward)));`,
       )
       .replace(
         '#include <fog_fragment>',
         `float vMistDist = length(cameraPosition - vWorldPos);
 float vMistRamp = smoothstep(50.0, 220.0, vMistDist) * uMistCloseBase
-                + smoothstep(320.0, 2200.0, vMistDist) * 0.44;
-float vMist = exp(-max(0.0, vWorldPos.y - 14.0) * uMistHeightFalloff)
+                + smoothstep(320.0, 2200.0, vMistDist) * uMistFarRamp;
+float vMist = exp(-max(0.0, vWorldPos.y - uMistBaseY) * uMistHeightFalloff)
             * vMistRamp * uMistStrength;
-gl_FragColor.rgb = mix(gl_FragColor.rgb, uValleyMistColor, clamp(vMist, 0.0, 0.62));
-#include <fog_fragment>`,
+gl_FragColor.rgb = mix(gl_FragColor.rgb, uValleyMistColor, clamp(vMist, 0.0, uMistCap));
+#include <fog_fragment>
+#ifdef USE_FOG
+  gl_FragColor.a = 1.0 - smoothstep(0.66, 1.0, fogFactor);
+#endif`,
       );
   };
 
   const mesh = new THREE.Mesh(geometry, material);
+  mesh.renderOrder = -9;
   mesh.name = 'po_valley_terrain';
   mesh.userData.mistUniform = mistStrength;
   mesh.receiveShadow = true;
@@ -357,450 +382,6 @@ const [HORIZON_SUN_X, HORIZON_SUN_Y, HORIZON_SUN_Z] = getSunDirectionTuple();
 const HORIZON_SUN_DIR = new THREE.Vector3(HORIZON_SUN_X, HORIZON_SUN_Y, HORIZON_SUN_Z).normalize();
 
 export const SHARED_HORIZON_SUN_DIR = { value: HORIZON_SUN_DIR.clone() };
-
-function createHorizonHazeMaterial(
-  cacheKey: string,
-  warmHex: number,
-  coolHex: number,
-  snowBoost: number,
-): THREE.MeshStandardMaterial {
-  const material = new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    flatShading: true,
-    roughness: 0.95,
-    metalness: 0.0,
-  });
-  material.fog = false;
-  const warmSrgb = new THREE.Color(warmHex).convertLinearToSRGB();
-  const coolSrgb = new THREE.Color(coolHex).convertLinearToSRGB();
-  material.customProgramCacheKey = () => `${cacheKey}-v15`;
-  material.onBeforeCompile = (shader) => {
-    shader.uniforms.uMistWarm = { value: warmSrgb };
-    shader.uniforms.uMistCool = { value: coolSrgb };
-    shader.uniforms.uSnowBoost = { value: snowBoost };
-    shader.uniforms.uSunDir = SHARED_HORIZON_SUN_DIR;
-    shader.uniforms.uMistStrength = SHARED_VALLEY_MIST;
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying float vMountainY;\nvarying vec3 vMountainDir;')
-      .replace(
-        '#include <begin_vertex>',
-        '#include <begin_vertex>\nvMountainY = position.y;\nvMountainDir = normalize(position);',
-      );
-    shader.fragmentShader = shader.fragmentShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-uniform vec3 uMistWarm;
-uniform vec3 uMistCool;
-uniform float uSnowBoost;
-uniform vec3 uSunDir;
-uniform float uMistStrength;
-varying float vMountainY;
-varying vec3 vMountainDir;`,
-      )
-      .replace(
-        '#include <opaque_fragment>',
-        `float snowLift = smoothstep(0.55, 0.80, diffuseColor.b) * uSnowBoost;
-outgoingLight += diffuseColor.rgb * 0.28 * snowLift;
-#include <opaque_fragment>`,
-      )
-      .replace(
-        '#include <fog_fragment>',
-        `float hLow = smoothstep(-20.0, 220.0, vMountainY);
-float hHigh = smoothstep(220.0, 540.0, vMountainY);
-float baseHaze = mix(mix(0.96, 0.40, hLow), 0.12, hHigh);
-float hazeAmt = clamp(baseHaze * mix(0.50, 1.15, clamp(uMistStrength, 0.0, 2.0) * 0.5), 0.0, 0.98);
-float sunBias = pow(max(dot(normalize(vMountainDir.xz + vec2(1e-5)), normalize(uSunDir.xz)), 0.0), 3.0);
-vec3 hazeCol = mix(uMistWarm, uMistCool, smoothstep(140.0, 480.0, vMountainY) * (1.0 - sunBias * 0.35));
-gl_FragColor.rgb = mix(gl_FragColor.rgb, hazeCol, hazeAmt);`,
-      );
-  };
-  return material;
-}
-
-function pushOutwardTri(
-  positions: number[],
-  colors: number[],
-  a: THREE.Vector3,
-  b: THREE.Vector3,
-  c: THREE.Vector3,
-  insideRef: THREE.Vector3,
-  pickColor: (avgY: number, ny: number, sunDot: number, out: THREE.Color) => void,
-  tmpEdgeA: THREE.Vector3,
-  tmpEdgeB: THREE.Vector3,
-  tmpNormal: THREE.Vector3,
-  tmpMid: THREE.Vector3,
-  tmpCol: THREE.Color,
-): void {
-  let vB = b;
-  let vC = c;
-  tmpEdgeA.subVectors(vB, a);
-  tmpEdgeB.subVectors(vC, a);
-  tmpNormal.crossVectors(tmpEdgeA, tmpEdgeB);
-  tmpMid.set((a.x + b.x + c.x) / 3, (a.y + b.y + c.y) / 3, (a.z + b.z + c.z) / 3);
-  const outDx = tmpMid.x - insideRef.x;
-  const outDy = tmpMid.y - insideRef.y;
-  const outDz = tmpMid.z - insideRef.z;
-  if (tmpNormal.x * outDx + tmpNormal.y * outDy + tmpNormal.z * outDz < 0) {
-    vB = c;
-    vC = b;
-    tmpNormal.negate();
-  }
-  tmpNormal.normalize();
-  const sunDot = tmpNormal.dot(HORIZON_SUN_DIR);
-  pickColor(tmpMid.y, tmpNormal.y, sunDot, tmpCol);
-  positions.push(a.x, a.y, a.z, vB.x, vB.y, vB.z, vC.x, vC.y, vC.z);
-  for (let k = 0; k < 3; k += 1) {
-    colors.push(tmpCol.r, tmpCol.g, tmpCol.b);
-  }
-}
-
-interface FoothillMoundSpec {
-  angle: number;
-  radius: number;
-  baseRadius: number;
-  height: number;
-  stretch: number;
-  sides: number;
-  seed: number;
-}
-
-function createFoothillsRingMesh(): THREE.Mesh {
-  const positions: number[] = [];
-  const colors: number[] = [];
-
-  const lowCol = new THREE.Color(0x9a9078);
-  const highCol = new THREE.Color(0x8a838c);
-  const shadeCol = new THREE.Color(0x767079);
-  const tmpEdgeA = new THREE.Vector3();
-  const tmpEdgeB = new THREE.Vector3();
-  const tmpNormal = new THREE.Vector3();
-  const tmpMid = new THREE.Vector3();
-  const tmpCol = new THREE.Color();
-
-  // Broad, overlapping rolling foothill mounds framing the valley floor ahead of alpine massifs.
-  const mounds: FoothillMoundSpec[] = [
-    // Left of +Z takeoff corridor
-    { angle: 0.34, radius: 4320, baseRadius: 740, height: 145, stretch: 1.55, sides: 7, seed: 101 },
-    { angle: 0.56, radius: 4650, baseRadius: 860, height: 215, stretch: 1.65, sides: 8, seed: 102 },
-    { angle: 0.84, radius: 4420, baseRadius: 780, height: 185, stretch: 1.5, sides: 7, seed: 103 },
-    { angle: 1.12, radius: 4780, baseRadius: 820, height: 165, stretch: 1.6, sides: 7, seed: 104 },
-    // Right of +Z takeoff corridor
-    { angle: -0.32, radius: 4280, baseRadius: 720, height: 150, stretch: 1.55, sides: 7, seed: 105 },
-    { angle: -0.56, radius: 4620, baseRadius: 880, height: 225, stretch: 1.7, sides: 8, seed: 106 },
-    { angle: -0.82, radius: 4460, baseRadius: 800, height: 195, stretch: 1.5, sides: 7, seed: 107 },
-    { angle: -1.1, radius: 4760, baseRadius: 820, height: 170, stretch: 1.6, sides: 7, seed: 108 },
-    // West & East sweeping shoulders
-    { angle: 1.44, radius: 4450, baseRadius: 840, height: 175, stretch: 1.6, sides: 7, seed: 109 },
-    { angle: 1.78, radius: 4720, baseRadius: 900, height: 210, stretch: 1.55, sides: 8, seed: 110 },
-    { angle: 2.12, radius: 4480, baseRadius: 800, height: 160, stretch: 1.5, sides: 7, seed: 111 },
-    { angle: -1.42, radius: 4420, baseRadius: 850, height: 180, stretch: 1.6, sides: 7, seed: 112 },
-    { angle: -1.76, radius: 4740, baseRadius: 920, height: 220, stretch: 1.6, sides: 8, seed: 113 },
-    { angle: -2.1, radius: 4500, baseRadius: 820, height: 165, stretch: 1.5, sides: 7, seed: 114 },
-    // Southern horizon foothills
-    { angle: 2.48, radius: 4580, baseRadius: 860, height: 175, stretch: 1.65, sides: 7, seed: 115 },
-    { angle: 2.86, radius: 4760, baseRadius: 880, height: 190, stretch: 1.6, sides: 7, seed: 116 },
-    { angle: -2.46, radius: 4560, baseRadius: 850, height: 170, stretch: 1.6, sides: 7, seed: 117 },
-    { angle: -2.84, radius: 4780, baseRadius: 900, height: 185, stretch: 1.65, sides: 7, seed: 118 },
-    { angle: Math.PI, radius: 4920, baseRadius: 840, height: 140, stretch: 1.6, sides: 7, seed: 119 },
-  ];
-
-  for (const m of mounds) {
-    const rand = seededRand(m.seed * 7919 + 31);
-    const cx = Math.sin(m.angle) * m.radius;
-    const cz = Math.cos(m.angle) * m.radius;
-    const tangentX = Math.cos(m.angle);
-    const tangentZ = -Math.sin(m.angle);
-    const radialX = Math.sin(m.angle);
-    const radialZ = Math.cos(m.angle);
-    const insideRef = new THREE.Vector3(cx, -140, cz);
-
-    const baseRing: THREE.Vector3[] = [];
-    const midRing: THREE.Vector3[] = [];
-    const rotOff = rand() * Math.PI * 2;
-    const crestShift = (rand() - 0.5) * m.baseRadius * 0.28;
-
-    for (let i = 0; i < m.sides; i += 1) {
-      const a = (i / m.sides) * Math.PI * 2 + rotOff + (rand() - 0.5) * 0.22;
-      const ca = Math.cos(a) * m.stretch;
-      const sa = Math.sin(a) * 0.85;
-      const rJitter = 0.82 + rand() * 0.36;
-      const bx = cx + (tangentX * ca + radialX * sa) * m.baseRadius * rJitter;
-      const bz = cz + (tangentZ * ca + radialZ * sa) * m.baseRadius * rJitter;
-      baseRing.push(new THREE.Vector3(bx, -45, bz));
-
-      const midFrac = 0.44 + rand() * 0.12;
-      const mx = cx + tangentX * crestShift * 0.5 + (bx - cx) * midFrac;
-      const mz = cz + tangentZ * crestShift * 0.5 + (bz - cz) * midFrac;
-      const my = m.height * (0.56 + rand() * 0.16);
-      midRing.push(new THREE.Vector3(mx, my, mz));
-    }
-
-    const ridgeSpan = m.baseRadius * 0.36;
-    const ridgeA = new THREE.Vector3(
-      cx + tangentX * (crestShift - ridgeSpan),
-      m.height * (0.9 + rand() * 0.1),
-      cz + tangentZ * (crestShift - ridgeSpan),
-    );
-    const ridgeB = new THREE.Vector3(
-      cx + tangentX * (crestShift + ridgeSpan),
-      m.height * (0.86 + rand() * 0.12),
-      cz + tangentZ * (crestShift + ridgeSpan),
-    );
-
-    const pickColor = (avgY: number, _ny: number, sunDot: number, out: THREE.Color) => {
-      const elevT = THREE.MathUtils.smoothstep(avgY, 35, 200);
-      out.copy(lowCol).lerp(highCol, elevT);
-      if (sunDot < -0.05) {
-        out.lerp(shadeCol, THREE.MathUtils.clamp(-sunDot * 0.55, 0, 0.42));
-      }
-    };
-
-    for (let i = 0; i < m.sides; i += 1) {
-      const next = (i + 1) % m.sides;
-      const b0 = baseRing[i]!;
-      const b1 = baseRing[next]!;
-      const m0 = midRing[i]!;
-      const m1 = midRing[next]!;
-      pushOutwardTri(positions, colors, b0, b1, m1, insideRef, pickColor, tmpEdgeA, tmpEdgeB, tmpNormal, tmpMid, tmpCol);
-      pushOutwardTri(positions, colors, b0, m1, m0, insideRef, pickColor, tmpEdgeA, tmpEdgeB, tmpNormal, tmpMid, tmpCol);
-
-      const d0A = m0.distanceToSquared(ridgeA);
-      const d0B = m0.distanceToSquared(ridgeB);
-      const d1A = m1.distanceToSquared(ridgeA);
-      const d1B = m1.distanceToSquared(ridgeB);
-      const tip0 = d0A <= d0B ? ridgeA : ridgeB;
-      const tip1 = d1A <= d1B ? ridgeA : ridgeB;
-      if (tip0 === tip1) {
-        pushOutwardTri(positions, colors, m0, m1, tip0, insideRef, pickColor, tmpEdgeA, tmpEdgeB, tmpNormal, tmpMid, tmpCol);
-      } else {
-        pushOutwardTri(positions, colors, m0, m1, tip1, insideRef, pickColor, tmpEdgeA, tmpEdgeB, tmpNormal, tmpMid, tmpCol);
-        pushOutwardTri(positions, colors, m0, tip1, tip0, insideRef, pickColor, tmpEdgeA, tmpEdgeB, tmpNormal, tmpMid, tmpCol);
-      }
-    }
-  }
-
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-  geometry.computeVertexNormals();
-
-  const material = createHorizonHazeMaterial(
-    'dolomites-foothills-v13',
-    PALETTE.horizonFog,
-    PALETTE.dolomitesHighHaze,
-    0.0,
-  );
-  const mesh = new THREE.Mesh(geometry, material);
-  mesh.name = 'po_valley_foothills_ring';
-  mesh.castShadow = false;
-  mesh.receiveShadow = false;
-  mesh.frustumCulled = false;
-  return mesh;
-}
-
-interface AlpinePeakSpec {
-  angle: number;
-  radius: number;
-  baseRadius: number;
-  height: number;
-  sides: number;
-  ridgeSpan: number;
-  snowLine: number;
-  seed: number;
-}
-
-function createAlpineMassifsMesh(): THREE.Mesh {
-  const positions: number[] = [];
-  const colors: number[] = [];
-
-  const bodyColor = new THREE.Color(0x8e859e);
-  const shadeColor = new THREE.Color(0x655f75);
-  const screeColor = new THREE.Color(0xc4bed0);
-  const snowLitColor = new THREE.Color(0xf2f1f6);
-  const snowShadeColor = new THREE.Color(0xdad8e6);
-
-  const tmpEdgeA = new THREE.Vector3();
-  const tmpEdgeB = new THREE.Vector3();
-  const tmpNormal = new THREE.Vector3();
-  const tmpMid = new THREE.Vector3();
-  const tmpCol = new THREE.Color();
-
-  // Composed low-poly Dolomites peak clusters framing the open +Z takeoff pass and Piave horizon.
-  const peaks: AlpinePeakSpec[] = [
-    // Left of +Z runway heading (NW alpine massif, concept_01 left & wave7_02 left)
-    { angle: 0.34, radius: 5520, baseRadius: 720, height: 590, sides: 6, ridgeSpan: 150, snowLine: 0.62, seed: 201 },
-    { angle: 0.52, radius: 5860, baseRadius: 960, height: 820, sides: 7, ridgeSpan: 220, snowLine: 0.6, seed: 202 },
-    { angle: 0.72, radius: 6220, baseRadius: 1060, height: 890, sides: 7, ridgeSpan: 240, snowLine: 0.59, seed: 203 },
-    { angle: 0.92, radius: 5420, baseRadius: 700, height: 540, sides: 6, ridgeSpan: 140, snowLine: 0.64, seed: 204 },
-    { angle: 1.08, radius: 5950, baseRadius: 780, height: 640, sides: 6, ridgeSpan: 165, snowLine: 0.62, seed: 205 },
-
-    // Right of +Z runway heading (NE dramatic Dolomites group, concept_01 right & concept_02 right)
-    { angle: -0.34, radius: 5420, baseRadius: 740, height: 610, sides: 6, ridgeSpan: 155, snowLine: 0.62, seed: 206 },
-    { angle: -0.54, radius: 5760, baseRadius: 1080, height: 930, sides: 7, ridgeSpan: 230, snowLine: 0.58, seed: 207 },
-    { angle: -0.76, radius: 6180, baseRadius: 1020, height: 860, sides: 7, ridgeSpan: 215, snowLine: 0.6, seed: 208 },
-    { angle: -0.96, radius: 5480, baseRadius: 740, height: 560, sides: 6, ridgeSpan: 145, snowLine: 0.64, seed: 209 },
-    { angle: -1.14, radius: 6020, baseRadius: 820, height: 680, sides: 6, ridgeSpan: 175, snowLine: 0.61, seed: 210 },
-
-    // Far distant low peaks tucked behind the open +Z valley pass
-    { angle: 0.11, radius: 6540, baseRadius: 640, height: 420, sides: 5, ridgeSpan: 110, snowLine: 0.68, seed: 211 },
-    { angle: -0.14, radius: 6480, baseRadius: 620, height: 395, sides: 5, ridgeSpan: 105, snowLine: 0.68, seed: 212 },
-
-    // Western alpine massif cluster
-    { angle: 1.52, radius: 5520, baseRadius: 840, height: 690, sides: 6, ridgeSpan: 180, snowLine: 0.62, seed: 213 },
-    { angle: 1.76, radius: 6120, baseRadius: 980, height: 810, sides: 7, ridgeSpan: 210, snowLine: 0.6, seed: 214 },
-    { angle: 1.98, radius: 5380, baseRadius: 720, height: 540, sides: 6, ridgeSpan: 140, snowLine: 0.65, seed: 215 },
-
-    // Eastern alpine massif cluster
-    { angle: -1.5, radius: 5480, baseRadius: 860, height: 720, sides: 6, ridgeSpan: 185, snowLine: 0.61, seed: 216 },
-    { angle: -1.76, radius: 6160, baseRadius: 1020, height: 840, sides: 7, ridgeSpan: 220, snowLine: 0.59, seed: 217 },
-    { angle: -1.98, radius: 5440, baseRadius: 740, height: 560, sides: 6, ridgeSpan: 145, snowLine: 0.64, seed: 218 },
-
-    // Southern distant range clusters
-    { angle: 2.48, radius: 5680, baseRadius: 860, height: 650, sides: 6, ridgeSpan: 170, snowLine: 0.63, seed: 219 },
-    { angle: 2.78, radius: 6180, baseRadius: 920, height: 730, sides: 7, ridgeSpan: 195, snowLine: 0.62, seed: 220 },
-    { angle: -2.44, radius: 5640, baseRadius: 840, height: 640, sides: 6, ridgeSpan: 170, snowLine: 0.63, seed: 221 },
-    { angle: -2.76, radius: 6200, baseRadius: 940, height: 750, sides: 7, ridgeSpan: 205, snowLine: 0.61, seed: 222 },
-  ];
-
-  for (const pk of peaks) {
-    const rand = seededRand(pk.seed * 6151 + 17);
-    const cx = Math.sin(pk.angle) * pk.radius;
-    const cz = Math.cos(pk.angle) * pk.radius;
-    const tangentX = Math.cos(pk.angle);
-    const tangentZ = -Math.sin(pk.angle);
-    const radialX = Math.sin(pk.angle);
-    const radialZ = Math.cos(pk.angle);
-    const insideRef = new THREE.Vector3(cx, -180, cz);
-
-    const rotOff = rand() * Math.PI * 2;
-    const stretch = 1.15 + rand() * 0.4;
-    const peakShiftT = (rand() - 0.5) * pk.baseRadius * 0.22;
-    const peakShiftR = (rand() - 0.5) * pk.baseRadius * 0.14;
-    const summitCx = cx + tangentX * peakShiftT + radialX * peakShiftR;
-    const summitCz = cz + tangentZ * peakShiftT + radialZ * peakShiftR;
-
-    const baseRing: THREE.Vector3[] = [];
-    const midRing: THREE.Vector3[] = [];
-    const snowRing: THREE.Vector3[] = [];
-
-    for (let i = 0; i < pk.sides; i += 1) {
-      const a = (i / pk.sides) * Math.PI * 2 + rotOff + (rand() - 0.5) * (0.48 / pk.sides);
-      const ca = Math.cos(a) * stretch;
-      const sa = Math.sin(a) * 0.88;
-      const rScale = 0.76 + rand() * 0.48;
-      const bx = cx + (tangentX * ca + radialX * sa) * pk.baseRadius * rScale;
-      const bz = cz + (tangentZ * ca + radialZ * sa) * pk.baseRadius * rScale;
-      baseRing.push(new THREE.Vector3(bx, -55, bz));
-
-      // Stepped asymmetric crag spurs at lower shoulder and snowline tiers.
-      const midFrac = 0.54 + rand() * 0.16;
-      const mx = summitCx + (bx - summitCx) * midFrac;
-      const mz = summitCz + (bz - summitCz) * midFrac;
-      const my = pk.height * (0.34 + rand() * 0.16);
-      midRing.push(new THREE.Vector3(mx, my, mz));
-
-      const snowFrac = 0.26 + rand() * 0.13;
-      const sx = summitCx + (bx - summitCx) * snowFrac;
-      const sz = summitCz + (bz - summitCz) * snowFrac;
-      const sy = pk.height * THREE.MathUtils.clamp(pk.snowLine + (rand() - 0.5) * 0.14, 0.5, 0.76);
-      snowRing.push(new THREE.Vector3(sx, sy, sz));
-    }
-
-    const tipA = new THREE.Vector3(
-      summitCx - tangentX * pk.ridgeSpan * 0.55,
-      pk.height,
-      summitCz - tangentZ * pk.ridgeSpan * 0.55,
-    );
-    const tipB = new THREE.Vector3(
-      summitCx + tangentX * pk.ridgeSpan * 0.55,
-      pk.height * (0.86 + rand() * 0.1),
-      summitCz + tangentZ * pk.ridgeSpan * 0.55,
-    );
-
-    const pickLowerRock = (_avgY: number, ny: number, sunDot: number, out: THREE.Color) => {
-      const litT = THREE.MathUtils.smoothstep(sunDot, -0.35, 0.35);
-      out.copy(shadeColor).lerp(bodyColor, litT * 0.85 + ny * 0.15);
-    };
-
-    const pickMidScree = (avgY: number, ny: number, sunDot: number, out: THREE.Color) => {
-      const litT = THREE.MathUtils.smoothstep(sunDot, -0.3, 0.35);
-      out.copy(shadeColor).lerp(bodyColor, litT);
-      const screeT =
-        THREE.MathUtils.smoothstep(avgY, pk.height * 0.42, pk.height * 0.66) *
-        THREE.MathUtils.smoothstep(ny, 0.22, 0.48);
-      out.lerp(screeColor, screeT * 0.85);
-    };
-
-    const pickSnowCap = (avgY: number, ny: number, sunDot: number, out: THREE.Color) => {
-      if (avgY > pk.height * 0.62 && ny > 0.3) {
-        out.copy(sunDot > -0.12 ? snowLitColor : snowShadeColor);
-      } else if (ny > 0.24) {
-        out.copy(screeColor).lerp(snowShadeColor, 0.45);
-      } else {
-        out.copy(sunDot > 0.05 ? bodyColor : shadeColor);
-      }
-    };
-
-    for (let i = 0; i < pk.sides; i += 1) {
-      const next = (i + 1) % pk.sides;
-      const b0 = baseRing[i]!;
-      const b1 = baseRing[next]!;
-      const m0 = midRing[i]!;
-      const m1 = midRing[next]!;
-      const s0 = snowRing[i]!;
-      const s1 = snowRing[next]!;
-
-      // Tier 0: lower rock cliff base -> shoulder
-      pushOutwardTri(positions, colors, b0, b1, m1, insideRef, pickLowerRock, tmpEdgeA, tmpEdgeB, tmpNormal, tmpMid, tmpCol);
-      pushOutwardTri(positions, colors, b0, m1, m0, insideRef, pickLowerRock, tmpEdgeA, tmpEdgeB, tmpNormal, tmpMid, tmpCol);
-
-      // Tier 1: upper limestone & scree shoulder -> snowline
-      pushOutwardTri(positions, colors, m0, m1, s1, insideRef, pickMidScree, tmpEdgeA, tmpEdgeB, tmpNormal, tmpMid, tmpCol);
-      pushOutwardTri(positions, colors, m0, s1, s0, insideRef, pickMidScree, tmpEdgeA, tmpEdgeB, tmpNormal, tmpMid, tmpCol);
-
-      // Tier 2: crisp faceted alpine snow cap -> knife-edge summit ridge
-      const d0A = s0.distanceToSquared(tipA);
-      const d0B = s0.distanceToSquared(tipB);
-      const d1A = s1.distanceToSquared(tipA);
-      const d1B = s1.distanceToSquared(tipB);
-      const t0 = d0A <= d0B ? tipA : tipB;
-      const t1 = d1A <= d1B ? tipA : tipB;
-      if (t0 === t1) {
-        pushOutwardTri(positions, colors, s0, s1, t0, insideRef, pickSnowCap, tmpEdgeA, tmpEdgeB, tmpNormal, tmpMid, tmpCol);
-      } else {
-        pushOutwardTri(positions, colors, s0, s1, t1, insideRef, pickSnowCap, tmpEdgeA, tmpEdgeB, tmpNormal, tmpMid, tmpCol);
-        pushOutwardTri(positions, colors, s0, t1, t0, insideRef, pickSnowCap, tmpEdgeA, tmpEdgeB, tmpNormal, tmpMid, tmpCol);
-      }
-    }
-  }
-
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-  geometry.computeVertexNormals();
-
-  const material = createHorizonHazeMaterial(
-    'dolomites-massifs-v13',
-    PALETTE.horizonFog,
-    PALETTE.dolomitesHighHaze,
-    1.0,
-  );
-  const mesh = new THREE.Mesh(geometry, material);
-  mesh.name = 'dolomites_alpine_massifs';
-  mesh.castShadow = false;
-  mesh.receiveShadow = false;
-  mesh.frustumCulled = false;
-  return mesh;
-}
-
-export function createDolomitesRing(): THREE.Group {
-  const group = new THREE.Group();
-  group.name = 'dolomites_horizon_group';
-  group.add(createFoothillsRingMesh());
-  group.add(createAlpineMassifsMesh());
-  return group;
-}
 
 export function createItalianVillages(placements?: WorldPropPlacements): THREE.Group {
   const group = new THREE.Group();
@@ -1204,8 +785,8 @@ const VENETO_ROAD_PATHS: ReadonlyArray<RoadPathSpec> = [
   // Compacted dirt forward German scramble strip merged into road network (+0 DC).
   {
     halfWidth: 13.0,
-    centerHex: 0x8c7250,
-    shoulderHex: 0xa8906b,
+    centerHex: 0xc3a475,
+    shoulderHex: 0x967547,
     isStrip: true,
     points: [
       [585 + Math.sin(-0.22) * -160, 3015 + Math.cos(-0.22) * -160],

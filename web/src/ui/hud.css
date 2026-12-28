@@ -1434,6 +1434,11 @@ body.is-touch .touch-btn--bomb {
   top: max(calc(var(--gun-ring-size) / 2 + 5px), calc(50vh - var(--sight-y) + 30px));
 }
 
+.hud-gun-sight.is-label-above .hud-gun-sight-label {
+  top: auto;
+  bottom: calc(var(--gun-ring-size) / 2 + 5px);
+}
+
 body.is-touch .hud-no-bombs .hud-gun-sight.is-low .hud-gun-sight-label {
   top: auto;
   bottom: calc(var(--gun-ring-size) / 2 + 5px);
@@ -1637,8 +1642,12 @@ body.is-touch .hud-no-bombs .hud-gun-sight.is-low.is-central .hud-gun-sight-labe
   display: block;
 }
 
+#hud-root.is-spotter-active .hud-compass,
 #hud-root.is-spotter-active .hud-reticle,
 #hud-root.is-spotter-active .hud-state,
+#hud-root.is-spotter-active .hud-flight,
+#hud-root.is-spotter-active .hud-ordinance,
+#hud-root.is-spotter-active .hud-throttle,
 #hud-root.is-spotter-active .hud-warning,
 #hud-root.is-spotter-active .hud-radio,
 #hud-root.is-spotter-active .hud-tip {
@@ -1761,6 +1770,13 @@ body.is-touch .hud-tip {
 
 body.is-touch .hud-tip.is-bomb-guidance {
   bottom: max(36px, calc(env(safe-area-inset-bottom) + 32px));
+}
+
+@media (max-width: 820px) {
+  body.is-touch .hud-tip,
+  body.is-touch .hud-tip.is-bomb-guidance {
+    bottom: calc(max(10px, env(safe-area-inset-bottom)) + 42px);
+  }
 }
 
 body.is-touch .is-suffolk-dive .hud-tip.is-bomb-guidance {
@@ -1944,6 +1960,12 @@ body.gamepad-active .touch-controls {
 
 .hud-secondary-bracket-tag {
   display: none !important;
+}
+
+.hud-flak-bracket.is-under-chrome,
+.hud-secondary-bracket.is-under-chrome,
+.hud-secondary-bracket-label.is-under-chrome {
+  visibility: hidden;
 }
 
 /* Global selection / callout guard (mobile Safari) */

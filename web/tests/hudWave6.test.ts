@@ -48,7 +48,7 @@ function makeOverlay(
 }
 
 describe('Wave 6 HUD polish and egress waypoint', () => {
-  it('points the EGRESS waypoint south toward home with ROMPER CONTATO — VOE PARA O SUL', () => {
+  it('points the EGRESS waypoint south toward home with short SUL label', () => {
     const state = createInitialGameState();
     state.mission.screen = 'mission';
     state.player.isOnGround = false;
@@ -60,7 +60,7 @@ describe('Wave 6 HUD polish and egress waypoint', () => {
     const camera = cameraFor(80, 180, 1900, 80, 130, 1200);
     const overlay = makeOverlay(state, flow, camera);
     expect(overlay.waypoint).not.toBeNull();
-    expect(overlay.waypoint!.label).toBe('ROMPER CONTATO — VOE PARA O SUL');
+    expect(overlay.waypoint!.label).toBe('SUL');
     const expectedBearing = bearingDegTo(state.player.pos, MISSION_FLOW_CONFIG.egressSouthPoint);
     expect(overlay.waypoint!.bearingDeg).toBeCloseTo(expectedBearing, 5);
     expect(overlay.waypoint!.bearingDeg).toBeGreaterThan(150);

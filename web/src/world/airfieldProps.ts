@@ -577,6 +577,7 @@ export function createAutumnFoliage(
     scale: number;
     kind: TreeKind;
     berm?: boolean;
+    avenueRand?: () => number;
     groundY?: number;
   }
 
@@ -895,6 +896,44 @@ export function createAutumnFoliage(
     }
   }
 
+  const avenueRand = seededRand(19441129);
+  const outerRand = seededRand(19441228);
+  const avenues = [
+    [-175, 595, -221, 890],
+    [-191, 995, -211, 1305],
+    [-205, 1805, -167, 2085],
+    [300, 2736, 468, 2772],
+    [-325, 2687, -155, 2734],
+    [-1060, 1850, -1170, 1815],
+    [-1280, 1720, -1340, 1890],
+    [-1365, 1900, -1525, 1950],
+    [-1590, 1810, -1640, 1680],
+    [-1750, 1970, -1880, 1930],
+    [-1940, 1760, -2000, 1910],
+    [-2180, 1890, -2320, 1810],
+    [1170, 2030, 1270, 2180],
+    [1360, 1840, 1500, 1810],
+    [1440, 2030, 1550, 1975],
+    [1575, 1970, 1650, 2130],
+    [1730, 1730, 1800, 1910],
+    [1870, 2190, 2030, 2140],
+    [2010, 1890, 2180, 1840],
+    [2280, 1930, 2310, 2110],
+  ] as const;
+  for (const [ax, az, bx, bz] of avenues) {
+    const outer = Math.abs(ax) > 900;
+    const draw = outer ? outerRand : avenueRand;
+    const length = Math.hypot(bx - ax, bz - az);
+    for (let d = 0; d < length; d += outer ? 6 + draw() * 10 : 10 + draw() * 4) {
+      if (outer && draw() < 0.18) continue;
+      const x = ax + (bx - ax) * d / length + draw() * (outer ? 6 : 2);
+      const z = az + (bz - az) * d / length + draw() * (outer ? 6 : 2);
+      if (!isTreeClear(x, z) || spots.some(s => (x - s.x) ** 2 + (z - s.z) ** 2 < 25)) continue;
+      const scale = outer ? 0.48 + draw() * 0.5 : 0.74 + draw() * 0.16;
+      spots.push({ x, z, avenueRand: draw, scale, kind: 'poplar' });
+    }
+  }
+
   // Filter after placement so the approach clearance does not reseed distant groves.
   const { centerX, width, startZ, endZ } = WORLD_CONFIG.runway;
   spots = spots.filter(({ x, z }) =>
@@ -971,7 +1010,7 @@ export function createAutumnFoliage(
   for (let i = 0; i < spots.length; i += 1) {
     const s = spots[i]!;
     let groundY = samplePoValleyVisualY(s.x, s.z);
-    dummy.rotation.set(0, rand() * Math.PI * 2, 0);
+    dummy.rotation.set(0, (s.avenueRand ?? rand)() * Math.PI * 2, 0);
     if (s.kind === 'oak') {
       dummy.scale.set(s.scale * 1.08, s.scale * 0.74, s.scale * 1.08);
     } else if (s.kind === 'fruit') {
@@ -1000,12 +1039,13 @@ export function createAutumnFoliage(
 
   let crownIdx = 0;
   for (const p of poplars) {
+    const draw = p.avenueRand ?? rand;
     const groundY = p.groundY!;
-    const colA = poplarPalette[Math.floor(rand() * poplarPalette.length)]!;
-    const colB = poplarPalette[Math.floor(rand() * poplarPalette.length)]!;
+    const colA = poplarPalette[Math.floor(draw() * poplarPalette.length)]!;
+    const colB = poplarPalette[Math.floor(draw() * poplarPalette.length)]!;
 
     dummy.position.set(p.x, groundY + 6.4 * p.scale, p.z);
-    dummy.rotation.set(rand() * 0.25, rand() * Math.PI * 2, rand() * 0.25);
+    dummy.rotation.set(draw() * 0.25, draw() * Math.PI * 2, draw() * 0.25);
     dummy.scale.set(p.scale * 0.82, p.scale * 1.5, p.scale * 0.82);
     dummy.updateMatrix();
     broadleafCrowns.setMatrixAt(crownIdx, dummy.matrix);
@@ -1013,11 +1053,11 @@ export function createAutumnFoliage(
     crownIdx += 1;
 
     dummy.position.set(
-      p.x + (rand() - 0.5) * 1.3 * p.scale,
+      p.x + (draw() - 0.5) * 1.3 * p.scale,
       groundY + 9.2 * p.scale,
-      p.z + (rand() - 0.5) * 1.3 * p.scale,
+      p.z + (draw() - 0.5) * 1.3 * p.scale,
     );
-    dummy.rotation.set(rand() * 0.3, rand() * Math.PI * 2, rand() * 0.3);
+    dummy.rotation.set(draw() * 0.3, draw() * Math.PI * 2, draw() * 0.3);
     dummy.scale.set(p.scale * 0.6, p.scale * 1.15, p.scale * 0.6);
     dummy.updateMatrix();
     broadleafCrowns.setMatrixAt(crownIdx, dummy.matrix);

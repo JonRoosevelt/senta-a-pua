@@ -107,3 +107,24 @@ Edit only the hand on the slate in the attached image. His gesture has ended. Th
 ### Debrief prompt
 
 Paint one original landscape 3:2 intimate diary illustration, full bleed. Suffolk Field, Long Island, August 1944. The pilot has stopped. A tight close-up of ONE adult right hand entering from the right, naturally gripping a sharpened ochre wooden graphite pencil, finishing ONE strong dark graphite check mark on an otherwise blank cream paper sheet resting on worn timber. The tip touches the high right end of the tick. Make the tick decisive, wide enough to read at thumbnail size, about 17 percent of the picture width, centered at x40%, y64%. Pale widely spaced horizontal ruling only. No other marks or writing. In the upper third, beyond the desk, a sunlit empty concrete runway recedes towards a low pine line, a small timber hangar left, straw grass and pale blue late summer sky. Reference 1 is the approved preceding briefing for hand anatomy, skin, Suffolk light and timber. Reference 2 Inah for honey paper texture, dry brush edges and varied fine brown ink outlines. Reference 3 Realengo for daylight wash. Reference 4 Suffolk for distant hangar only. Keep the wash loose and distant, warm umber shadows under fingers, pencil in sharp focus. One coherent perspective. No faces, aircraft, flags, insignia, letters, digits, scribbles, logos, boxes, UI, border, collage or extra props.
+
+## Piave artwork and voices, 28 December 2026
+
+The mission dramatizes a railway strike. Ramos's diary mentions Inah at takeoff on 12 November, page 19, and a climbing turn near Mantova on 29 November, page 22. The sources reviewed for this chapter do not confirm a November 1944 strike by the 1º GAvCa on this Piave bridge. The game invents the route, weather, cockpit photograph, coastal scene, bridge damage and dialogue. All voices are synthetic.
+
+### Horizon, diary and orders
+
+- Luz used Codex imagegen to develop the skyline from three local flight captures at `a2afb54`, through `flight.png` and `flight-dolomites.png`. The project archive holds the 2172 × 724 source at `.artifacts/concepts/piave26/panorama-original.png`. ImageMagick cropped rows 64 through 575, resized the strip to 2048 × 512 and rolled it 74 pixels right for `web/public/assets/wave25-sky/piave-dolomites.png`. The foothills and Dolomites are imaginary.
+- Luz used Codex imagegen for the diary sheet with the Suzzara paintings `flashback_02_roots_inah.webp` and `flashback_03_realengo.webp` and the Piave flight study. ImageMagick split the sheet along the paper gutters. The three 1086-pixel-wide WebP exports in `web/public/briefing/piave/` are `01-print.webp`, `02-inah.webp` and `03-return.webp`. They retain rows 0 through 489, 490 through 953 and 954 through 1447 respectively.
+- Luz drew `web/public/briefing/piave/route.svg` from the game coordinates and Dora's route study, following the Suffolk chart. The 720 × 228 diagram simplifies the fields and railway for the briefing.
+
+### Speech
+
+The four MP3s in `web/public/audio/piave/` use the approved dry exports. The game supplies the propeller sound separately.
+
+- `ramos-inah.mp3` uses Nina's 5.900 to 10.800 second excerpt from the original Sound performance in `suzzara/flashback_02.mp3`. Ramos says "Em 1941, casei com Maria Inah." Direct Piave starts use this recording. The campaign handoff keeps the pictures and propeller.
+- `ramos-return.mp3` uses Luz's original Sound take in the fictional Ramos voice with a 50 ms fade-in. "Subi fazendo a curva. Lá embaixo, vi as explosões." The 5.800 second stereo master runs at 48 kHz and 117136 bps.
+- `controle-rumo.mp3` uses samples 0 through 39495 at 24 kHz from `radio/navigate.mp3`. The source matches Luz's Kokoro `im_nicola` master byte for byte. Controle says "Mantenha o rumo, Jambock." The runway, final and go-around calls reuse the December Controle recordings in `radio/segunda/` with the same voice.
+- `ala3-caca.mp3` uses samples 24380 through 53182 at 24 kHz from `radio/discover_fighter.mp3`, exported at 32 kHz. Ala 3 says "Caça inimigo em voo!" Wave 12 used Piper `pt_BR-cadu-medium` and radio effects listed as CC0 1.0 on Freesound, [154654](https://freesound.org/s/154654/), [447405](https://freesound.org/s/447405/) and [760245](https://freesound.org/s/760245/).
+
+The live engine uses the existing propeller loop by TheRandomSoundByte2637, [Freesound 607776](https://freesound.org/s/607776/), recorded in the project as CC0 1.0. Reference rights, aircraft markings, image and voice generation terms, model licenses and release rights remain unverified.

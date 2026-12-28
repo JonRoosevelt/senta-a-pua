@@ -2,11 +2,11 @@ import * as THREE from 'three';
 import {
   BOMB_CONFIG,
   ENEMY_CONFIG,
-  FLAK_CONFIG,
   TARGETS_CONFIG,
   TRAIN_CONFIG,
   TRUCKS_CONFIG,
 } from '../combat/config.ts';
+import { inspectOrdnance } from '../combat/ordnance.ts';
 import {
   countDestroyedBoxcars,
   countDestroyedFlaks,
@@ -14,8 +14,12 @@ import {
   countDestroyedTrucks,
   countKilledFighters,
   isBridgeDestroyed,
+  isFlakWarningActive,
   isLocomotiveDestroyed,
+  isNonLethalBombImpact,
+  isTrainCarTargetable,
   predictPiaveBombImpact,
+  trainCars,
   type PiavePillarImpact,
   type CombatState,
 } from '../combat/targets.ts';
@@ -109,6 +113,8 @@ export interface HudLabelRect {
 }
 
 export const LABEL_OVERLAP_MARGIN_PX = 8;
+export const BOMB_IMPACT_NOTICE_SEC = 1.5;
+export const GUN_RECOVERY_NOTICE_SEC = 3.0;
 import { samplePoValleyHeight } from '../world/poValleyHeight.ts';
 
 export function isPiaveApproachPhase(state: MissionState): boolean {
@@ -379,7 +385,7 @@ export interface HudOverlayData {
   spotter: HudSpotterOverlay | null;
   waypoint: HudWaypoint | null;
   secondary: HudSecondaryMarker[];
-  tip: ActiveMicroTip | null;
+  tip: { id: string; text: string } | null;
   lesson?: ActiveMicroTip | null;
   pauseInstruction?: string;
   criticalTip?: boolean;
@@ -401,6 +407,7 @@ export interface HudBuildExtras {
   brand?: ControllerBrand;
   reconActive?: boolean;
   reconProgress?: number;
+  realDtSec?: number;
   tip?: ActiveMicroTip | null;
 }
 
@@ -413,7 +420,6 @@ interface ProjectedPoint {
 
 const MARKER_MARGIN_X_PX = 128;
 const MARKER_MARGIN_Y_PX = 84;
-const FLAK_WARN_LEAD_SEC = 1.2;
 const FLAK_BRACKET_ELEVATION_M = 9.5;
 const SECONDARY_MARKER_RANGE_M = 1500;
 
@@ -583,13 +589,14 @@ export function buildHudOverlay(
   const primaryObjectives = objectives.filter((row) => primaryIds.has(row.id));
 
   const taskLabels: Partial<Record<MissionState, string>> = {
-    TAKEOFF: 'Decolar',
+    TAKEOFF: !player.isOnGround ? 'Decolar' : player.speed < FLIGHT_CONFIG.takeoffRotateSpeed
+      ? 'Acelere e mantenha o rumo' : 'Puxe para decolar',
     FORM_UP: 'Entrar em formação',
-    NAVIGATE: 'Seguir rumo ao Piave',
+    NAVIGATE: 'Siga a curva dos trilhos até a ponte.',
     TARGET_RUN: 'Localizar a ponte',
     SUPPRESS_DEFENSES: 'Aproximar-se da ponte',
     ATTACK_TARGET: 'Destruir pilares',
-    GERMAN_RESPONSE: 'Sobreviver à reação alemã',
+    GERMAN_RESPONSE: 'Sobreviver ao contra-ataque',
     EGRESS: 'Romper contato',
   };
   let taskLabel = taskLabels[flow.state];
@@ -684,24 +691,55 @@ export function buildHudOverlay(
   const activeBomb = combat.bombs.items.find((b) => b.active);
   const gunMode = !returning && !player.isOnGround && !reconActive && !activeBomb &&
     !(flow.state === 'ATTACK_TARGET' && combat.bombsRemaining > 0);
-  const gunSight = gunMode && !player.isDead && !state.mission.paused
+  const rawGunSight = gunMode && !player.isDead && !state.mission.paused
     ? projectGunSight(combat.gunAim, labelForLockedId, player, camera, width, height)
     : null;
+  const suppressRailLock =
+    (flow.state === 'NAVIGATE' || flow.state === 'TARGET_RUN') &&
+    Boolean(rawGunSight?.id.startsWith('train:'));
+  const gunSight = suppressRailLock ? null : rawGunSight;
   const aimLock = gunSight?.aligned ? { ...gunSight, firing: combat.prevFire } : null;
   const activeLockId = aimLock?.id ?? '';
 
   const approachingBridge = isPiaveApproachPhase(flow.state);
   let target: HudTargetMarker | null = null;
-  if (ord >= 3 && ord <= 6 && !player.isDead && !reconActive) {
-    const proj = projectPoint(cfg.bridgeMarkerPos, camera, width, height);
-    const dx = cfg.bridgeMarkerPos.x - player.pos.x;
-    const dy = cfg.bridgeMarkerPos.y - player.pos.y;
-    const dz = cfg.bridgeMarkerPos.z - player.pos.z;
+  if (ord >= 3 && ord <= 5 && !bridgeDown && !player.isDead && !reconActive) {
+    let markerPos = cfg.bridgeMarkerPos;
+    let markerLabel: string | undefined;
+    if (flow.state === 'ATTACK_TARGET' && pillars >= 1) {
+      const intact = combat.pillars.filter((p) => !p.destroyed);
+      if (intact.length > 0) {
+        const damaged = combat.bombsRemaining === 0
+          ? intact.filter((p) => p.health < p.maxHealth)
+          : [];
+        const pool = damaged.length > 0 ? damaged : intact;
+        let best = pool[0]!;
+        let bestDist = Infinity;
+        for (const pillar of pool) {
+          const d = Math.hypot(
+            pillar.pos.x - player.pos.x,
+            pillar.pos.y - player.pos.y,
+            pillar.pos.z - player.pos.z,
+          );
+          if (d < bestDist) {
+            bestDist = d;
+            best = pillar;
+          }
+        }
+        markerPos = { x: best.pos.x, y: TARGETS_CONFIG.pillarCenterY + 14, z: best.pos.z };
+        markerLabel = best.label.toUpperCase();
+      }
+    }
+    const proj = projectPoint(markerPos, camera, width, height);
+    const dx = markerPos.x - player.pos.x;
+    const dy = markerPos.y - player.pos.y;
+    const dz = markerPos.z - player.pos.z;
     target = {
       ...proj,
       distanceM: Math.hypot(dx, dy, dz),
       locked: activeLockId.startsWith('pillar:') || activeLockId.startsWith('train:'),
       labelHidden: false,
+      label: markerLabel,
       labelTopOffset: proj.onScreen && approachingBridge ? PIAVE_APPROACH_LABEL_TOP_PX : undefined,
     };
   }
@@ -770,7 +808,7 @@ export function buildHudOverlay(
       });
     }
     const bridgeProj = projectPoint(cfg.bridgeMarkerPos, camera, width, height, marginX, marginY);
-    brackets.push({
+    brackets.unshift({
       id: 'spotter:bridge',
       label: 'PONTE',
       kind: 'bridge',
@@ -808,7 +846,7 @@ export function buildHudOverlay(
     waypoint = {
       ...proj,
       distanceM: Math.hypot(wp.x - player.pos.x, wp.y - player.pos.y, wp.z - player.pos.z),
-      label: 'ROMPER CONTATO — VOE PARA O SUL',
+      label: 'SUL',
       bearingDeg: bearingDegTo(player.pos, wp),
     };
   }
@@ -829,9 +867,7 @@ export function buildHudOverlay(
     const secMarginY = height < 500 ? 54 : 66;
     const train = combat.train;
     if (flow.discovered.train && !train.escaped) {
-      const car = !train.loco.destroyed
-        ? train.loco
-        : train.boxcars.find((c) => !c.destroyed) ?? null;
+      const car = trainCars(train).find((c) => isTrainCarTargetable(train, c)) ?? null;
       if (car) {
         const worldPos = { x: car.pos.x, y: car.pos.y + 7, z: car.pos.z };
         const dist = Math.hypot(
@@ -897,7 +933,15 @@ export function buildHudOverlay(
   if (!approachingBridge) separateSecondaryLabels(secondary, flakMarkers, height);
 
   let bombSight: HudBombSight | null = null;
-  if (!returning && !player.isDead && !player.isOnGround && !reconActive && (combat.bombsRemaining > 0 || activeBomb)) {
+  if (
+    !returning &&
+    !bridgeDown &&
+    ord <= 5 &&
+    !player.isDead &&
+    !player.isOnGround &&
+    !reconActive &&
+    (combat.bombsRemaining > 0 || activeBomb)
+  ) {
     const impact = predictPiaveBombImpact(
       combat,
       activeBomb ?? bombReleaseState(player),
@@ -916,32 +960,97 @@ export function buildHudOverlay(
         timeSec: impact.timeSec,
         showImpactDiamond: !activeBomb,
         pillarImpact: flow.state === 'ATTACK_TARGET' ? impact.pillarImpact : undefined,
-        showInFlightLabel: Boolean(activeBomb && impact.onTarget),
+        showInFlightLabel: Boolean(activeBomb && (flow.state === 'ATTACK_TARGET' || impact.onTarget)),
       };
+    }
+  }
+
+  if (approachingBridge && secondary.length > 0) {
+    const trainIdx = secondary.findIndex((m) => m.kind === 'train');
+    if (trainIdx >= 0) {
+      const m = secondary[trainIdx]!;
+      const nearTarget = Boolean(target?.onScreen && Math.hypot(m.x - target.x, m.y - target.y) <= 90);
+      const nearBomb = Boolean(bombSight?.onScreen && Math.hypot(m.x - bombSight.x, m.y - bombSight.y) <= 90);
+      if (nearTarget || nearBomb) secondary.splice(trainIdx, 1);
     }
   }
 
   if (target && !(state.mission.touchAssist && usesCompactPiaveApproachLabel(target, width))) {
     const touch = state.mission.touchAssist;
-    const hiddenApproachSight = touch && target.labelTopOffset !== undefined &&
-      bombSight?.showImpactDiamond && !bombSight.onScreen;
+    const hiddenTouchSight = touch && bombSight?.showImpactDiamond && !bombSight.onScreen;
+    const liveTouchPiavePlacement = touch && target.onScreen;
     target.labelHidden = Boolean(
-      (bombSight && !bombSight.released && !hiddenApproachSight && shouldSuppressTargetLabel(target, bombSight)) ||
-      (touch && targetLabelOverlapsTouchControls(target, width, height)),
+      (bombSight && !bombSight.released && !hiddenTouchSight && shouldSuppressTargetLabel(target, bombSight)) ||
+      (touch && !liveTouchPiavePlacement && targetLabelOverlapsTouchControls(target, width, height)),
     );
   }
 
-  let flakWarning = false;
-  if (!player.isDead && !reconActive) {
-    for (const shell of combat.flakShells) {
-      if (!shell.active || shell.fuseRemaining > FLAK_WARN_LEAD_SEC) continue;
-      const dx = shell.burstPos.x - player.pos.x;
-      const dy = shell.burstPos.y - player.pos.y;
-      const dz = shell.burstPos.z - player.pos.z;
-      if (dx * dx + dy * dy + dz * dz <= FLAK_CONFIG.hudWarningRange * FLAK_CONFIG.hudWarningRange) {
-        flakWarning = true;
-        break;
-      }
+  const flakWarning = !reconActive && isFlakWarningActive(combat, player);
+
+  const stall = !player.isOnGround && !player.isDead && player.speed < FLIGHT_CONFIG.liftFullSpeed - 6;
+  const danger = flakWarning || stall || state.mission.outOfBounds || player.isDead;
+  const pullUpActive = !returning && !player.isDead && !reconActive && combat.pullUpWarningActive;
+  const releaseReady = bombReleaseReady(bombSight);
+  let bombImpactOutcome: 'miss' | 'partial' | 'secondary' | null = null;
+  if (combat.lastBombImpact) {
+    combat.lastBombImpact.hudPhase ??= flow.state;
+    const ageSec = combat.timeSec - combat.lastBombImpact.timeSec;
+    const interrupted =
+      returning ||
+      player.isDead ||
+      reconActive ||
+      bridgeDown ||
+      Boolean(activeBomb) ||
+      ord < 3 ||
+      ord > 5 ||
+      danger ||
+      pullUpActive ||
+      releaseReady ||
+      aimLock !== null ||
+      combat.lastBombImpact.hudPhase !== flow.state ||
+      ageSec < 0 ||
+      ageSec > BOMB_IMPACT_NOTICE_SEC;
+    if (interrupted) {
+      combat.lastBombImpact = null;
+    } else if (isNonLethalBombImpact(combat.lastBombImpact.outcome)) {
+      bombImpactOutcome = combat.lastBombImpact.outcome as 'miss' | 'partial' | 'secondary';
+    }
+  }
+  const gunRecoveryActive =
+    !returning &&
+    !player.isDead &&
+    !reconActive &&
+    !bridgeDown &&
+    !activeBomb &&
+    !danger &&
+    !pullUpActive &&
+    ord >= 3 &&
+    ord <= 5 &&
+    combat.bombsRemaining === 0 &&
+    !combat.gunRecoveryDismissed &&
+    !bombImpactOutcome &&
+    !state.mission.paused &&
+    !player.isOnGround &&
+    inspectOrdnance(combat, player, state.mission.touchAssist, false).winnable;
+
+  let tip: { id: string; text: string } | null = null;
+  let criticalTip = false;
+  if (pullUpActive) {
+    tip = { id: 'piavePullUp', text: 'Puxe para cima' };
+    criticalTip = true;
+  } else if (!danger && !releaseReady) {
+    if (bombImpactOutcome === 'miss') {
+      tip = { id: 'piaveBombResult', text: 'Bomba fora do alvo' };
+    } else if (bombImpactOutcome === 'partial') {
+      tip = { id: 'piaveBombResult', text: 'Pilar danificado' };
+    } else if (bombImpactOutcome === 'secondary') {
+      tip = { id: 'piaveBombResult', text: 'Nenhum pilar atingido' };
+    } else if (gunRecoveryActive) {
+      tip = { id: 'piaveGunRecovery', text: 'Use as metralhadoras' };
+      combat.gunRecoveryVisibleSec += extras?.realDtSec ?? 0;
+      if (combat.gunRecoveryVisibleSec >= GUN_RECOVERY_NOTICE_SEC) combat.gunRecoveryDismissed = true;
+    } else {
+      tip = extras?.tip ?? null;
     }
   }
 
@@ -1007,11 +1116,12 @@ export function buildHudOverlay(
     spotter,
     waypoint,
     secondary,
-    tip: extras?.tip ?? null,
+    tip,
+    criticalTip,
     bombSight,
     flakWarning,
     hitMarker: combat.hitMarkerSec > 0 && !player.isDead && !reconActive,
-    stall: !player.isOnGround && !player.isDead && player.speed < FLIGHT_CONFIG.liftFullSpeed - 6,
+    stall,
     dead: player.isDead,
     respawnSec: Math.max(0, respawnSec),
     banner,

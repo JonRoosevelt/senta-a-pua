@@ -55,6 +55,7 @@ interface EngineNodes {
 }
 
 export interface EngineUpdate {
+  diaryProp?: number;
   throttle: number;
   speed: number;
   onGround: boolean;
@@ -101,6 +102,7 @@ export interface VoiceoverCallbacks {
 }
 
 interface RadioPlaybackCue extends SpeechClock {
+  immediate?: boolean;
   id: string;
   durationSec: number;
   remainingSec: number;
@@ -118,7 +120,7 @@ const MEMORY_WAKE_PATH = '/audio/memory/segunda/open-water-wake.wav';
 const MEMORY_WAKE_GAIN = 0.62;
 const MEMORY_RESUME_FADE_SEC = 0.12;
 const MEMORY_CANCEL_FADE_SEC = 0.045;
-const PIAVE_TRAIN_DISCOVERY_ID = 'discover_train';
+const RUNWAY_AUDIO = SEGUNDA_RADIO.runway.audio.url;
 // CC0 1.0 Public Domain prop loop: https://freesound.org/s/607776/ by TheRandomSoundByte2637.
 const PROP_LOOP_PATH = '/audio/engine/prop_loop.mp3';
 const SPEECH_DUCK_FACTOR = 0.32;
@@ -542,10 +544,10 @@ export class SoundEngine {
       if (previous?.waitSec) console.debug('Radio interrupted before playback', previous.id);
       this.radioCue = cue;
       this.pendingRadio = null;
-      if (previous?.audio && previous.remainingSec <= 0) {
+      if (!previous?.immediate && previous?.audio && previous.remainingSec <= 0) {
         this.radioSource = null;
         this.syncRadioDuck();
-      } else this.stopRadioSource(this.paused || previous?.audio || previous?.id === 'pro_hit_blind' ? 0 : RADIO_STOP_FADE_SEC);
+      } else this.stopRadioSource(this.paused || previous?.immediate || previous?.audio || previous?.id === 'pro_hit_blind' ? 0 : RADIO_STOP_FADE_SEC);
       if (!cue || cue.captionOnly || cue.waitSec === 0) return;
       cue.waitSec = SPEECH_WAIT_SEC;
       this.pendingRadio = {};
@@ -555,6 +557,12 @@ export class SoundEngine {
     const audio = cue.audio;
     const key = audio?.url ?? cue.id;
     const buffer = pending.buffer ?? this.radioBuffers.get(key);
+    // Flight instructions expire with the maneuver. A late decode can only serve a later flight.
+    if (cue.immediate && (!buffer || !this.ctx || !this.master || (this.ctx.state && !this.isUnlocked && !this.paused))) {
+      this.pendingRadio = null;
+      cue.waitSec = 0;
+      return;
+    }
     if (!cue.waitSec || cue.remainingSec <= 0 || (this.muted && !this.paused && (!buffer || this.ctx?.state === 'suspended'))) {
       if (!cue.waitSec) console.warn('Radio playback timed out', cue.id);
       this.pendingRadio = null;
@@ -583,8 +591,8 @@ export class SoundEngine {
     this.pendingRadio = null;
     cue.waitSec = 0;
     const offset = audio?.offsetSec ?? 0;
-    cue.remainingSec = Math.max(cue.durationSec, audio?.endSec ?? buffer.duration) - offset;
-    this.startRadioSource(buffer, offset, audio?.endSec);
+    if (!cue.immediate) cue.remainingSec = Math.max(cue.durationSec, audio?.endSec ?? buffer.duration) - offset;
+    this.startRadioSource(buffer, offset, cue.immediate ? cue.remainingSec : audio?.endSec);
   }
 
   /** One-shot Sprint 2 SFX sample (hangar blast, oil canopy hit, ring pass, bullseye). */
@@ -776,9 +784,9 @@ export class SoundEngine {
   private loadSamples(ctx: AudioContext): void {
     if (this.samplesLoadStarted || typeof fetch !== 'function') return;
     this.samplesLoadStarted = true;
-    void this.loadRadioBuffer(PIAVE_TRAIN_DISCOVERY_ID);
+    void this.loadRadioBuffer(RUNWAY_AUDIO, RUNWAY_AUDIO);
     for (const id of Object.keys(SPRINT2_RADIO_MANIFEST)) void this.loadRadioBuffer(id);
-    for (const id of ['takeoff', 'piave_spotter_recon', 'suppress', 'attack', 'german_response', 'egress', 'return_to_base']) {
+    for (const id of ['piave_rumo', 'piave_caca', 'form_up', 'target_run', 'attack', 'first_hit', 'fighter_down', 'egress', 'return_to_base', 'out_of_bounds']) {
       void this.loadRadioBuffer(id);
     }
     for (const { audio: { url } } of Object.values(SEGUNDA_RADIO)) void this.loadRadioBuffer(url, url);
@@ -792,7 +800,7 @@ export class SoundEngine {
       );
     }
     for (const [id, path] of Object.entries(RADIO_AUDIO_MANIFEST)) {
-      if (id !== PIAVE_TRAIN_DISCOVERY_ID) void this.loadRadioBuffer(id, path);
+      void this.loadRadioBuffer(id, path);
     }
     for (const key of Object.keys(SPRINT2_SFX_MANIFEST) as Sprint2SfxKey[]) {
       void this.loadBuffer(ctx, resolveAudioUrl(SPRINT2_SFX_MANIFEST[key]), this.sprint2SfxBuffers, key);
@@ -833,7 +841,7 @@ export class SoundEngine {
     if (cached) return Promise.resolve(cached);
     const inflight = this.radioLoads.get(id);
     if (inflight) return inflight;
-    const options: RequestInit | undefined = id === PIAVE_TRAIN_DISCOVERY_ID ? { priority: 'high' } : undefined;
+    const options: RequestInit | undefined = id === RUNWAY_AUDIO ? { priority: 'high' } : undefined;
     const promise = this.loadBuffer(ctx, resolveAudioUrl(url), this.radioBuffers, id, options).finally(() => {
       if (this.radioLoads.get(id) === promise) this.radioLoads.delete(id);
     });
@@ -1249,6 +1257,14 @@ export class SoundEngine {
     if (!ctx || !e) return;
     const s = this.engineState;
     const t = ctx.currentTime;
+    if (s.diaryProp !== undefined) {
+      e.propSource?.playbackRate.setTargetAtTime(61171 / 48000, t, 0.02);
+      e.propFilter.frequency.setTargetAtTime(1310, t, 0.02);
+      e.propGain.gain.setTargetAtTime(0.10176 / MASTER_GAIN, t, 0.02);
+      for (const layer of [e.radialGain, e.windGain, e.chargerGain]) layer.gain.setTargetAtTime(0, t, 0.02);
+      e.masterGain.gain.setTargetAtTime(s.diaryProp, t, 0.02);
+      return;
+    }
     const throttle = Math.max(0, Math.min(1, s.throttle));
     const speedNorm = Math.max(0, Math.min(1.4, s.speed / 120));
     const rpmNorm = Math.max(0, Math.min(1.2, throttle * 0.74 + speedNorm * 0.36));
@@ -1328,7 +1344,7 @@ export class SoundEngine {
           break;
         case 'mission_complete':
           this.stopBombWhistle(0.15);
-          if (event.chapter !== 'segunda') this.playFanfare();
+          if (event.chapter !== 'segunda' && event.chapter !== 'piave') this.playFanfare();
           break;
         case 'game_over':
           this.stopBombWhistle(0.1);

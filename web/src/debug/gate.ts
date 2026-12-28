@@ -13,3 +13,4 @@ export const LAB_ACTIVE = (DEBUG_GATE || LAB_PREVIEW) && typeof location !== 'un
   new URLSearchParams(location.search).get('gym') === 'lab';
 export const SUZZARA_GYM = LAB_ACTIVE && new URLSearchParams(location.search).get('exercise') === 'suzzara';
 export const SUFFOLK_GYM = LAB_ACTIVE && new URLSearchParams(location.search).get('exercise') === 'suffolk';
+export const PIAVE_GYM = LAB_ACTIVE && new URLSearchParams(location.search).get('exercise') === 'piave';

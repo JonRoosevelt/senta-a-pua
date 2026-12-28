@@ -25,6 +25,13 @@ import { EMBLEM_ASSETS } from './briefingScript.ts';
 import './hud.css';
 
 const PIXELS_PER_DEGREE = 3;
+const TOUCH_CONTROL_SELECTOR =
+  '.touch-controls :is(.touch-stick, .touch-stick-knob, .touch-stick-label, .touch-throttle, .touch-throttle-knob, .touch-throttle-label, .touch-btn:not([hidden]))';
+
+interface MeasuredTouchControl {
+  rect: HudLabelRect;
+  isLeft: boolean;
+}
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
   className: string,
@@ -70,6 +77,7 @@ export class HudShell {
   private readonly hullFill: HTMLDivElement;
   private readonly pilotsPipsEl: HTMLSpanElement;
   private readonly attemptsPipsEl: HTMLSpanElement;
+  private readonly instruments: HTMLElement[];
   private readonly flightEl: HTMLDivElement;
   private readonly ammoEl: HTMLSpanElement;
   private readonly ammoElRow: HTMLDivElement;
@@ -266,6 +274,7 @@ export class HudShell {
       bombsRow.appendChild(cell);
     }
     ordnance.append(this.ammoElRow, bombsRow);
+    this.instruments = [this.flightEl, ordnance, throttle, compass, pauseBtn];
 
     this.radioEl = el('div', 'hud-radio');
     this.radioTextEl = el('span', 'hud-radio-text', '');
@@ -578,6 +587,7 @@ export class HudShell {
       this.muteEl.classList.toggle('is-visible', muteHintVisible);
     }
 
+    const piave = overlay.primaryObjectives.some(({ id }) => id === 'bridge');
     const releaseReady = bombReleaseActionable(overlay);
     const guns = !!overlay.gunMode && !overlay.guidancePaused && !overlay.dead &&
       !overlay.outOfBounds && !overlay.spotter?.active;
@@ -585,19 +595,32 @@ export class HudShell {
     const sight = guns && overlay.gunSight?.onScreen ? overlay.gunSight : null;
     const aimId = sight?.id ?? '';
     const objectiveInSight = overlay.target?.label === sight?.label || aimId.startsWith('pillar:');
-    const target = sight && objectiveInSight && overlay.target?.onScreen && !releaseReady &&
+    let target = sight && objectiveInSight && overlay.target?.onScreen && !releaseReady &&
       !overlay.bombSight?.released ? null : overlay.target;
     const gunWaypoint = overlay.state === 'SUFFOLK_GUNNERY' || overlay.waypoint?.aimId === aimId;
     let waypoint = sight && gunWaypoint && overlay.waypoint?.onScreen ? null : overlay.waypoint;
+    const touch = document.body.classList.contains('is-touch') &&
+      !document.body.classList.contains('gamepad-active');
+    const touchActive = touch && document.body.classList.contains('touch-active');
+    const measuredControls = touch ? this.measureLiveTouchControls() : [];
+    const controlRects = touch
+      ? (measuredControls.length > 0
+        ? measuredControls.map((c) => c.rect)
+        : touchControlRects(window.innerWidth, window.innerHeight))
+      : [];
+    if (target && piave && touchActive) {
+      target = this.clampTargetFromControls(target, measuredControls);
+    }
     this.updateTarget(target);
-    if (waypoint && !waypoint.onScreen && overlay.state.startsWith('SUFFOLK_') &&
-        document.body.matches('.is-touch.touch-active:not(.gamepad-active)')) {
+    if (waypoint && !waypoint.onScreen && touchActive && (piave || overlay.state.startsWith('SUFFOLK_'))) {
       let x = waypoint.x;
-      for (const control of document.querySelectorAll('.touch-controls :is(.touch-stick, .touch-throttle, .touch-btn)')) {
-        const rect = control.getBoundingClientRect();
+      for (const { rect, isLeft } of measuredControls) {
         if (waypoint.y < rect.top - 20 || waypoint.y > rect.bottom + 20) continue;
-        if (control.classList.contains('touch-stick')) x = Math.max(x, rect.right + 20);
-        else x = Math.min(x, rect.left - 20);
+        if (isLeft) {
+          x = Math.max(x, rect.right + 20);
+        } else {
+          x = Math.min(x, rect.left - 20);
+        }
       }
       let y = waypoint.y;
       if (captionVisible && overlay.state === 'SUFFOLK_FINAL') {
@@ -607,16 +630,18 @@ export class HudShell {
       if (x !== waypoint.x || y !== waypoint.y) waypoint = { ...waypoint, x, y, labelHidden: true };
     }
     this.updateWaypoint(waypoint);
-    this.updateSecondary(sight ? overlay.secondary.filter(({ kind }) =>
+    const secondary = sight ? overlay.secondary.filter(({ kind }) =>
       !(kind === 'train' && aimId.startsWith('train:')) &&
       !(kind === 'convoy' && aimId.startsWith('truck:')),
-    ) : overlay.secondary);
+    ) : overlay.secondary;
+    this.updateSecondary(secondary);
     this.updateBombSight(overlay.bombSight, releaseReady);
     this.updateGunSight(sight);
+    this.gunSightEl.classList.remove('is-label-above');
     if (sight && overlay.waypoint?.variant === 'segunda') {
       const label = this.gunSightLabelEl.getBoundingClientRect();
       const { innerWidth: width, innerHeight: height } = window;
-      const underThumb = inputMode === 'touch' && touchControlRects(width, height).some(rect =>
+      const underThumb = inputMode === 'touch' && controlRects.some((rect) =>
         labelRectsOverlap(label, rect, 14));
       this.gunSightLabelEl.style.visibility = underThumb || label.left < 0 || label.right > width ||
         label.top < 0 || label.bottom > height ? 'hidden' : '';
@@ -625,11 +650,29 @@ export class HudShell {
     }
     const flakMarkers = sight && aimId.startsWith('flak:')
       ? overlay.flakMarkers.filter(({ id }) => id !== aimId) : overlay.flakMarkers;
-    this.updateWorldBrackets(this.flakBracketPool, flakMarkers, true, isPiaveApproachPhase(overlay.state), overlay.aimLock?.id);
+    this.updateWorldBrackets(
+      this.flakBracketPool,
+      flakMarkers,
+      true,
+      piave || isPiaveApproachPhase(overlay.state),
+      overlay.aimLock?.id,
+    );
     this.updateSpotter(overlay.spotter);
     this.updateOutOfBounds(overlay, playerYawDeg);
     this.updateCheckpoint(overlay, releaseReady);
-    this.avoidMarkerCollisions(overlay, target, waypoint, flakMarkers, releaseReady);
+    this.avoidMarkerCollisions(
+      overlay,
+      target,
+      waypoint,
+      flakMarkers,
+      secondary,
+      sight,
+      releaseReady,
+      piave,
+      touch,
+      touchActive,
+      controlRects,
+    );
   }
 
   private updateCheckpoint(overlay: HudOverlayData, releaseReady: boolean): void {
@@ -648,7 +691,92 @@ export class HudShell {
 
   private gunSightBounds(): HudLabelRect[] {
     if (!this.gunSightEl.classList.contains('is-visible')) return [];
-    return [this.gunSightRingEl.getBoundingClientRect(), this.gunSightLabelEl.getBoundingClientRect()];
+    const bounds: HudLabelRect[] = [this.gunSightRingEl.getBoundingClientRect()];
+    if (this.gunSightLabelEl.style.visibility !== 'hidden') {
+      bounds.push(this.gunSightLabelEl.getBoundingClientRect());
+    }
+    return bounds;
+  }
+
+  private measureLiveTouchControls(): MeasuredTouchControl[] {
+    const nodes = document.querySelectorAll(TOUCH_CONTROL_SELECTOR);
+    const measured: MeasuredTouchControl[] = [];
+    for (const node of nodes) {
+      const rect = node.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) continue;
+      const isLeft =
+        node.classList.contains('touch-stick') ||
+        node.classList.contains('touch-stick-knob') ||
+        node.classList.contains('touch-stick-label');
+      measured.push({ rect, isLeft });
+    }
+    return measured;
+  }
+
+  private clampTargetFromControls(
+    target: HudTargetMarker,
+    controls: readonly MeasuredTouchControl[],
+  ): HudTargetMarker {
+    if (controls.length === 0) return target;
+    if (target.onScreen) {
+      const marker: HudLabelRect = {
+        left: target.x - 15,
+        right: target.x + 15,
+        top: target.y - 15,
+        bottom: target.y + 15,
+      };
+      if (!controls.some(({ rect }) => labelRectsOverlap(marker, rect, 0))) return target;
+    }
+    let minX = -Infinity;
+    let maxX = Infinity;
+    let minTop = Infinity;
+    for (const { rect, isLeft } of controls) {
+      if (target.y < rect.top - 20 || target.y > rect.bottom + 20) continue;
+      minTop = Math.min(minTop, rect.top);
+      if (isLeft) {
+        minX = Math.max(minX, rect.right + 20);
+      } else {
+        maxX = Math.min(maxX, rect.left - 20);
+      }
+    }
+    let x = target.x;
+    let y = target.y;
+    if (minX <= maxX) {
+      if (x < minX) x = minX;
+      if (x > maxX) x = maxX;
+    } else if (Number.isFinite(minTop)) {
+      y = Math.max(20, minTop - 20);
+    }
+    if (x === target.x && y === target.y) return target;
+    return target.onScreen
+      ? { ...target, x, y, onScreen: false, labelHidden: true }
+      : { ...target, x, y, labelHidden: true };
+  }
+
+  private reticleCenterRect(): HudLabelRect {
+    const cx = window.innerWidth * 0.5;
+    const cy = window.innerHeight * 0.5;
+    const radius = this.root.classList.contains('has-gun-sight') ? (window.innerHeight <= 430 ? 21 : 25) : 10;
+    const halfWidth = Math.max(22, radius);
+    return { left: cx - halfWidth, right: cx + halfWidth, top: cy - radius, bottom: cy + radius };
+  }
+
+  private activeCaptionAndTelemetryRects(): HudLabelRect[] {
+    const rects: HudLabelRect[] = [];
+    const pushIfMeasured = (node: HTMLElement) => {
+      const r = node.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) rects.push(r);
+    };
+    this.instruments.forEach(pushIfMeasured);
+    if (!this.stateEl.hidden && this.stateEl.style.visibility !== 'hidden') pushIfMeasured(this.stateEl);
+    if (this.radioEl.classList.contains('is-visible')) pushIfMeasured(this.radioEl);
+    if (this.bannerEl.classList.contains('is-visible') || Number(window.getComputedStyle(this.bannerEl).opacity) > 0) {
+      pushIfMeasured(this.bannerEl);
+    }
+    if (this.oobEl.classList.contains('is-visible')) pushIfMeasured(this.oobEl);
+    if (this.flakWarnEl.classList.contains('is-visible')) pushIfMeasured(this.flakWarnEl);
+    if (this.stallWarnEl.classList.contains('is-visible')) pushIfMeasured(this.stallWarnEl);
+    return rects;
   }
 
   private avoidMarkerCollisions(
@@ -656,21 +784,73 @@ export class HudShell {
     target: HudTargetMarker | null,
     waypoint: HudWaypoint | null,
     flakMarkers: readonly HudWorldBracket[],
+    secondary: readonly HudSecondaryMarker[],
+    sight: HudGunSight | null,
     releaseReady: boolean,
+    piave: boolean,
+    touch: boolean,
+    touchActive: boolean,
+    controls: readonly HudLabelRect[],
   ): void {
-    const { tip, bombLabel } = this.layoutBombSightAndTip(overlay, releaseReady);
-    if (!waypoint && !target) return;
-    const touch = document.body.classList.contains('is-touch') &&
-      !document.body.classList.contains('gamepad-active');
-    const controls = touch ? touchControlRects(window.innerWidth, window.innerHeight) : [];
+    const chromeRects = piave ? this.activeCaptionAndTelemetryRects() : [];
+    const { tip, bombLabel } = this.layoutBombSightAndTip(overlay, releaseReady, touchActive, controls, chromeRects);
+    if (piave && tip && tip.width && tip.height) chromeRects.push(tip);
+    const reticle = this.reticleCenterRect();
+
+    if (piave && sight) {
+      const label = this.gunSightLabelEl.getBoundingClientRect();
+      if (label.width > 0 && label.height > 0) {
+        const guard = [...controls, ...chromeRects];
+        const blocked = (r: HudLabelRect) =>
+          r.left < 2 || r.right > window.innerWidth - 2 || r.top < 2 || r.bottom > window.innerHeight - 2 ||
+          guard.some((rect) => labelRectsOverlap(r, rect, 4));
+        if (blocked(label)) {
+          const ring = this.gunSightRingEl.getBoundingClientRect();
+          const ringTop = ring.height > 0 ? ring.top : sight.y - 11;
+          const aboveBottom = ringTop - 5;
+          const above: HudLabelRect = {
+            left: label.left,
+            right: label.right,
+            top: aboveBottom - label.height,
+            bottom: aboveBottom,
+          };
+          if (!blocked(above)) {
+            this.gunSightEl.classList.add('is-label-above');
+          } else {
+            this.gunSightLabelEl.style.visibility = 'hidden';
+          }
+        }
+      }
+    }
+
+    if (piave) {
+      const bracketGuard = [...controls, ...chromeRects];
+      for (let i = 0; i < this.flakBracketPool.length; i += 1) {
+        const slot = this.flakBracketPool[i]!;
+        const item = flakMarkers[i];
+        if (!item) {
+          slot.root.classList.remove('is-under-chrome');
+          continue;
+        }
+        const raw = slot.box.getBoundingClientRect();
+        const box: HudLabelRect = raw.width > 0 && raw.height > 0
+          ? raw
+          : { left: item.x - 11, right: item.x + 11, top: item.y - 11, bottom: item.y + 11 };
+        slot.root.classList.toggle(
+          'is-under-chrome',
+          bracketGuard.some((rect) => labelRectsOverlap(box, rect, 4)),
+        );
+      }
+    }
 
     if (target) {
       const marker = { left: target.x - 15, right: target.x + 15, top: target.y - 15, bottom: target.y + 15 };
       const underControls = controls.some((rect) => labelRectsOverlap(marker, rect, 0));
       this.targetEl.classList.toggle('is-under-controls', underControls);
-      const bridge = (target.label ?? DEFAULT_TARGET_LABEL) === DEFAULT_TARGET_LABEL;
-      const bridgePrompt = bridge && releaseReady;
-      const releasedOverBridge = bridge && overlay.bombSight?.released;
+      const bridge = piave || (target.label ?? DEFAULT_TARGET_LABEL) === DEFAULT_TARGET_LABEL;
+      const bridgePrompt = !piave && bridge && releaseReady;
+      const releasedInFlight = piave && Boolean(overlay.bombSight?.released && overlay.bombSight.showInFlightLabel);
+      const releasedOverBridge = bridge && overlay.bombSight?.released && !releasedInFlight;
       this.targetDiamondEl.classList.toggle('is-under-bomb-prompt', Boolean(
         bridgePrompt && bombLabel &&
         labelRectsOverlap(this.targetDiamondEl.getBoundingClientRect(), bombLabel, 0)
@@ -690,18 +870,22 @@ export class HudShell {
         left: label.left, right: label.right,
         top: label.top - this.targetLabelOffset, bottom: label.bottom - this.targetLabelOffset,
       };
-      const compactApproach = touch && usesCompactPiaveApproachLabel(target, window.innerWidth);
+      const smartTouchPlacement = touch && (
+        usesCompactPiaveApproachLabel(target, window.innerWidth) ||
+        (piave && target.onScreen)
+      );
       let offset = 0;
       let noClearPosition = false;
-      if (compactApproach && !target.labelHidden && !underControls) {
+      if (smartTouchPlacement && !target.labelHidden && !underControls) {
         const placed = label.width > 0 && label.height > 0
-          ? this.compactApproachLabelOffset(base, marker, prompts)
+          ? this.compactApproachLabelOffset(base, marker, prompts, piave, chromeRects)
           : undefined;
         offset = placed ?? 0;
         noClearPosition = placed === undefined;
       } else if (target.onScreen && target.labelTopOffset !== undefined && !target.labelHidden && !underControls) {
         const sightBounds = this.gunSightBounds();
-        if (sightBounds.some((rect) => labelRectsOverlap(base, rect, 0))) {
+        const avoidBounds = piave ? [...sightBounds, reticle] : sightBounds;
+        if (avoidBounds.some((rect) => labelRectsOverlap(base, rect, 0))) {
           const chrome: HudLabelRect[] = [];
           if (overlay.banner) chrome.push(this.bannerEl.getBoundingClientRect());
           if (overlay.radio) chrome.push(this.radioEl.getBoundingClientRect());
@@ -709,7 +893,7 @@ export class HudShell {
           const fits = (moved: HudLabelRect) => moved.top >= 4 && moved.bottom <= window.innerHeight - 4 &&
             moved.left >= 4 && moved.right <= window.innerWidth - 4 && !blocked(moved) &&
             !chrome.some((rect) => labelRectsOverlap(moved, rect, 4));
-          const raised = Math.floor(Math.min(...sightBounds.map(({ top }) => top)) - base.bottom - 4);
+          const raised = Math.floor(Math.min(...avoidBounds.map(({ top }) => top)) - base.bottom - 4);
           const above = shifted(raised);
           if (fits(above) && !underFlak(above)) {
             offset = raised;
@@ -723,7 +907,7 @@ export class HudShell {
         this.targetLabelEl.style.translate = offset === 0 ? '' : `0 ${offset}px`;
       }
       this.targetEl.classList.toggle('is-under-prompt', !target.labelHidden && (noClearPosition ||
-        (!compactApproach && offset === 0 && (blocked(base) || (touch && underFlak(base))))));
+        (!smartTouchPlacement && offset === 0 && (blocked(base) || (touch && underFlak(base))))));
       if (releasedOverBridge && bombLabel && (
         labelRectsOverlap(bombLabel, this.targetDiamondEl.getBoundingClientRect(), 4) ||
         (!target.labelHidden && labelRectsOverlap(bombLabel, this.targetLabelEl.getBoundingClientRect(), 4))
@@ -732,40 +916,115 @@ export class HudShell {
       }
     }
 
-    if (!waypoint || waypoint.labelHidden) return;
-    const obstacles = [...controls];
-    if (tip) obstacles.push(tip);
-    if (overlay.banner) obstacles.push(this.bannerEl.getBoundingClientRect());
-    if (overlay.bombSight?.showImpactDiamond && bombLabel) obstacles.push(bombLabel);
-    const label = this.waypointLabelEl.getBoundingClientRect();
-    const baseTop = label.top - this.waypointLabelOffset;
-    const candidates = [
-      0,
-      waypoint.y - 14 - label.height - baseTop,
-      ...obstacles.map((rect) => rect.bottom + 8 - baseTop),
-    ];
-    const offset = candidates.find((dy) => {
-      const rect = { left: label.left, right: label.right, top: baseTop + dy, bottom: baseTop + dy + label.height };
-      return rect.top >= 4 && rect.bottom <= window.innerHeight - 4 &&
-        !obstacles.some((obstacle) => labelRectsOverlap(rect, obstacle, 4));
-    });
-    this.waypointLabelEl.classList.toggle('is-under-chrome', offset === undefined);
-    if (offset !== undefined && offset !== this.waypointLabelOffset) {
-      this.waypointLabelOffset = offset;
-      this.waypointLabelEl.style.top = `calc(13px + ${offset}px)`;
+    if (waypoint && !waypoint.labelHidden) {
+      const obstacles = [...controls];
+      if (tip) obstacles.push(tip);
+      if (overlay.banner) obstacles.push(this.bannerEl.getBoundingClientRect());
+      if (overlay.bombSight?.showImpactDiamond && bombLabel) obstacles.push(bombLabel);
+      if (piave) {
+        obstacles.push(reticle, ...chromeRects);
+      }
+      const label = this.waypointLabelEl.getBoundingClientRect();
+      const baseTop = label.top - this.waypointLabelOffset;
+      const candidates = [
+        0,
+        waypoint.y - 14 - label.height - baseTop,
+        ...obstacles.map((rect) => rect.bottom + 8 - baseTop),
+        ...obstacles.map((rect) => rect.top - 8 - label.height - baseTop),
+      ];
+      const offset = candidates.find((dy) => {
+        const rect = { left: label.left, right: label.right, top: baseTop + dy, bottom: baseTop + dy + label.height };
+        return rect.top >= 4 && rect.bottom <= window.innerHeight - 4 &&
+          !obstacles.some((obstacle) => labelRectsOverlap(rect, obstacle, 4));
+      });
+      this.waypointLabelEl.classList.toggle('is-under-chrome', offset === undefined);
+      if (offset !== undefined && offset !== this.waypointLabelOffset) {
+        this.waypointLabelOffset = offset;
+        this.waypointLabelEl.style.top = `calc(13px + ${offset}px)`;
+      }
+    }
+
+    if (piave) {
+      const secBoxGuard = [...controls, ...chromeRects];
+      if (waypoint && !waypoint.labelHidden && !this.waypointLabelEl.classList.contains('is-under-chrome')) {
+        secBoxGuard.push(this.waypointLabelEl.getBoundingClientRect());
+      }
+      const secLabelGuard: HudLabelRect[] = [...secBoxGuard, reticle];
+      if (target && !this.targetEl.classList.contains('is-under-controls')) {
+        const diamond = this.targetDiamondEl.getBoundingClientRect();
+        if (diamond.width > 0 && diamond.height > 0) secLabelGuard.push(diamond);
+        if (!target.labelHidden && !this.targetEl.classList.contains('is-under-prompt')) {
+          const tLabel = this.targetLabelEl.getBoundingClientRect();
+          if (tLabel.width > 0 && tLabel.height > 0) secLabelGuard.push(tLabel);
+        }
+      }
+      if (bombLabel) secLabelGuard.push(bombLabel);
+      if (overlay.bombSight?.onScreen && !this.bombSightRingEl.classList.contains('is-under-chrome')) {
+        const bRing = this.bombSightRingEl.getBoundingClientRect();
+        if (bRing.width > 0 && bRing.height > 0) secLabelGuard.push(bRing);
+      }
+      for (let i = 0; i < this.flakBracketPool.length; i += 1) {
+        const slot = this.flakBracketPool[i]!;
+        if (!slot.root.classList.contains('is-visible') || slot.root.classList.contains('is-under-chrome')) continue;
+        const fBox = slot.box.getBoundingClientRect();
+        if (fBox.width > 0 && fBox.height > 0) secLabelGuard.push(fBox);
+      }
+      for (let i = 0; i < this.secondaryPool.length; i += 1) {
+        const slot = this.secondaryPool[i]!;
+        const item = secondary[i];
+        if (!item) {
+          slot.root.classList.remove('is-under-chrome');
+          slot.label.classList.remove('is-under-chrome');
+          continue;
+        }
+        const rawBox = slot.box.getBoundingClientRect();
+        const box: HudLabelRect = rawBox.width > 0 && rawBox.height > 0
+          ? rawBox
+          : { left: item.x - 7, right: item.x + 7, top: item.y - 7, bottom: item.y + 7 };
+        const boxBlocked = secBoxGuard.some((rect) => labelRectsOverlap(box, rect, 4));
+        slot.root.classList.toggle('is-under-chrome', boxBlocked);
+        const rawLabel = slot.label.getBoundingClientRect();
+        const estWidth = `${item.label} · ${formatDistance(item.distanceM)}`.length * 6.5;
+        const labelRect: HudLabelRect = rawLabel.width > 0 && rawLabel.height > 0
+          ? rawLabel
+          : { left: item.x - estWidth / 2, right: item.x + estWidth / 2, top: item.y - 19, bottom: item.y - 7 };
+        const labelBlocked = boxBlocked ||
+          labelRect.left < 2 || labelRect.right > window.innerWidth - 2 ||
+          labelRect.top < 2 || labelRect.bottom > window.innerHeight - 2 ||
+          secLabelGuard.some((rect) => labelRectsOverlap(labelRect, rect, 4));
+        slot.label.classList.toggle('is-under-chrome', labelBlocked);
+      }
     }
   }
 
-  private compactApproachLabelOffset(base: HudLabelRect, marker: HudLabelRect, prompts: HudLabelRect[]): number | undefined {
-    const chrome = [marker, this.stateEl.getBoundingClientRect(), this.flightEl.getBoundingClientRect()];
-    if (this.radioEl.classList.contains('is-visible')) chrome.push(this.radioEl.getBoundingClientRect());
-    // The banner can keep painting after its overlay entry expires.
-    if (this.bannerEl.classList.contains('is-visible') || Number(window.getComputedStyle(this.bannerEl).opacity) > 0) {
-      chrome.push(this.bannerEl.getBoundingClientRect());
+  private compactApproachLabelOffset(
+    base: HudLabelRect,
+    marker: HudLabelRect,
+    prompts: HudLabelRect[],
+    protectReticle = false,
+    sharedChrome?: readonly HudLabelRect[],
+  ): number | undefined {
+    const chrome: HudLabelRect[] = [marker];
+    if (sharedChrome && sharedChrome.length > 0) {
+      chrome.push(...sharedChrome);
+    } else {
+      chrome.push(this.flightEl.getBoundingClientRect());
+      if (!this.stateEl.hidden && this.stateEl.style.visibility !== 'hidden') {
+        chrome.push(this.stateEl.getBoundingClientRect());
+      }
+      if (this.radioEl.classList.contains('is-visible')) chrome.push(this.radioEl.getBoundingClientRect());
+      // The banner can keep painting after its overlay entry expires.
+      if (this.bannerEl.classList.contains('is-visible') || Number(window.getComputedStyle(this.bannerEl).opacity) > 0) {
+        chrome.push(this.bannerEl.getBoundingClientRect());
+      }
+      if (this.oobEl.classList.contains('is-visible')) chrome.push(this.oobEl.getBoundingClientRect());
+      if (this.flakWarnEl.classList.contains('is-visible')) chrome.push(this.flakWarnEl.getBoundingClientRect());
+      if (this.stallWarnEl.classList.contains('is-visible')) chrome.push(this.stallWarnEl.getBoundingClientRect());
     }
+    if (protectReticle) chrome.push(this.reticleCenterRect());
     chrome.push(...this.gunSightBounds());
     for (const { root, box, label, tag } of this.flakBracketPool) {
-      if (!root.classList.contains('is-visible')) continue;
+      if (!root.classList.contains('is-visible') || root.classList.contains('is-under-chrome')) continue;
       chrome.push(box.getBoundingClientRect());
       if (!label.hidden) chrome.push(label.getBoundingClientRect());
       if (!tag.hidden && root.classList.contains('is-locked')) chrome.push(tag.getBoundingClientRect());
@@ -778,7 +1037,7 @@ export class HudShell {
       rect.left <= base.right + gap && rect.right >= base.left - gap);
     const below = obstacles.map(({ rect, gap }) => Math.ceil(rect.bottom + gap + 1 - base.top)).sort((a, b) => a - b);
     const above = obstacles.map(({ rect, gap }) => Math.floor(rect.top - gap - 1 - base.bottom)).sort((a, b) => b - a);
-    return [0, ...below.filter((dy) => dy > 0), ...above.filter((dy) => dy < 0)].find((dy) => {
+    return [0, ...above.filter((dy) => dy < 0), ...below.filter((dy) => dy > 0)].find((dy) => {
       const moved = { ...base, top: base.top + dy, bottom: base.bottom + dy };
       return moved.top >= 4 && moved.bottom <= window.innerHeight - 4 &&
         moved.left >= 4 && moved.right <= window.innerWidth - 4 &&
@@ -789,10 +1048,12 @@ export class HudShell {
   private layoutBombSightAndTip(
     overlay: HudOverlayData,
     releaseReady: boolean,
+    touch: boolean,
+    controls: readonly HudLabelRect[],
+    chromeRects: readonly HudLabelRect[],
   ): { tip: DOMRect | null; bombLabel: DOMRect | null } {
     const { bombSight: sight } = overlay;
-    const touch = document.body.matches('.is-touch.touch-active:not(.gamepad-active)');
-    const piaveRelease = sight?.released && overlay.primaryObjectives.some(({ id }) => id === 'bridge');
+    const piave = overlay.primaryObjectives.some(({ id }) => id === 'bridge');
     const depot = overlay.state === 'PROLOGUE_HANGAR_ATTACK' && sight;
     let labelX = '50vw';
     let labelY = '14vh + 20px';
@@ -814,24 +1075,25 @@ export class HudShell {
     this.bombSightLabelEl.style.translate = sight && (depot || suffolk)
       ? `calc(${labelX} - ${sight.x}px) calc(${labelY} - ${sight.y}px)` : '';
     const label = sight ? this.bombSightLabelEl.getBoundingClientRect() : null;
-    const avoidTouchChrome = touch && Boolean(sight?.showImpactDiamond || piaveRelease);
+    const avoidChrome = piave || (touch && sight?.showImpactDiamond);
     let hideRing = false;
     let hideLabel = false;
 
-    const ring = avoidTouchChrome && sight?.showImpactDiamond
+    const ring = avoidChrome && sight
       ? this.bombSightRingEl.getBoundingClientRect()
       : null;
-    if (avoidTouchChrome && label) {
-      const controls = document.querySelectorAll(
-        '.touch-controls :is(.touch-stick, .touch-stick-label, .touch-throttle, .touch-throttle-label, .touch-btn)',
-      );
-      const obstacles = Array.from(controls, (control) => control.getBoundingClientRect());
+    if (avoidChrome && label) {
+      const obstacles = [...controls, ...chromeRects];
       if (suffolk) obstacles.push(this.flightEl.getBoundingClientRect());
       hideRing = Boolean(ring && (!sight?.onScreen || obstacles.some((rect) => labelRectsOverlap(ring, rect, 4))));
       hideLabel = hideRing || label.left < 0 || label.right > window.innerWidth || label.top < 0 ||
+        label.bottom > window.innerHeight ||
         obstacles.some((rect) => labelRectsOverlap(label, rect, 4));
     }
 
+    const bearing = piave && overlay.target && (releaseReady || sight?.showInFlightLabel)
+      ? this.targetDiamondEl.getBoundingClientRect() : null;
+    if (bearing && label && labelRectsOverlap(label, bearing, 4)) hideLabel = true;
     const danger = overlay.stall || overlay.flakWarning || overlay.outOfBounds || overlay.dead;
     const candidate = overlay.tip?.id === 'bombLock' ? null : overlay.tip?.id === 'flakLock'
       ? { ...overlay.tip, text: overlay.tip.text.replace('ALVO NO CONE · ', '') }
@@ -839,18 +1101,34 @@ export class HudShell {
     const obscuredAim = suffolk && sight && !sight.released && !overlay.criticalTip &&
       !overlay.guidancePaused && !danger && !releaseReady && (!overlay.banner || candidate?.id === 'suffolkBomb')
       ? { id: 'suffolkBomb', text: 'Alinhe com o círculo' } : null;
+    const inFlightFallback = piave && hideLabel && sight?.released && sight.showInFlightLabel &&
+      !overlay.criticalTip && !overlay.guidancePaused && !danger && !releaseReady && !candidate
+      ? { id: 'piaveInFlight', text: 'EM VOO' } : null;
     const tipForPhase = !overlay.guidancePaused && (overlay.criticalTip || (!danger && !releaseReady))
-      ? (hideRing && obscuredAim) || candidate : null;
+      ? (hideRing && obscuredAim) || candidate || inFlightFallback : null;
     const releaseFallback = hideLabel && releaseReady ? sight?.releaseCommand : null;
     this.updateTip(
       releaseFallback ? { id: 'bombLock', text: releaseFallback } : tipForPhase,
       sight?.showImpactDiamond || overlay.state === 'SUFFOLK_DIVE_BOMB',
       overlay.state === 'SUFFOLK_CLEARANCE',
     );
+    this.tipEl.style.translate = '';
     let tip = this.tipEl.classList.contains('is-visible') && !overlay.spotter?.active
       ? this.tipEl.getBoundingClientRect()
       : null;
-    if (avoidTouchChrome && tip && label) {
+    if (tip && bearing && (releaseFallback || inFlightFallback) && labelRectsOverlap(tip, bearing, 4)) {
+      const obstacles = [...controls, ...chromeRects, this.reticleCenterRect()];
+      const { left, right, top, width, height } = tip;
+      const offsets = [bearing.right + 6 - left, bearing.left - 6 - right];
+      const dx = offsets.sort((a, b) => Math.abs(a) - Math.abs(b)).find((x) => {
+        const moved = new DOMRect(left + x, top, width, height);
+        return moved.left >= 4 && moved.right <= window.innerWidth - 4 &&
+          !obstacles.some((rect) => labelRectsOverlap(moved, rect, 4));
+      });
+      this.tipEl.style.translate = dx === undefined ? `0 ${bearing.top - tip.bottom - 6}px` : `${dx}px 0`;
+      tip = this.tipEl.getBoundingClientRect();
+    }
+    if (avoidChrome && tip && label) {
       if (!hideRing && ring && labelRectsOverlap(ring, tip, 4)) {
         hideRing = true;
         if (obscuredAim) {
@@ -952,7 +1230,10 @@ export class HudShell {
       }
       const x = Math.round(item.x * 2) / 2;
       const below = item.y + 18 > footerTop;
-      if (recon) slot.root.classList.toggle('is-below', below);
+      if (recon) {
+        slot.root.classList.add('is-visible');
+        slot.root.classList.toggle('is-below', below);
+      }
       const y = Math.round((below ? Math.min(item.y, footerTop - 10) : item.y) * 2) / 2;
       if (x !== slot.lastX || y !== slot.lastY) {
         slot.lastX = x;
@@ -982,6 +1263,16 @@ export class HudShell {
       this.spotterProgressFillEl.style.width = `${pct}%`;
     }
     this.updateWorldBrackets(this.spotterBracketPool, spotter.brackets, false);
+    const occupied: HudLabelRect[] = [];
+    for (const { root, box, label } of this.spotterBracketPool) {
+      if (!root.classList.contains('is-visible')) continue;
+      const bounds = [box.getBoundingClientRect(), label.getBoundingClientRect()];
+      if (bounds.some((rect) => occupied.some((other) => labelRectsOverlap(rect, other, 2)))) {
+        root.classList.remove('is-visible');
+      } else {
+        occupied.push(...bounds);
+      }
+    }
   }
 
   private updateTip(tip: { id: string; text: string } | null, bombing = false, clearance = false): void {

@@ -288,7 +288,7 @@ describe('Wave 19C identity emblems (happy-dom)', () => {
     expect(emblem).not.toBeNull();
     expect(emblem.getAttribute('src')).toContain('/emblems/emblem_fab_roundel.png');
     expect(emblem.classList.contains('hud-state-emblem')).toBe(true);
-    expect(head.querySelector('.hud-objective-label')!.textContent).toBe('Seguir rumo ao Piave');
+    expect(head.querySelector('.hud-objective-label')!.textContent).toBe('Siga a curva dos trilhos até a ponte.');
     // Emblem lives in the top-left state badge, never inside touch controls.
     expect(root.querySelector('.touch-controls [data-role="hud-state-emblem"]')).toBeNull();
     root.remove();

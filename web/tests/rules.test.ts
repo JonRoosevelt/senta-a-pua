@@ -479,7 +479,7 @@ describe('HUD rules data and pilot-lost cue', () => {
     const combat = createCombatState();
     const flow = createMissionFlowState(flowState);
     const camera = new THREE.PerspectiveCamera(60, 16 / 9, 0.1, 12000);
-    camera.position.set(0, 120, -400);
+    camera.position.set(0, 120, 900);
     camera.lookAt(80, 16, 2450);
     camera.updateMatrixWorld();
     mutate?.(combat, state, flow);

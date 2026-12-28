@@ -1,23 +1,41 @@
+import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
-import { TARGETS_CONFIG, TRAIN_CONFIG, WEAPONS_CONFIG } from '../src/combat/config.ts';
+import { BOMB_CONFIG, TARGETS_CONFIG, TRAIN_CONFIG, WEAPONS_CONFIG } from '../src/combat/config.ts';
 import { RAIL_ESCAPE_Z, RAIL_POINTS, RAIL_PATH, railLength, railPoseAt, sAtZ } from '../src/combat/railPath.ts';
 import {
+  applyBlastDamage,
+  countDestroyedBoxcars,
   createCombatState,
   damagePillar,
   damageTrainCar,
   getAimCandidates,
+  isBridgeDestroyed,
+  isLocomotiveDestroyed,
+  isTrainCarOverBridgeGap,
+  isTrainCarRenderedLive,
   isTrainCarTargetable,
+  isTrainWreckVisible,
+  predictPiaveBombImpact,
   resetCombatState,
+  stepPlayerBullets,
   stepTrain,
+  trainCarHalfLength,
   trainCars,
 } from '../src/combat/targets.ts';
 import { predictGunIntercept, type AimCandidate } from '../src/combat/weapons.ts';
 import { FIXED_DT } from '../src/core/clock.ts';
 import { createFlightInput } from '../src/core/input.ts';
 import { createInitialGameState } from '../src/core/state.ts';
+import { MISSION_ID_PROLOGUE, MISSION_ID_SEGUNDA, MISSION_ID_SUFFOLK } from '../src/mission/catalog.ts';
+import { getChapter } from '../src/mission/chapter.ts';
+import { RADIO_LINES, createMissionFlowState, stepMissionFlow } from '../src/mission/missionFlow.ts';
+import { applyMissionProgress } from '../src/mission/progress.ts';
+import { computeMissionRating } from '../src/mission/rules.ts';
 import { createMissionSession } from '../src/mission/session.ts';
 import { SaveManager } from '../src/save/saveManager.ts';
+import type { SaveSnapshotV1 } from '../src/save/saveSchema.ts';
 import { MemoryStorage } from '../src/save/storage.ts';
+import { buildHudOverlay } from '../src/ui/hudData.ts';
 
 const FIXED_NOW = 1_700_000_000;
 const SPEED = TRAIN_CONFIG.speed;
@@ -38,9 +56,27 @@ function locoDeckTime(combat: ReturnType<typeof createCombatState>, targetZ: num
   return -1;
 }
 
-function destroyTwoPillars(combat: ReturnType<typeof createCombatState>): void {
-  damagePillar(combat, combat.pillars[0]!, 999, 'bomb');
-  damagePillar(combat, combat.pillars[1]!, 999, 'bomb');
+function destroyPillarPair(
+  combat: ReturnType<typeof createCombatState>,
+  first = 0,
+  second = 1,
+): void {
+  damagePillar(combat, combat.pillars[first]!, 999, 'bomb');
+  damagePillar(combat, combat.pillars[second]!, 999, 'bomb');
+}
+
+function advanceTrainUntil(
+  combat: ReturnType<typeof createCombatState>,
+  predicate: () => boolean,
+  maxSeconds = 200,
+): number {
+  let elapsed = 0;
+  const maxSteps = Math.round(maxSeconds / FIXED_DT);
+  for (let i = 0; i < maxSteps && !predicate(); i += 1) {
+    stepTrain(combat, FIXED_DT);
+    elapsed += FIXED_DT;
+  }
+  return elapsed;
 }
 
 describe('Rail path module', () => {
@@ -216,32 +252,375 @@ describe('Continuous train on railPath (Wave 5)', () => {
     expect(boxcarCand.pos.x).toBeCloseTo(boxcars[0]!.pos.x, 6);
   });
 
-  it('stops only when the bridge collapses with a live car on the deck', () => {
-    const onDeck = createCombatState();
-    stepFor(onDeck, 80);
-    expect(onDeck.train.loco.pos.z).toBeGreaterThan(RAIL_POINTS.deckStartZ);
-    expect(onDeck.train.loco.pos.z).toBeLessThan(RAIL_POINTS.deckEndZ);
-    destroyTwoPillars(onDeck);
-    expect(onDeck.train.stopRequested).toBe(true);
-    const speedBefore = onDeck.train.speed;
-    const headBefore = onDeck.train.headS;
-    stepFor(onDeck, 1.5);
-    expect(onDeck.train.speed).toBe(0);
-    expect(onDeck.train.stopped).toBe(true);
-    const brakeDistance = onDeck.train.headS - headBefore;
+  it('brakes approaching trains before the south gap cut after early or late bridge collapse', () => {
+    expect(RAIL_POINTS.bridgeGapStartZ).toBe(TARGETS_CONFIG.bridgePos.z + TARGETS_CONFIG.pillarOffsetsZ[0]);
+    expect(RAIL_POINTS.bridgeGapEndZ).toBe(TARGETS_CONFIG.bridgePos.z + TARGETS_CONFIG.pillarOffsetsZ[2]);
+
+    const lateApproach = createCombatState();
+    stepFor(lateApproach, 80);
+    expect(lateApproach.train.loco.pos.z).toBeGreaterThan(RAIL_POINTS.deckStartZ);
+    expect(lateApproach.train.loco.pos.z + trainCarHalfLength(lateApproach.train.loco)).toBeLessThan(
+      RAIL_POINTS.bridgeGapStartZ,
+    );
+    destroyPillarPair(lateApproach, 0, 1);
+    expect(lateApproach.train.stopRequested).toBe(true);
+    const speedBefore = lateApproach.train.speed;
+    const headBefore = lateApproach.train.headS;
+    let prevZ = lateApproach.train.loco.pos.z;
+    for (let i = 0; i < Math.round(1.5 / FIXED_DT); i += 1) {
+      stepTrain(lateApproach, FIXED_DT);
+      expect(lateApproach.train.loco.pos.z).toBeGreaterThanOrEqual(prevZ - 1e-9);
+      prevZ = lateApproach.train.loco.pos.z;
+    }
+    expect(lateApproach.train.speed).toBe(0);
+    expect(lateApproach.train.stopped).toBe(true);
+    expect(lateApproach.train.escaped).toBe(false);
+    const brakeDistance = lateApproach.train.headS - headBefore;
     expect(brakeDistance).toBeGreaterThan(0);
     expect(brakeDistance).toBeLessThan((speedBefore * TRAIN_CONFIG.brakeTimeSec) / 2 + 0.25);
-    const haltHead = onDeck.train.headS;
-    stepFor(onDeck, 3);
-    expect(onDeck.train.headS).toBe(haltHead);
+    expect(
+      lateApproach.train.loco.pos.z + trainCarHalfLength(lateApproach.train.loco),
+    ).toBeLessThanOrEqual(RAIL_POINTS.bridgeGapStartZ);
+    expect(trainCars(lateApproach.train).every((c) => !c.lostInGap && !c.destroyed)).toBe(true);
+    const haltHead = lateApproach.train.headS;
+    stepFor(lateApproach, 3);
+    expect(lateApproach.train.headS).toBe(haltHead);
 
-    const beforeDeck = createCombatState();
-    stepFor(beforeDeck, 10);
-    destroyTwoPillars(beforeDeck);
-    expect(beforeDeck.train.stopRequested).toBe(false);
-    stepFor(beforeDeck, 250);
-    expect(beforeDeck.train.escaped).toBe(true);
-    expect(beforeDeck.train.stopped).toBe(false);
+    for (const [first, second] of [
+      [0, 1],
+      [1, 2],
+      [0, 2],
+    ] as const) {
+      const early = createCombatState();
+      stepFor(early, 10);
+      destroyPillarPair(early, first, second);
+      expect(isBridgeDestroyed(early)).toBe(true);
+      expect(early.train.stopRequested).toBe(false);
+      let lastZ = early.train.loco.pos.z;
+      for (let i = 0; i < Math.round(120 / FIXED_DT); i += 1) {
+        stepTrain(early, FIXED_DT);
+        expect(early.train.loco.pos.z).toBeGreaterThanOrEqual(lastZ - 1e-9);
+        lastZ = early.train.loco.pos.z;
+      }
+      expect(early.train.stopped).toBe(true);
+      expect(early.train.speed).toBe(0);
+      expect(early.train.escaped).toBe(false);
+      for (const car of trainCars(early.train)) {
+        expect(car.lostInGap).toBe(false);
+        expect(car.destroyed).toBe(false);
+        expect(car.pos.z + trainCarHalfLength(car)).toBeLessThanOrEqual(RAIL_POINTS.bridgeGapStartZ);
+        expect(isTrainCarRenderedLive(early.train, car)).toBe(true);
+        expect(isTrainCarTargetable(early.train, car)).toBe(true);
+      }
+    }
+  });
+
+  it('preserves intact, single-pillar and already-clear crossings', () => {
+    for (const pillarIndex of [0, 1, 2]) {
+      const oneDown = createCombatState();
+      stepFor(oneDown, 10);
+      damagePillar(oneDown, oneDown.pillars[pillarIndex]!, 999, 'bomb');
+      expect(isBridgeDestroyed(oneDown)).toBe(false);
+      let crossedGap = false;
+      for (let i = 0; i < Math.round(250 / FIXED_DT) && !oneDown.train.escaped; i += 1) {
+        stepTrain(oneDown, FIXED_DT);
+        if (isTrainCarOverBridgeGap(oneDown.train.loco.pos.z, trainCarHalfLength(oneDown.train.loco))) {
+          crossedGap = true;
+        }
+      }
+      expect(crossedGap).toBe(true);
+      expect(oneDown.train.escaped).toBe(true);
+      expect(oneDown.train.stopped).toBe(false);
+      expect(trainCars(oneDown.train).every((c) => !c.lostInGap)).toBe(true);
+    }
+
+    const clear = createCombatState();
+    const tail = clear.train.boxcars[clear.train.boxcars.length - 1]!;
+    advanceTrainUntil(
+      clear,
+      () => tail.pos.z - trainCarHalfLength(tail) >= RAIL_POINTS.bridgeGapEndZ,
+    );
+    expect(tail.pos.z - trainCarHalfLength(tail)).toBeGreaterThanOrEqual(RAIL_POINTS.bridgeGapEndZ);
+    destroyPillarPair(clear, 0, 2);
+    expect(clear.train.stopRequested).toBe(false);
+    expect(trainCars(clear.train).every((c) => !c.lostInGap)).toBe(true);
+    stepFor(clear, 140);
+    expect(clear.train.escaped).toBe(true);
+    expect(clear.train.stopped).toBe(false);
+  });
+
+  it('handles cars occupying or straddling the gap without free kills, invisible targets, reappearance or backward teleports', () => {
+    // South straddle: front cars over gap, rear boxcars still on south end span.
+    const southStraddle = createCombatState();
+    advanceTrainUntil(southStraddle, () => southStraddle.train.loco.pos.z >= 2413);
+    const snapBefore = trainCars(southStraddle.train).map((c) => c.pos.z);
+    destroyPillarPair(southStraddle, 0, 1);
+
+    const lostCars = trainCars(southStraddle.train).filter((c) => c.lostInGap);
+    const southLive = trainCars(southStraddle.train).filter((c) => !c.lostInGap);
+    expect(lostCars.length).toBeGreaterThanOrEqual(3);
+    expect(southLive.length).toBeGreaterThanOrEqual(1);
+    expect(southStraddle.train.loco.lostInGap).toBe(true);
+    expect(southStraddle.train.stopRequested).toBe(true);
+
+    const lostFreezeZ = lostCars.map((c) => c.pos.z);
+    let prevSouthZ = southLive.map((c) => c.pos.z);
+    for (let i = 0; i < Math.round(120 / FIXED_DT); i += 1) {
+      stepTrain(southStraddle, FIXED_DT);
+      southLive.forEach((car, idx) => {
+        expect(car.pos.z).toBeGreaterThanOrEqual(prevSouthZ[idx]! - 1e-9);
+        expect(car.pos.z + trainCarHalfLength(car)).toBeLessThanOrEqual(RAIL_POINTS.bridgeGapStartZ);
+        prevSouthZ[idx] = car.pos.z;
+      });
+    }
+    expect(southStraddle.train.stopped).toBe(true);
+    expect(southStraddle.train.speed).toBe(0);
+    expect(southStraddle.train.escaped).toBe(false);
+    lostCars.forEach((car, idx) => {
+      expect(car.pos.z).toBe(lostFreezeZ[idx]);
+      expect(car.pos.z).toBeGreaterThanOrEqual(snapBefore[trainCars(southStraddle.train).indexOf(car)]! - 1e-9);
+      expect(car.destroyed).toBe(false);
+      expect(isTrainCarTargetable(southStraddle.train, car)).toBe(false);
+      expect(isTrainCarRenderedLive(southStraddle.train, car)).toBe(false);
+      expect(isTrainWreckVisible(southStraddle.train, car)).toBe(false);
+    });
+    for (const car of southLive) {
+      expect(car.destroyed).toBe(false);
+      expect(isTrainCarTargetable(southStraddle.train, car)).toBe(true);
+      expect(isTrainCarRenderedLive(southStraddle.train, car)).toBe(true);
+    }
+
+    // Whole train inside gap: every car lost, zero free kills, zero extra rating points.
+    const fullGap = createCombatState();
+    advanceTrainUntil(fullGap, () => fullGap.train.loco.pos.z >= 2495);
+    destroyPillarPair(fullGap, 1, 2);
+    expect(fullGap.train.stopped).toBe(true);
+    expect(fullGap.train.speed).toBe(0);
+    expect(fullGap.train.escaped).toBe(false);
+    expect(trainCars(fullGap.train).every((c) => c.lostInGap && !c.destroyed)).toBe(true);
+    expect(isLocomotiveDestroyed(fullGap)).toBe(false);
+    expect(countDestroyedBoxcars(fullGap)).toBe(0);
+    const baseRating = computeMissionRating({
+      outcome: 'debrief',
+      bridgeDestroyed: true,
+      flaksDestroyed: 0,
+      locomotiveDestroyed: isLocomotiveDestroyed(fullGap),
+      boxcarsDestroyed: countDestroyedBoxcars(fullGap),
+      trucksDestroyed: 0,
+      fightersDestroyed: 0,
+      pilotsLost: 0,
+      integrityPct: 100,
+    });
+    expect(baseRating.secondariesHit).toBe(0);
+    expect(baseRating.groups.loco).toBe(false);
+    expect(baseRating.groups.boxcars).toBe(false);
+
+    // North straddle: locomotive past 2530, rear wagons still over gap.
+    const northStraddle = createCombatState();
+    advanceTrainUntil(northStraddle, () => northStraddle.train.loco.pos.z >= 2545);
+    const locoBefore = northStraddle.train.loco.pos.z;
+    destroyPillarPair(northStraddle, 0, 2);
+    expect(northStraddle.train.loco.lostInGap).toBe(false);
+    expect(northStraddle.train.boxcars.some((c) => c.lostInGap)).toBe(true);
+    expect(northStraddle.train.stopRequested).toBe(true);
+    const northLost = northStraddle.train.boxcars.filter((c) => c.lostInGap);
+    const northLostZ = northLost.map((c) => c.pos.z);
+    stepFor(northStraddle, 120);
+    expect(northStraddle.train.stopped).toBe(true);
+    expect(northStraddle.train.escaped).toBe(false);
+    expect(northStraddle.train.loco.pos.z).toBeGreaterThan(locoBefore);
+    expect(
+      northStraddle.train.loco.pos.z - trainCarHalfLength(northStraddle.train.loco),
+    ).toBeGreaterThanOrEqual(RAIL_POINTS.bridgeGapEndZ);
+    northLost.forEach((car, idx) => {
+      expect(car.pos.z).toBe(northLostZ[idx]);
+      expect(car.pos.z).toBeLessThan(RAIL_POINTS.bridgeGapEndZ + trainCarHalfLength(car));
+      expect(car.destroyed).toBe(false);
+    });
+
+    // Player-destroyed wreck over the gap keeps kill credit while suppressing floating wreck visuals.
+    const wreckGap = createCombatState();
+    advanceTrainUntil(wreckGap, () => wreckGap.train.boxcars[1]!.pos.z >= 2450);
+    const wrecked = wreckGap.train.boxcars[1]!;
+    damageTrainCar(wreckGap, wrecked, 999, 'gun');
+    expect(wrecked.destroyed).toBe(true);
+    expect(isTrainWreckVisible(wreckGap.train, wrecked)).toBe(true);
+    destroyPillarPair(wreckGap, 0, 1);
+    expect(wrecked.destroyed).toBe(true);
+    expect(countDestroyedBoxcars(wreckGap)).toBe(1);
+    expect(wrecked.lostInGap).toBe(true);
+    expect(isTrainWreckVisible(wreckGap.train, wrecked)).toBe(false);
+  });
+
+  it('excludes gap-lost cars from gun aim, bullets, bomb contact, blast damage and bomb prediction', () => {
+    const combat = createCombatState();
+    advanceTrainUntil(combat, () => combat.train.loco.pos.z >= 2495);
+    destroyPillarPair(combat, 0, 1);
+
+    const loco = combat.train.loco;
+    expect(loco.lostInGap).toBe(true);
+    const candidates: AimCandidate[] = [];
+    getAimCandidates(combat, candidates);
+    expect(candidates.some((c) => c.id.startsWith('train:'))).toBe(false);
+
+    // Direct bullet pass through the lost locomotive position must miss.
+    const slot = combat.playerBullets.items[0]!;
+    slot.active = true;
+    slot.pos = { x: loco.pos.x, y: loco.pos.y, z: loco.pos.z - 20 };
+    slot.prevPos = { ...slot.pos };
+    slot.vel = { x: 0, y: 0, z: WEAPONS_CONFIG.bulletSpeed };
+    slot.ttl = 1;
+    slot.damage = 50;
+    expect(stepPlayerBullets(combat, 0.1, 0)).toBe(0);
+    expect(loco.health).toBe(loco.maxHealth);
+    expect(loco.destroyed).toBe(false);
+
+    // Blast centered on the lost locomotive (and away from surviving north pillar at 2530) hits nothing.
+    expect(
+      applyBlastDamage(
+        combat,
+        { x: loco.pos.x, y: loco.pos.y, z: 2450 },
+        BOMB_CONFIG.blastRadius,
+        BOMB_CONFIG.maxDamage,
+        BOMB_CONFIG.minDamageRatio,
+        'bomb',
+      ),
+    ).toBe(false);
+    expect(damageTrainCar(combat, loco, 999, 'gun')).toBe(false);
+    expect(loco.destroyed).toBe(false);
+
+    // Bomb prediction aimed over empty gap center (2450, surviving pillar_north at 2530 > 42 m away) is not on target.
+    const prediction = predictPiaveBombImpact(
+      combat,
+      { pos: { x: loco.pos.x, y: 60, z: 2450 }, vel: { x: 0, y: -20, z: 0 } },
+      false,
+      0,
+    );
+    expect(prediction).not.toBeNull();
+    expect(prediction!.onTarget).toBe(false);
+  });
+
+  it('halts approaching trains before the south cut on restored wins while preserving 1-pillar restores', () => {
+    const restoredWin = createCombatState();
+    applyMissionProgress(
+      restoredWin,
+      {
+        phase: 'EGRESS',
+        destroyed: {
+          pillars: ['pillar_south', 'pillar_center'],
+          flaks: [],
+          train: [],
+          trucks: [],
+          fighter: false,
+        },
+        train_started: true,
+      },
+      'EGRESS',
+    );
+    expect(isBridgeDestroyed(restoredWin)).toBe(true);
+    expect(restoredWin.train.loco.pos.z).toBeCloseTo(TRAIN_CONFIG.startLocoZ, 0);
+    const zBySec: Record<number, number> = {};
+    for (const [sec, delta] of [
+      [60, 60],
+      [69, 9],
+      [78, 9],
+      [90, 12],
+      [150, 60],
+    ] as const) {
+      stepFor(restoredWin, delta);
+      zBySec[sec] = restoredWin.train.loco.pos.z;
+    }
+    expect(zBySec[69]!).toBeGreaterThan(zBySec[60]!);
+    expect(zBySec[78]!).toBeGreaterThan(zBySec[69]!);
+    expect(zBySec[90]! + trainCarHalfLength(restoredWin.train.loco)).toBeLessThanOrEqual(
+      RAIL_POINTS.bridgeGapStartZ,
+    );
+    expect(zBySec[150]!).toBeCloseTo(zBySec[90]!, 5);
+    expect(restoredWin.train.stopped).toBe(true);
+    expect(restoredWin.train.speed).toBe(0);
+    expect(restoredWin.train.escaped).toBe(false);
+    expect(trainCars(restoredWin.train).every((c) => !c.lostInGap && !c.destroyed)).toBe(true);
+
+    // Continue from a saved win through MissionSession behaves identically.
+    const state = createInitialGameState();
+    const storage = new MemoryStorage();
+    const mgr = new SaveManager(storage, { now: () => FIXED_NOW });
+    const winSnap: SaveSnapshotV1 = {
+      version: 1,
+      mission_id: 'piave',
+      checkpoint_id: 'target_run',
+      state: 3,
+      player: { position: [80, 130, 2050], rotation: [0, 0, 0], speed: 65, health: 90 },
+      objectives: { progress: { pillar_1: 1 }, completed: ['pillar_1'] },
+      campaign: { mission_index: 0, pilot_index: 0, dead_pilots: [], score: 1, pilots_lost_this_mission: 0 },
+      deaths_at_checkpoint: 0,
+      flags: {},
+      saved_at: FIXED_NOW,
+      progress: {
+        phase: 'EGRESS',
+        destroyed: {
+          pillars: ['pillar_south', 'pillar_north'],
+          flaks: [],
+          train: [],
+          trucks: [],
+          fighter: false,
+        },
+        train_started: true,
+      },
+    };
+    expect(mgr.saveSnapshot(winSnap)).toBe(true);
+    const session = createMissionSession(state, { saveManager: mgr });
+    session.bootToMenu();
+    expect(session.continueFromMenu()).toBe(true);
+    session.launchMission();
+    expect(isBridgeDestroyed(session.combat)).toBe(true);
+    stepFor(session.combat, 120);
+    expect(session.combat.train.stopped).toBe(true);
+    expect(session.combat.train.escaped).toBe(false);
+    expect(
+      session.combat.train.loco.pos.z + trainCarHalfLength(session.combat.train.loco),
+    ).toBeLessThanOrEqual(RAIL_POINTS.bridgeGapStartZ);
+
+    // Restoring a 1-pillar partial save still lets the train cross and escape.
+    const restoredOne = createCombatState();
+    applyMissionProgress(
+      restoredOne,
+      {
+        phase: 'ATTACK_TARGET',
+        destroyed: {
+          pillars: ['pillar_center'],
+          flaks: [],
+          train: [],
+          trucks: [],
+          fighter: false,
+        },
+        train_started: true,
+      },
+      'ATTACK_TARGET',
+    );
+    expect(isBridgeDestroyed(restoredOne)).toBe(false);
+    stepFor(restoredOne, 250);
+    expect(restoredOne.train.escaped).toBe(true);
+    expect(restoredOne.train.stopped).toBe(false);
+  });
+
+  it('leaves Suzzara, Suffolk and Segunda chapters unaffected', () => {
+    for (const [missionId, expectedState] of [
+      [MISSION_ID_PROLOGUE, 'PROLOGUE_APPROACH'],
+      [MISSION_ID_SUFFOLK, 'SUFFOLK_TAKEOFF'],
+      [MISSION_ID_SEGUNDA, 'SEGUNDA_TAKEOFF'],
+    ] as const) {
+      const state = createInitialGameState();
+      const mgr = new SaveManager(new MemoryStorage(), { now: () => FIXED_NOW });
+      const session = createMissionSession(state, { saveManager: mgr });
+      session.bootToMenu();
+      session.newGame(missionId);
+      session.launchMission();
+      for (let i = 0; i < 60; i += 1) session.step(FIXED_DT, createFlightInput());
+      expect(getChapter(state)).toBe(missionId);
+      expect(state.mission.state).toBe(expectedState);
+      expect(trainCars(session.combat.train).every((c) => !c.lostInGap)).toBe(true);
+    }
   });
 
   it('keeps destroyed boxcars frozen while the rest of the train continues', () => {
@@ -322,5 +701,92 @@ describe('Continuous train on railPath (Wave 5)', () => {
     expect(boxcarCand.pos.x).toBeCloseTo(boxcar.pos.x, 8);
     expect(boxcarCand.pos.y).toBeCloseTo(boxcar.pos.y, 8);
     expect(boxcarCand.pos.z).toBeCloseTo(boxcar.pos.z, 8);
+  });
+
+  it('excludes gap-lost cars from TREM HUD markers and missionFlow proximity discovery', () => {
+    const camera = new THREE.PerspectiveCamera(60, 16 / 9, 0.1, 12000);
+    camera.position.set(80, 140, 1850);
+    camera.lookAt(80, 16, 2450);
+    camera.updateMatrixWorld();
+
+    // 1. All cars lost in the collapsed gap -> no TREM HUD marker and no phantom proximity discovery/callout.
+    const fullGap = createCombatState();
+    advanceTrainUntil(fullGap, () => fullGap.train.loco.pos.z >= 2495);
+    destroyPillarPair(fullGap, 0, 1);
+    expect(trainCars(fullGap.train).every((c) => c.lostInGap && !c.destroyed)).toBe(true);
+
+    const state = createInitialGameState();
+    state.mission.screen = 'mission';
+    state.player.isOnGround = false;
+    state.player.pos = { x: 80, y: 120, z: 2300 }; // 195 m from frozen gap-lost loco (well inside 950 m)
+    const flow = createMissionFlowState('GERMAN_RESPONSE');
+    stepMissionFlow(flow, state, fullGap, FIXED_DT);
+    expect(flow.discovered.train).toBe(false);
+    expect(flow.radio?.id).not.toBe(RADIO_LINES.discoverTrain.id);
+    expect(flow.queuedRadio.some((q) => q.id === RADIO_LINES.discoverTrain.id)).toBe(false);
+
+    flow.discovered.train = true;
+    const gapOverlay = buildHudOverlay(state, fullGap, flow, camera, 1280, 720, 0);
+    expect(gapOverlay.secondary.some((m) => m.kind === 'train')).toBe(false);
+
+    // 2. South straddle (loco lost in gap, rear boxcar still targetable on south span) -> TREM targets the surviving car and proximity discovers it.
+    const straddle = createCombatState();
+    advanceTrainUntil(straddle, () => straddle.train.loco.pos.z >= 2413);
+    destroyPillarPair(straddle, 0, 1);
+    expect(straddle.train.loco.lostInGap).toBe(true);
+    const survivor = trainCars(straddle.train).find((c) => isTrainCarTargetable(straddle.train, c))!;
+    expect(survivor.kind).toBe('boxcar');
+
+    const s2 = createInitialGameState();
+    s2.mission.screen = 'mission';
+    s2.player.isOnGround = false;
+    s2.player.pos = { x: 80, y: 120, z: 2250 };
+    const flow2 = createMissionFlowState('GERMAN_RESPONSE');
+    stepMissionFlow(flow2, s2, straddle, FIXED_DT);
+    expect(flow2.discovered.train).toBe(true);
+    expect(flow2.radio).toBeNull();
+
+    const sideCam = new THREE.PerspectiveCamera(60, 16 / 9, 0.1, 12000);
+    sideCam.position.set(220, 120, 2250);
+    sideCam.lookAt(survivor.pos.x, survivor.pos.y, survivor.pos.z);
+    sideCam.updateMatrixWorld();
+    const straddleOverlay = buildHudOverlay(s2, straddle, flow2, sideCam, 1280, 720, 0);
+    const trainMarker = straddleOverlay.secondary.find((m) => m.kind === 'train');
+    expect(trainMarker).toBeDefined();
+    const expectedDist = Math.hypot(
+      survivor.pos.x - s2.player.pos.x,
+      survivor.pos.y + 7 - s2.player.pos.y,
+      survivor.pos.z - s2.player.pos.z,
+    );
+    expect(trainMarker!.distanceM).toBeCloseTo(expectedDist, 2);
+  });
+
+  it('snaps north-edge prevPos on collapse and clamps rear-boxcar gun lead to coupled south headroom', () => {
+    // 1. North-edge single-frame interpolation: car exits 2530 on tick T, then bridge collapses in same tick.
+    const north = createCombatState();
+    const locoHalf = trainCarHalfLength(north.train.loco);
+    advanceTrainUntil(north, () => north.train.loco.pos.z - locoHalf >= RAIL_POINTS.bridgeGapEndZ);
+    // Confirm prevPos was still inside the gap before collapse.
+    expect(isTrainCarOverBridgeGap(north.train.loco.prevPos.z, locoHalf)).toBe(true);
+    expect(isTrainCarOverBridgeGap(north.train.loco.pos.z, locoHalf)).toBe(false);
+    destroyPillarPair(north, 0, 1);
+    expect(north.train.loco.lostInGap).toBe(false);
+    for (const alpha of [0, 0.25, 0.5, 0.75, 1]) {
+      const interpZ = north.train.loco.prevPos.z + (north.train.loco.pos.z - north.train.loco.prevPos.z) * alpha;
+      expect(interpZ - locoHalf).toBeGreaterThanOrEqual(RAIL_POINTS.bridgeGapEndZ);
+    }
+
+    // 2. Coupled south-approach rear-boxcar lead clamp: rear boxcar cannot lead further forward than the loco's remaining headroom.
+    const south = createCombatState();
+    advanceTrainUntil(south, () => south.train.loco.pos.z + locoHalf >= RAIL_POINTS.bridgeGapStartZ - 2);
+    destroyPillarPair(south, 0, 1);
+    expect(south.train.loco.lostInGap).toBe(false);
+    const headroom = Math.max(0, RAIL_POINTS.bridgeGapStartZ - (south.train.loco.pos.z + locoHalf));
+    const rear = south.train.boxcars[4]!;
+    const candidates: AimCandidate[] = [];
+    getAimCandidates(south, candidates);
+    const rearCand = candidates.find((c) => c.id === `train:${rear.id}`)!;
+    const predictedFar = rearCand.positionAt!(10);
+    expect(predictedFar.z - rear.pos.z).toBeLessThanOrEqual(headroom + 0.05);
   });
 });

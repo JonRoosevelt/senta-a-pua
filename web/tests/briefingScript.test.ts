@@ -111,16 +111,12 @@ describe('Briefing cutscene script (Wave 8 spoiler-free re-cut / pm_santa audio)
     expect(totalAudioBytes).toBe(530_254);
   });
 
-  it('points every slide at existing static WebP and MP3 assets under web/public/ within 2.5 MB budget', async () => {
+  it('points every slide at existing room, chart and MP3 assets under web/public/ within 2.5 MB budget', async () => {
     const fsSpec = 'node:fs';
     const fs = (await import(/* @vite-ignore */ fsSpec)) as NodeFsSubset;
     let totalBytes = 0;
     BRIEFING_SLIDES.forEach((slide, i) => {
-      expect(slide.image).toBe([
-        '/briefing/slide_01_briefing_room.webp', '/briefing/slide_02_po_valley_fog.webp',
-        '/opening/piave.webp', '/opening/pisa.webp',
-      ][i]);
-      expect(slide.image.endsWith('.webp')).toBe(true);
+      expect(slide.image).toBe(i === 0 ? '/briefing/slide_01_briefing_room.webp' : '/briefing/piave/route.svg');
       const num = String(i + 1).padStart(2, '0');
       expect(slide.audio).toBe(`/audio/briefing/slide_${num}.mp3`);
 
@@ -130,8 +126,8 @@ describe('Briefing cutscene script (Wave 8 spoiler-free re-cut / pm_santa audio)
       expect(fs.existsSync(audioUrl)).toBe(true);
       const imgBytes = fs.statSync(imgUrl).size;
       const audioBytes = fs.statSync(audioUrl).size;
-      expect(imgBytes).toBeGreaterThan(10_000);
-      expect(imgBytes).toBeLessThanOrEqual(slide.image === '/opening/piave.webp' ? 285_000 : 250_000);
+      expect(imgBytes).toBeGreaterThan(i === 0 ? 10_000 : 3_000);
+      expect(imgBytes).toBeLessThanOrEqual(i === 0 ? 250_000 : 10_000);
       expect(audioBytes).toBeGreaterThan(20_000);
       totalBytes += imgBytes + audioBytes;
     });
@@ -243,16 +239,10 @@ describe('Briefing cutscene script (Wave 8 spoiler-free re-cut / pm_santa audio)
     expect(s1!.kenBurns.to.scale).toBe(1.08);
     expect(s1!.kenBurns.to.scale).toBeGreaterThan(s1!.kenBurns.from.scale);
 
-    expect(s2!.kenBurns.from.scale).toBe(1.04);
-    expect(s2!.kenBurns.to.scale).toBe(1.04);
-    expect(s2!.kenBurns.from.translateXPct).toBe(3);
-    expect(s2!.kenBurns.to.translateXPct).toBe(-2);
-
-    expect(s3!.kenBurns.from.scale).toBe(1.06);
-    expect(s3!.kenBurns.to.scale).toBe(1.12);
-
-    expect(s4!.kenBurns.from.scale).toBe(1.12);
-    expect(s4!.kenBurns.to.scale).toBe(1.02);
+    for (const slide of [s2!, s3!, s4!]) {
+      expect(slide.kenBurns.from).toEqual({ scale: 1, translateXPct: 0, translateYPct: 0 });
+      expect(slide.kenBurns.to).toEqual(slide.kenBurns.from);
+    }
 
     for (const slide of BRIEFING_SLIDES) {
       for (const pose of [slide.kenBurns.from, slide.kenBurns.to]) {

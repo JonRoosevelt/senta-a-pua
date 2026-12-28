@@ -6,6 +6,7 @@ import { WORLD_CONFIG } from '../src/core/config.ts';
 import { createAutumnFoliage } from '../src/world/airfieldProps.ts';
 import { createCountryside } from '../src/world/countryside.ts';
 import { createPiaveRiverAndBridge } from '../src/world/piave.ts';
+import { createEndlessRailway, railSurfaceYAtZ } from '../src/world/railway.ts';
 import {
   createPoValleyTerrain,
   createWindingRoads,
@@ -57,6 +58,38 @@ describe('Wave 10 Veneto terrain relief, clearance & draw-call budgets', () => {
       if (z < 1900 || z > 3250) {
         expect(Math.abs(ground - (ry - (z < 1900 ? 0.8 : 1.1)))).toBeLessThan(1.5);
       }
+    }
+  });
+
+  it('exposes both rails through the cutting and grades both banks below the track', () => {
+    const terrain = createPoValleyTerrain();
+    const railway = createEndlessRailway();
+    const fill = railway.getObjectByName('railway_embankment') as THREE.Mesh;
+    const ray = new THREE.Raycaster(new THREE.Vector3(), new THREE.Vector3(0, -1, 0));
+    const height = (mesh: THREE.Mesh, x: number, z: number) => {
+      ray.ray.origin.set(x, 100, z);
+      return ray.intersectObject(mesh)[0]!.point.y;
+    };
+    for (let z = 900; z <= 1900; z += 2) {
+      const x = railXAtZ(z);
+      const y = railYAtZ(z, x);
+      for (const offset of [-1, 1]) {
+        const ground = samplePoValleyVisualY(x + offset, z, true);
+        expect(ground, `Track at ${x + offset}, ${z}`).toBeLessThan(y - 0.08);
+        if (z % 100 === 0) expect(height(terrain, x + offset, z)).toBeCloseTo(ground, 4);
+      }
+    }
+    const x = WORLD_CONFIG.landmarks.piaveBridgePos.x;
+    for (const z of [2100, 2220, 2680, 2800]) {
+      for (const sign of [-1, 1]) {
+        const shoulder = height(fill, x + 4 * sign, z);
+        const slope = height(fill, x + 18 * sign, z);
+        expect(slope).toBeGreaterThan(2);
+        expect(slope).toBeLessThan(shoulder - 4);
+      }
+    }
+    for (const z of [2282, 2618]) {
+      expect(height(fill, x, z)).toBeLessThan(railSurfaceYAtZ(z, railYAtZ(z, x)));
     }
   });
 
@@ -114,27 +147,21 @@ describe('Wave 10 Veneto terrain relief, clearance & draw-call budgets', () => {
   it('matches actual terrain mesh vertices in samplePoValleyVisualY', () => {
     const terrain = createPoValleyTerrain();
     const pos = terrain.geometry.attributes.position!;
-    const checkPoints: Array<[number, number]> = [
-      [-1200, 1350],
-      [1125, 825],
-      [-900, 3600],
-      [0, -300],
-    ];
-    for (const [cx, cz] of checkPoints) {
-      let bestIdx = 0;
-      let bestDist = Infinity;
-      for (let i = 0; i < pos.count; i += 1) {
-        const d = Math.hypot(pos.getX(i) - cx, pos.getZ(i) - cz);
-        if (d < bestDist) {
-          bestDist = d;
-          bestIdx = i;
-        }
-      }
-      const vx = pos.getX(bestIdx);
-      const vy = pos.getY(bestIdx);
-      const vz = pos.getZ(bestIdx);
-      expect(Math.abs(samplePoValleyVisualY(vx, vz, true) - vy)).toBeLessThan(0.01);
+    const index = terrain.geometry.index!;
+    const face = new THREE.Triangle();
+    const normal = new THREE.Vector3();
+    let minY = 1;
+    for (let i = 0; i < index.count; i += 3) {
+      face.setFromAttributeAndIndices(pos, index.getX(i), index.getX(i + 1), index.getX(i + 2));
+      minY = Math.min(minY, face.getNormal(normal).y);
     }
+    expect(minY).toBeGreaterThan(0.5);
+    let maxError = 0;
+    for (let i = 0; i < pos.count; i++) {
+      const y = samplePoValleyVisualY(pos.getX(i), pos.getZ(i), true);
+      maxError = Math.max(maxError, Math.abs(y - pos.getY(i)));
+    }
+    expect(maxError).toBeLessThan(0.01);
     terrain.geometry.dispose();
   });
 
@@ -186,6 +213,27 @@ describe('Wave 10 Veneto terrain relief, clearance & draw-call budgets', () => {
     const cypress = instanced[2] as THREE.InstancedMesh;
     expect(cypress.count).toBeGreaterThan(20);
     expect(cypress.count / trunks.count).toBeLessThan(0.28);
+    const matrix = new THREE.Matrix4();
+    const trees = Array.from({ length: trunks.count }, (_, i) => {
+      trunks.getMatrixAt(i, matrix);
+      return new THREE.Vector3().setFromMatrixPosition(matrix);
+    });
+    for (const [x0, x1, z0, z1] of [
+      [-225, -170, 590, 890], [-215, -185, 990, 1310], [-210, -160, 1800, 2090],
+      [295, 470, 2730, 2780], [-330, -150, 2680, 2740],
+    ] as const) {
+      const row = trees.filter(({ x, z }) => x >= x0 && x <= x1 && z >= z0 && z <= z1);
+      expect(row.length, `Village road near ${x0}, ${z0}`).toBeGreaterThan(5);
+    }
+
+    for (const side of [-1, 1]) {
+      const outer = trees.filter(({ x, z }) => side * x > 1800 && z > 1700 && z < 2250);
+      expect(outer.length).toBeGreaterThan(10);
+      for (const { x, y, z } of outer) {
+        expect(y).toBeCloseTo(samplePoValleyVisualY(x, z, true), 3);
+        expect(Math.abs(z - getPiaveCenterZ(x))).toBeGreaterThan(144);
+      }
+    }
 
     const countryside = createCountryside();
     const countryMeshes = countryside.children.filter((c) => c instanceof THREE.Mesh);

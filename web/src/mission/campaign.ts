@@ -4,6 +4,7 @@ import {
   MISSION_ID_PIAVE,
   MISSION_ID_SEGUNDA,
   MISSION_ID_SUFFOLK,
+  PIAVE_BRIDGE_OBJECTIVE,
   PIAVE_COMPLETED_MISSION_INDEX,
   PILOTS,
   findMissionIndex,
@@ -362,13 +363,17 @@ export function persistDeathState(state: GameState, saveManager: SaveManager, re
   const deaths = sameCheckpoint ? m.deathsAtCheckpoint
     : existing.campaign.pilot_index === m.pilotIndex ? existing.deaths_at_checkpoint : 0;
   const savedAt = saveManager.nowSeconds();
+  const piaveCreditMismatch =
+    existing.mission_id === MISSION_ID_PIAVE &&
+    existing.objectives.completed.includes(PIAVE_BRIDGE_OBJECTIVE) !==
+      m.objectives.completed.includes(PIAVE_BRIDGE_OBJECTIVE);
   const updated: SaveSnapshotV1 = {
     ...cloneSnapshot(existing),
     campaign: {
       mission_index: m.missionIndex,
       pilot_index: m.pilotIndex,
       dead_pilots: [...m.deadPilots],
-      score: suffolk ? existing.campaign.score : m.score,
+      score: suffolk || piaveCreditMismatch ? existing.campaign.score : m.score,
       pilots_lost_this_mission: m.pilotsLostThisMission,
     },
     deaths_at_checkpoint: deaths,

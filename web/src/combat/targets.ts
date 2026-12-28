@@ -8,7 +8,7 @@ import {
   vec3,
 } from '../core/math.ts';
 import { randomInSphere, type Rng } from '../core/rng.ts';
-import type { PlayerState, Vec3 } from '../core/state.ts';
+import type { MissionState, PlayerState, Vec3 } from '../core/state.ts';
 import {
   BOMB_CONFIG,
   ENEMY_CONFIG,
@@ -123,6 +123,7 @@ export interface TrainCarState {
   destroyed: boolean;
   destroyedAtSec: number;
   destroyedPos: Vec3 | null;
+  lostInGap: boolean;
 }
 
 export interface TrainState {
@@ -213,6 +214,38 @@ function createCombatStats(): CombatStats {
   };
 }
 
+export type BombPillarOutcome = 'destroyed' | 'partial' | 'secondary' | 'miss';
+
+export function isNonLethalBombImpact(outcome: BombPillarOutcome): boolean {
+  return outcome === 'miss' || outcome === 'partial' || outcome === 'secondary';
+}
+
+export interface BombImpactFeedback {
+  outcome: BombPillarOutcome;
+  timeSec: number;
+  seq: number;
+  phase?: MissionState;
+  hudPhase?: MissionState;
+}
+
+export const FLAK_WARN_LEAD_SEC = 1.2;
+
+export function isFlakWarningActive(
+  combat: CombatState,
+  player: Pick<PlayerState, 'pos' | 'isDead'>,
+): boolean {
+  if (player.isDead) return false;
+  const maxSq = FLAK_CONFIG.hudWarningRange * FLAK_CONFIG.hudWarningRange;
+  for (const shell of combat.flakShells) {
+    if (!shell.active || shell.fuseRemaining > FLAK_WARN_LEAD_SEC) continue;
+    const dx = shell.burstPos.x - player.pos.x;
+    const dy = shell.burstPos.y - player.pos.y;
+    const dz = shell.burstPos.z - player.pos.z;
+    if (dx * dx + dy * dy + dz * dz <= maxSq) return true;
+  }
+  return false;
+}
+
 export interface CombatState {
   pillars: PillarTargetState[];
   flaks: FlakPositionState[];
@@ -242,6 +275,11 @@ export interface CombatState {
   timeSec: number;
   nextEventId: number;
   lastEnemyShotPos: Vec3;
+  lastBombImpact: BombImpactFeedback | null;
+  lastBombImpactSeq: number;
+  pullUpWarningActive: boolean;
+  gunRecoveryVisibleSec: number;
+  gunRecoveryDismissed: boolean;
   stats: CombatStats;
 }
 
@@ -319,6 +357,10 @@ function createFighter(): EnemyFighterState {
   };
 }
 
+const GAP_START_S = sAtZ(RAIL_POINTS.bridgeGapStartZ);
+const GAP_STOP_S = sAtZ(RAIL_POINTS.bridgeGapStartZ - TRAIN_CONFIG.gapStopMargin);
+const GAP_CLEARANCE_EPS = 1e-3;
+
 function makeTrainCar(id: string, kind: 'loco' | 'boxcar', index: number, radius: number, health: number): TrainCarState {
   return {
     id,
@@ -334,6 +376,7 @@ function makeTrainCar(id: string, kind: 'loco' | 'boxcar', index: number, radius
     destroyed: false,
     destroyedAtSec: 0,
     destroyedPos: null,
+    lostInGap: false,
   };
 }
 
@@ -363,7 +406,7 @@ function createTrain(): TrainState {
 function layoutTrain(train: TrainState, snapPrev = false): void {
   const cfg = TRAIN_CONFIG;
   const place = (car: TrainCarState, s: number): void => {
-    if (car.destroyed) return;
+    if (car.destroyed || car.lostInGap) return;
     car.s = s;
     const pose = railPoseAt(s);
     car.pos.x = pose.x;
@@ -383,12 +426,64 @@ function layoutTrain(train: TrainState, snapPrev = false): void {
   train.headZ = train.loco.pos.z;
 }
 
-function liveTrainCarOnDeck(train: TrainState): boolean {
+export function trainCarHalfLength(car: Pick<TrainCarState, 'kind'>): number {
+  return car.kind === 'loco'
+    ? TRAIN_CONFIG.locoVisualHalfLength
+    : TRAIN_CONFIG.boxcarVisualHalfLength;
+}
+
+export function isTrainCarOverBridgeGap(z: number, halfLength: number): boolean {
+  return z + halfLength > RAIL_POINTS.bridgeGapStartZ && z - halfLength < RAIL_POINTS.bridgeGapEndZ;
+}
+
+export function syncTrainBridgeGap(combat: CombatState): void {
+  const train = combat.train;
+  if (train.escaped || !isBridgeDestroyed(combat)) return;
+
+  let newlyLostLive = false;
+  let anyLiveRemaining = false;
+  let maxSouthFrontS = -Infinity;
+
   for (const car of trainCars(train)) {
-    if (car.destroyed) continue;
-    if (car.pos.z >= RAIL_POINTS.deckStartZ && car.pos.z <= RAIL_POINTS.deckEndZ) return true;
+    const z = car.destroyed && car.destroyedPos ? car.destroyedPos.z : car.pos.z;
+    const half = trainCarHalfLength(car);
+    if (!car.lostInGap && isTrainCarOverBridgeGap(z, half)) {
+      car.lostInGap = true;
+      car.prevPos.x = car.pos.x;
+      car.prevPos.y = car.pos.y;
+      car.prevPos.z = car.pos.z;
+      if (!car.destroyed) newlyLostLive = true;
+      continue;
+    }
+    if (car.destroyed || car.lostInGap) continue;
+    if (isTrainCarOverBridgeGap(car.prevPos.z, half)) {
+      car.prevPos.x = car.pos.x;
+      car.prevPos.y = car.pos.y;
+      car.prevPos.z = car.pos.z;
+    }
+    anyLiveRemaining = true;
+    const frontS = car.s + half;
+    if (frontS <= GAP_START_S) {
+      maxSouthFrontS = Math.max(maxSouthFrontS, frontS);
+    }
   }
-  return false;
+
+  if (newlyLostLive) train.stopRequested = true;
+
+  if (!anyLiveRemaining) {
+    train.stopRequested = true;
+    train.speed = 0;
+    train.stopped = true;
+    return;
+  }
+
+  if (maxSouthFrontS > -Infinity && train.speed > 0) {
+    const baseDecel = TRAIN_CONFIG.speed / Math.max(0.05, TRAIN_CONFIG.brakeTimeSec);
+    const brakeDist = (train.speed * train.speed) / (2 * baseDecel);
+    if (GAP_STOP_S - maxSouthFrontS <= brakeDist) {
+      train.stopRequested = true;
+    }
+  }
 }
 
 function createTrucks(): TruckState[] {
@@ -453,6 +548,11 @@ export function createCombatState(): CombatState {
     timeSec: 0,
     nextEventId: 1,
     lastEnemyShotPos: { x: 0, y: 0, z: 0 },
+    lastBombImpact: null,
+    lastBombImpactSeq: 0,
+    pullUpWarningActive: false,
+    gunRecoveryVisibleSec: 0,
+    gunRecoveryDismissed: false,
     stats: createCombatStats(),
   };
 }
@@ -488,6 +588,11 @@ export function resetCombatState(combat: CombatState): void {
   combat.lastEnemyShotPos.x = 0;
   combat.lastEnemyShotPos.y = 0;
   combat.lastEnemyShotPos.z = 0;
+  combat.lastBombImpact = null;
+  combat.lastBombImpactSeq = 0;
+  combat.pullUpWarningActive = false;
+  combat.gunRecoveryVisibleSec = 0;
+  combat.gunRecoveryDismissed = false;
   combat.stats = createCombatStats();
 }
 
@@ -516,7 +621,15 @@ export function trainCars(train: TrainState): TrainCarState[] {
 }
 
 export function isTrainCarTargetable(train: TrainState, car: TrainCarState): boolean {
-  return !train.escaped && !car.destroyed;
+  return !train.escaped && !car.destroyed && !car.lostInGap;
+}
+
+export function isTrainCarRenderedLive(train: TrainState, car: TrainCarState): boolean {
+  return train.started && !car.destroyed && !car.lostInGap;
+}
+
+export function isTrainWreckVisible(train: TrainState, car: TrainCarState): boolean {
+  return train.started && car.destroyed && car.destroyedPos !== null && !car.lostInGap;
 }
 
 export function isLocomotiveDestroyed(combat: CombatState): boolean {
@@ -593,8 +706,8 @@ export function damagePillar(
   pillar.destroyedAtSec = combat.timeSec;
   pillar.destroyedBy = source;
   pushExplosion(combat, 'pillar', pillar.pos);
-  if (isBridgeDestroyed(combat) && liveTrainCarOnDeck(combat.train)) {
-    combat.train.stopRequested = true;
+  if (isBridgeDestroyed(combat)) {
+    syncTrainBridgeGap(combat);
   }
   return true;
 }
@@ -684,19 +797,57 @@ export function stepTrain(combat: CombatState, dt: number): void {
     car.prevPos.y = car.pos.y;
     car.prevPos.z = car.pos.z;
   }
-  if (train.stopRequested && train.speed > 0) {
-    const decel = TRAIN_CONFIG.speed / Math.max(0.05, TRAIN_CONFIG.brakeTimeSec);
-    train.speed = Math.max(0, train.speed - decel * dt);
-    if (train.speed < 1e-6) train.speed = 0;
+
+  const bridgeDown = isBridgeDestroyed(combat);
+  if (bridgeDown) syncTrainBridgeGap(combat);
+
+  let southFrontS = -Infinity;
+  if (bridgeDown) {
+    for (const car of trainCars(train)) {
+      if (car.destroyed || car.lostInGap) continue;
+      const frontS = car.s + trainCarHalfLength(car);
+      if (frontS <= GAP_START_S) southFrontS = Math.max(southFrontS, frontS);
+    }
   }
+
+  if (train.stopRequested && train.speed > 0) {
+    const baseDecel = TRAIN_CONFIG.speed / Math.max(0.05, TRAIN_CONFIG.brakeTimeSec);
+    let decel = baseDecel;
+    if (southFrontS > -Infinity) {
+      const distToCut = Math.max(0, GAP_START_S - GAP_CLEARANCE_EPS - southFrontS);
+      if (distToCut <= 0) {
+        train.speed = 0;
+      } else {
+        const neededDecel = (train.speed * train.speed) / (2 * distToCut);
+        if (neededDecel > decel) decel = neededDecel;
+      }
+    }
+    if (train.speed > 0) {
+      train.speed = Math.max(0, train.speed - decel * dt);
+      if (train.speed < 1e-6) train.speed = 0;
+    }
+  }
+
   if (train.speed <= 0) {
     train.speed = 0;
     train.stopped = train.stopRequested;
     layoutTrain(train);
     return;
   }
-  train.headS += train.speed * dt;
+
+  let stepS = train.speed * dt;
+  if (southFrontS > -Infinity) {
+    const maxStep = Math.max(0, GAP_START_S - GAP_CLEARANCE_EPS - southFrontS);
+    if (stepS >= maxStep) {
+      stepS = maxStep;
+      train.speed = 0;
+      train.stopRequested = true;
+      train.stopped = true;
+    }
+  }
+  train.headS += stepS;
   layoutTrain(train);
+  if (bridgeDown) syncTrainBridgeGap(combat);
   if (train.loco.pos.z >= TRAIN_CONFIG.escapeZ) {
     train.escaped = true;
   }
@@ -844,7 +995,7 @@ export function applyBlastDamage(
   }
   if (!combat.train.escaped) {
     for (const car of trainCars(combat.train)) {
-      if (car.destroyed) continue;
+      if (!isTrainCarTargetable(combat.train, car)) continue;
       const dmg = damageAt(car.pos);
       if (dmg > 0) {
         if (!apply) return true;
@@ -889,12 +1040,28 @@ export function getAimCandidates(
     }
   }
   if (!combat.train.escaped) {
+    const bridgeDown = isBridgeDestroyed(combat);
+    let maxSouthFrontS = -Infinity;
+    if (bridgeDown) {
+      for (const car of trainCars(combat.train)) {
+        if (!isTrainCarTargetable(combat.train, car)) continue;
+        const frontS = car.s + trainCarHalfLength(car);
+        if (frontS <= GAP_START_S) maxSouthFrontS = Math.max(maxSouthFrontS, frontS);
+      }
+    }
+    const southHeadroomS = maxSouthFrontS > -Infinity
+      ? Math.max(0, GAP_START_S - GAP_CLEARANCE_EPS - maxSouthFrontS)
+      : Infinity;
     for (const car of trainCars(combat.train)) {
-      if (car.destroyed) continue;
+      if (!isTrainCarTargetable(combat.train, car)) continue;
+      const half = trainCarHalfLength(car);
+      const maxS = bridgeDown && car.s + half <= GAP_START_S
+        ? car.s + southHeadroomS
+        : Infinity;
       out.push({
         id: `train:${car.id}`,
         pos: car.pos,
-        positionAt: (timeSec) => railPoseAt(car.s + combat.train.speed * timeSec),
+        positionAt: (timeSec) => railPoseAt(Math.min(car.s + combat.train.speed * timeSec, maxS)),
       });
     }
   }
@@ -981,7 +1148,7 @@ export function stepPlayerBullets(
     if (!combat.train.escaped) {
       for (let i = 0; i < combat.train.boxcars.length; i += 1) {
         const car = combat.train.boxcars[i]!;
-        if (car.destroyed) continue;
+        if (!isTrainCarTargetable(combat.train, car)) continue;
         const h = segmentSphereHit(p0, p1, car.pos, car.radius + bulletPad);
         if (h.hit && h.t < bestT) {
           bestT = h.t;
@@ -990,7 +1157,7 @@ export function stepPlayerBullets(
         }
       }
       const loco = combat.train.loco;
-      if (!loco.destroyed) {
+      if (isTrainCarTargetable(combat.train, loco)) {
         const h = segmentSphereHit(p0, p1, loco.pos, loco.radius + bulletPad);
         if (h.hit && h.t < bestT) {
           bestT = h.t;
@@ -1083,9 +1250,34 @@ function detonateBomb(combat: CombatState, pos: Vec3, touchMargin: number, playe
     if (!flak.hidden) continue;
     if (distVec3(pos, flak.pos) <= FLAK_CONFIG.revealStrikeRange) revealFlak(combat, flak);
   }
-  if (applyBlastDamage(combat, pos, cfg.blastRadius, cfg.maxDamage, cfg.minDamageRatio, 'bomb', touchMargin)) {
+  const pillarsDestroyedBefore = countDestroyedPillars(combat);
+  let pillarsHealthBefore = 0;
+  for (const pillar of combat.pillars) pillarsHealthBefore += pillar.health;
+  const anyTargetHit = applyBlastDamage(
+    combat,
+    pos,
+    cfg.blastRadius,
+    cfg.maxDamage,
+    cfg.minDamageRatio,
+    'bomb',
+    touchMargin,
+  );
+  if (anyTargetHit) {
     combat.stats.bombsHit += 1;
   }
+  const pillarsDestroyedAfter = countDestroyedPillars(combat);
+  let pillarsHealthAfter = 0;
+  for (const pillar of combat.pillars) pillarsHealthAfter += pillar.health;
+  const outcome: BombPillarOutcome =
+    pillarsDestroyedAfter > pillarsDestroyedBefore
+      ? 'destroyed'
+      : pillarsHealthAfter < pillarsHealthBefore
+        ? 'partial'
+        : anyTargetHit
+          ? 'secondary'
+          : 'miss';
+  combat.lastBombImpactSeq += 1;
+  combat.lastBombImpact = { outcome, timeSec: combat.timeSec, seq: combat.lastBombImpactSeq };
 }
 
 function deckContactT(p0: Vec3, p1: Vec3): number {
@@ -1137,7 +1329,7 @@ function bombContact(
   }
   if (!combat.train.escaped) {
     for (const car of trainCars(combat.train)) {
-      if (car.destroyed) continue;
+      if (!isTrainCarTargetable(combat.train, car)) continue;
       const h = segmentSphereHit(p0, p1, car.pos, car.radius + cfg.radius);
       if (h.hit && h.t < bestT) bestT = h.t;
     }

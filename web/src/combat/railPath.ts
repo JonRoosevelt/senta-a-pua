@@ -187,4 +187,6 @@ export const RAIL_POINTS = {
   straightNorthZ: 2926,
   deckStartZ: 2280,
   deckEndZ: 2620,
+  bridgeGapStartZ: BRIDGE_Z - 80,
+  bridgeGapEndZ: BRIDGE_Z + 80,
 } as const;

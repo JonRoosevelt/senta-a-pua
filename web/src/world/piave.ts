@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { RAIL_POINTS } from '../combat/railPath.ts';
+import { isBridgeDestroyed, type CombatState } from '../combat/targets.ts';
 import { WORLD_CONFIG } from '../core/config.ts';
 import type { AssetLoader } from '../render/assetLoader.ts';
 import { getSunDirectionTuple, LIGHTING_CONFIG, PALETTE } from '../render/palette.ts';
@@ -34,8 +36,8 @@ function disposeGroupResources(group: THREE.Object3D): void {
 export function createPiaveRiverAndBridge(
   assetLoader?: AssetLoader,
   sunDir?: THREE.Vector3,
-  onSpansLoaded?: (mesh: THREE.InstancedMesh) => void,
-): THREE.Group {
+  onSpansLoaded?: (mesh: THREE.InstancedMesh, include: (index: number) => boolean) => void,
+) {
   const group = new THREE.Group();
 
   const bridgePos = WORLD_CONFIG.landmarks.piaveBridgePos;
@@ -58,15 +60,29 @@ export function createPiaveRiverAndBridge(
     uFogNear: { value: LIGHTING_CONFIG.fogNear },
     uFogFar: { value: LIGHTING_CONFIG.fogFar },
     uBridgeX: { value: bridgePos.x },
+    uPierActive: { value: new THREE.Vector3(1, 1, 1) },
     uPierZ: { value: new THREE.Vector3(bridgePos.z - 80, bridgePos.z, bridgePos.z + 80) },
   };
   group.userData.riverUniforms = riverUniforms;
 
   group.add(createPiaveRiverRibbon(riverUniforms));
-  group.add(createPiaveRailwayBridge(assetLoader, onSpansLoaded));
-  group.add(createEndlessRailway());
+  let down = false;
+  const railway = createEndlessRailway();
+  const bridge = createPiaveRailwayBridge(assetLoader, mesh =>
+    onSpansLoaded?.(mesh, index => !down || index === 0 || index === 3));
+  group.add(bridge, railway);
 
-  return group;
+  return Object.assign(group, {
+    syncBridge(combat: CombatState) {
+      down = isBridgeDestroyed(combat);
+      railway.setBridgeDown(down);
+      bridge.setBridgeDown(down);
+      for (const pier of combat.pillars) {
+        riverUniforms.uPierActive.value.setComponent(pier.index, pier.destroyed ? 0 : 1);
+      }
+      return down;
+    },
+  });
 }
 
 export function updatePiaveWater(group: THREE.Group, simTimeSec: number): void {
@@ -90,6 +106,7 @@ interface RiverWaterUniforms {
   uFogNear: { value: number };
   uFogFar: { value: number };
   uBridgeX: { value: number };
+  uPierActive: { value: THREE.Vector3 };
   uPierZ: { value: THREE.Vector3 };
 }
 
@@ -432,6 +449,7 @@ function createPiaveRiverRibbon(riverUniforms: RiverWaterUniforms): THREE.Mesh {
       uniform float uFogFar;
       uniform float uBridgeX;
       uniform vec3 uPierZ;
+      uniform vec3 uPierActive;
 
       varying vec3 vWorldPos;
       varying vec3 vNormal;
@@ -547,8 +565,8 @@ function createPiaveRiverRibbon(riverUniforms: RiverWaterUniforms): THREE.Mesh {
         // Animated whitewater foam: downstream V-wakes strictly on main Piave bridge span + shoreline lapping.
         float bridgeWakeZone = (1.0 - isSecondary) * (1.0 - step(180.0, bridgeDist));
         float wake = max(
-          pierWake(vWorldPos.xz, uPierZ.x, uTime),
-          max(pierWake(vWorldPos.xz, uPierZ.y, uTime), pierWake(vWorldPos.xz, uPierZ.z, uTime))
+          uPierActive.x * pierWake(vWorldPos.xz, uPierZ.x, uTime),
+          max(uPierActive.y * pierWake(vWorldPos.xz, uPierZ.y, uTime), uPierActive.z * pierWake(vWorldPos.xz, uPierZ.z, uTime))
         ) * bridgeWakeZone;
         float lapWave = sin(uTime * 2.2 * flowSpeed + vWorldPos.x * 0.04 + edgeNoise * 12.0) * 0.5 + 0.5;
         float shoreFoamBand = smoothstep(0.38, 0.52, waterEdge) * (1.0 - smoothstep(0.54, 0.74, waterEdge));
@@ -603,18 +621,24 @@ function createPiaveRiverRibbon(riverUniforms: RiverWaterUniforms): THREE.Mesh {
   return mesh;
 }
 
-function createProxyBridgeSpans(deckY: number, deckWidth: number, spanLength: number): THREE.Group {
+function createProxyBridgeSpans(deckY: number, deckWidth: number, spanLength: number) {
   const spansGroup = new THREE.Group();
 
-  const deckGeo = new THREE.BoxGeometry(deckWidth, 2.2, spanLength);
+  const deckGeo = new THREE.BoxGeometry(deckWidth, 2.2, 1);
   const ironMat = new THREE.MeshStandardMaterial({
     color: PALETTE.ironBridge,
     roughness: 0.72,
     metalness: 0.32,
     flatShading: true,
   });
-  const deck = new THREE.Mesh(deckGeo, ironMat);
-  deck.position.set(0, deckY, 0);
+  const deck = new THREE.InstancedMesh(deckGeo, ironMat, 3);
+  const gap = RAIL_POINTS.bridgeGapEndZ - RAIL_POINTS.bridgeGapStartZ;
+  const end = (spanLength - gap) / 2;
+  for (const [i, side] of [-1, 1, 0].entries()) {
+    deck.setMatrixAt(i, new THREE.Matrix4().makeScale(1, 1, side ? end : gap)
+      .setPosition(0, deckY, side * (gap + end) / 2));
+  }
+  deck.computeBoundingSphere();
   spansGroup.add(deck);
 
   const beamTransforms: THREE.Matrix4[] = [];
@@ -647,11 +671,13 @@ function createProxyBridgeSpans(deckY: number, deckWidth: number, spanLength: nu
   };
 
   const bays = 6;
-  const spanStarts = [-160, -80, 0, 80];
+  const spanStarts = [-160, 80, -80, 0];
+  let endBeams = 0;
   const halfW = deckWidth * 0.5 - 0.6;
   const maxArchH = 18;
 
   for (const sStart of spanStarts) {
+    if (sStart === -80) endBeams = beamTransforms.length;
     const spanLen = 80;
     const archY = (i: number) => {
       const t = i / bays;
@@ -688,13 +714,19 @@ function createProxyBridgeSpans(deckY: number, deckWidth: number, spanLength: nu
   trussInstanced.instanceMatrix.needsUpdate = true;
   spansGroup.add(trussInstanced);
 
-  return spansGroup;
+  trussInstanced.computeBoundingSphere();
+  return Object.assign(spansGroup, {
+    setBridgeDown(down: boolean) {
+      deck.count = down ? 2 : 3;
+      trussInstanced.count = down ? endBeams : beamTransforms.length;
+    },
+  });
 }
 
 function createPiaveRailwayBridge(
   assetLoader?: AssetLoader,
   onSpansLoaded?: (mesh: THREE.InstancedMesh) => void,
-): THREE.Group {
+) {
   const bridge = new THREE.Group();
   const { x: bx, z: bz } = WORLD_CONFIG.landmarks.piaveBridgePos;
   bridge.position.set(bx, 0, bz);
@@ -780,5 +812,9 @@ function createPiaveRailwayBridge(
     );
   }
 
-  return bridge;
+  return Object.assign(bridge, {
+    setBridgeDown(down: boolean) {
+      if (proxySpans.parent) proxySpans.setBridgeDown(down);
+    },
+  });
 }

@@ -15,7 +15,7 @@ import { getChapter } from '../mission/chapter.ts';
 import { PROLOGUE_RADIO_LINES } from '../mission/prologueConfig.ts';
 import { MISSION_RULES } from '../mission/rules.ts';
 import { SUFFOLK_CONFIG } from '../mission/suffolkConfig.ts';
-import type { DebriefSummary, SegundaDebriefView, SegundaLaunchStatus } from '../mission/session.ts';
+import type { DebriefSummary, PiaveBriefing, SegundaDebriefView, SegundaLaunchStatus } from '../mission/session.ts';
 import { SEGUNDA_COPY, type SegundaLossCause } from '../mission/segundaSession.ts';
 import type { SuffolkDebriefView } from '../mission/suffolkSession.ts';
 import {
@@ -33,6 +33,7 @@ import {
   type FlashbackSlide,
 } from './briefingScript.ts';
 import type { HudOverlayData } from './hudData.ts';
+import { PiavePresentation, type PiaveScene } from './piavePresentation.ts';
 import './screens.css';
 
 const blast = PROLOGUE_RADIO_LINES.pro_hit_blind;
@@ -79,6 +80,8 @@ export interface ScreenCallbacks {
     onBlocked: () => void,
     onPlaying: () => void,
   ) => void;
+  onPauseBriefing?: (paused: boolean) => void;
+  onPiaveReturnEnd?: () => void;
   onStopBriefingAudio?: () => void;
   onRetryBriefingAudio?: (onPlaying: () => void) => void;
   onGetBriefingAudioTime?: () => number | null | 'pending';
@@ -102,6 +105,8 @@ export interface ScreenSyncExtras {
   segundaLaunchStatus?: SegundaLaunchStatus;
   segundaMemoryReplay?: boolean;
   replay?: boolean;
+  piaveBriefing?: PiaveBriefing;
+  piaveReturn?: boolean;
 }
 
 const SEGUNDA_LOSS_TEXT: Record<SegundaLossCause, string> = {
@@ -270,6 +275,8 @@ const SEGUNDA_CHECKPOINT_WRITE_WARNING = 'Não foi possível salvar o checkpoint
 
 export class AppScreens {
   private readonly callbacks: ScreenCallbacks;
+  readonly piave: PiavePresentation;
+  private piaveBriefing?: PiaveBriefing;
   private readonly screens: Record<ScreenName, HTMLDivElement>;
   private readonly continueBtn: HTMLButtonElement;
   private readonly noticeEl: HTMLDivElement;
@@ -488,6 +495,7 @@ export class AppScreens {
           </div>
           <div class="cutscene-controls">
             <button type="button" class="cutscene-ctrl-btn cutscene-ctrl-btn--audio" data-action="cutscene-retry-audio" data-role="cutscene-audio-prompt" hidden>TOQUE PARA OUVIR</button>
+            <button type="button" class="cutscene-ctrl-btn" data-action="piave-pause" hidden>PAUSAR</button>
             <button type="button" class="cutscene-ctrl-btn" data-action="toggle-sound" data-role="cutscene-sound">SOM: LIGADO</button>
             <button type="button" class="cutscene-ctrl-btn cutscene-ctrl-btn--skip" data-action="cutscene-skip">PULAR</button>
             <button type="button" class="cutscene-ctrl-btn mission-replay-back" data-action="back" data-role="mission-replay-back" hidden>MENU</button>
@@ -794,6 +802,7 @@ export class AppScreens {
     this.noticeEl = q<HTMLDivElement>(menu, '[data-role="notice"]');
     this.completeNoticeEl = q<HTMLDivElement>(menu, '[data-role="complete-notice"]');
     this.briefingCutsceneEl = q<HTMLDivElement>(briefing, '[data-role="briefing-cutscene"]');
+    this.piave = new PiavePresentation(this.briefingCutsceneEl, callbacks, resolvePublicUrl);
     this.briefingCardEl = q<HTMLDivElement>(briefing, '[data-role="briefing-card"]');
     this.briefingCardLaunchBtn = q<HTMLButtonElement>(this.briefingCardEl, '[data-action="launch"]');
     this.segundaMapEl = q<HTMLImageElement>(briefing, '[data-role="segunda-map"]');
@@ -888,7 +897,8 @@ export class AppScreens {
     });
 
     root.addEventListener('keydown', (event) => {
-      if (this.active === 'menu' && event.repeat && (event.key === 'Enter' || event.code === 'Space')) {
+      const requirePress = this.active === 'menu' || (this.active === 'debrief' && this.chapter === 'piave');
+      if (requirePress && event.repeat && (event.key === 'Enter' || event.code === 'Space')) {
         event.preventDefault();
       }
       if (event.key === 'Escape' && this.active === 'missions') {
@@ -923,7 +933,11 @@ export class AppScreens {
   }
 
   private handleAction(action: string, button: HTMLElement): void {
+    if (this.piave.scene !== null && !this.briefingCutsceneEl.contains(button)) return;
     switch (action) {
+      case 'piave-pause':
+        this.piave.togglePause();
+        break;
       case 'start':
         if (!this.isOpening()) return;
         this.dismissTitle();
@@ -992,7 +1006,7 @@ export class AppScreens {
         this.showBriefingSlide(0);
         break;
       case 'piave-continue':
-        this.callbacks.onPiaveContinue?.();
+        if (this.active === 'debrief' && this.chapter === 'piave') this.callbacks.onPiaveContinue?.();
         break;
       case 'retry':
         this.callbacks.onRetry();
@@ -1100,6 +1114,17 @@ export class AppScreens {
       return true;
     }
     if (this.active !== 'briefing') return false;
+    if (this.piave.scene === 'return') {
+      this.show(null);
+      this.lastKey = '';
+      this.callbacks.onPiaveReturnEnd?.();
+      this.debriefActionsEl.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true });
+      return true;
+    }
+    if (this.piave.scene === 'direct' || this.piave.scene === 'quiet') {
+      this.enterCutsceneSlide(0);
+      return true;
+    }
     if (this.chapter === 'segunda' && this.isCutsceneActive() && this.slideIndex === 0) {
       return this.advanceCutscene();
     }
@@ -1109,6 +1134,7 @@ export class AppScreens {
 
   private showBriefingCard(mapFailed = false): void {
     this.callbacks.onStopBriefingAudio?.();
+    this.piave.cancel();
     this.briefingMode = 'card';
     if (this.chapter === 'prologue') {
       this.cutsceneCaptionEl.textContent = '';
@@ -1136,7 +1162,7 @@ export class AppScreens {
     this.briefingCardEl.hidden = false;
     this.screens.briefing.classList.remove('is-cutscene');
     this.clearGamepadFocus();
-    if (this.chapter === 'segunda' || this.chapter === 'prologue' || this.replay) {
+    if (this.chapter !== 'suffolk' || this.replay) {
       this.briefingCardLaunchBtn.focus({ preventScroll: true });
     }
   }
@@ -1154,12 +1180,14 @@ export class AppScreens {
       return true;
     }
     if (!this.isCutsceneActive()) return false;
+    if (this.piave.scene !== null && typeof this.piave.scene !== 'number') return this.skipCutscene();
     if (this.cutsceneSlides[this.slideIndex]?.image === SUZZARA_MAP.image && !this.briefingCutsceneEl.dataset.target) return true;
     const lastIdx = this.cutsceneSlides.length - 1;
     if (this.slideIndex < lastIdx) {
       this.enterCutsceneSlide(this.slideIndex + 1);
       return true;
     }
+    if (this.chapter === 'piave' && !this.slideRevealShown) return this.skipCutscene();
     if (this.chapter === 'segunda') {
       this.showBriefingCard();
       return true;
@@ -1199,6 +1227,13 @@ export class AppScreens {
   }
 
   tickBriefing(dtSec: number): void {
+    if (this.piave.scene !== null) {
+      if (!this.slideRevealShown && this.piave.tick(Math.max(0, dtSec))) {
+        if (this.piave.scene === BRIEFING_SLIDES.length - 1) this.revealFinalSlideCallout();
+        else this.advanceCutscene(false);
+      }
+      return;
+    }
     if (this.diaryElapsedSec !== null) {
       const audioTime = this.callbacks.onGetBriefingAudioTime?.();
       if (audioTime === 'pending') {
@@ -1469,10 +1504,10 @@ export class AppScreens {
     if (nextAudio) this.callbacks.onPreloadBriefingAudio?.(resolvePublicUrl(nextAudio));
   }
 
-  private enterCutsceneSlide(index: number, apron = ''): void {
+  private enterCutsceneSlide(index: number, apron = '', scene: PiaveScene = index): void {
     const slide = this.cutsceneSlides[index];
     if (!slide) return;
-    this.preloadBriefingImages();
+    if (this.chapter !== 'piave') this.preloadBriefingImages();
 
     this.briefingMode = 'cutscene';
     this.slideIndex = index;
@@ -1503,7 +1538,7 @@ export class AppScreens {
     this.clearGamepadFocus();
 
     const active = this.cutscenePlates[this.activePlateSlot];
-    const opening = index === 0 && (this.chapter === 'suffolk' || this.chapter === 'piave');
+    const opening = index === 0 && this.chapter === 'suffolk';
     this.waitingForPlate = false;
     if (index === 0) {
       for (const plate of this.cutscenePlates) {
@@ -1515,7 +1550,14 @@ export class AppScreens {
         plate.removeAttribute('src');
       }
     }
-    if (target && active.getAttribute('src') === resolvePublicUrl(slide.image) && active.dataset.ready === 'true') {
+    const piave = this.chapter === 'piave';
+    q(this.briefingCutsceneEl, '[data-role="mission-replay-back"]').hidden = !this.replay || scene === 'return';
+    q(this.briefingCutsceneEl, '[data-action="piave-pause"]').hidden = !piave;
+    if (piave) {
+      q(this.briefingCutsceneEl, '.chapter-loading').hidden = true;
+      this.piave.start(scene, apron);
+      this.briefingCutsceneEl.dataset.slideId = typeof scene === 'number' ? slide.id : 'piave-' + scene;
+    } else if (target && active.getAttribute('src') === resolvePublicUrl(slide.image) && active.dataset.ready === 'true') {
       this.briefingCutsceneEl.dataset.target = target;
     } else if (target || active.getAttribute('src') !== resolvePublicUrl(slide.image) || index === 0) {
       const nextSlot: 0 | 1 = this.activePlateSlot === 0 ? 1 : 0;
@@ -1591,11 +1633,12 @@ export class AppScreens {
       this.cutsceneStampEl.classList.remove('cutscene-stamp--hero');
     }
 
-    this.cutsceneNextBtn.hidden = lastLaunchSlide;
+    this.cutsceneNextBtn.hidden = lastLaunchSlide || (piave && typeof scene !== 'number');
     this.cutsceneNextBtn.textContent = segunda && isLast ? 'CONTINUAR' : 'PRÓXIMO';
-    this.cutsceneLaunchBtn.hidden = !lastLaunchSlide || this.chapter === 'prologue';
+    this.cutsceneLaunchBtn.hidden = !lastLaunchSlide || this.chapter === 'prologue' || piave;
     this.cutscenePauseHintEl.hidden = this.cutsceneLaunchBtn.hidden;
 
+    if (piave) return;
     const initialCaption = this.waitingForPlate ? '' : getCaptionAtTime(slide, 0);
     this.lastCaptionText = initialCaption;
     this.cutsceneCaptionEl.textContent = initialCaption;
@@ -1650,8 +1693,9 @@ export class AppScreens {
   private revealFinalSlideCallout(): void {
     const slide = this.cutsceneSlides[this.cutsceneSlides.length - 1]!;
     this.slideRevealShown = true;
+    q(this.briefingCutsceneEl, '[data-action="piave-pause"]').hidden = true;
     this.briefingCutsceneEl.classList.add('is-final-reveal');
-    if (slide.stamp) {
+    if (slide.stamp && this.chapter !== 'piave') {
       this.cutsceneStampEl.textContent = slide.stamp;
       this.cutsceneStampEl.classList.add('cutscene-stamp--hero');
       this.cutsceneStampEl.hidden = false;
@@ -1732,12 +1776,13 @@ export class AppScreens {
     this.clearGamepadFocus();
   }
 
-  show(screen: ScreenName | null): void {
+  show(screen: ScreenName | null, piaveScene: PiaveScene = 0): void {
     if (this.active === screen) return;
     const prev = this.active;
     this.active = screen;
     this.clearGamepadFocus();
     if (prev === 'briefing' && screen !== 'briefing') {
+      this.piave.cancel();
       this.callbacks.onStopBriefingAudio?.();
       this.slideEndTailSec = null;
       this.screens.briefing.classList.remove('is-cutscene');
@@ -1757,20 +1802,21 @@ export class AppScreens {
     else if (!this.startButton.hidden) this.dismissTitle();
     if (screen === 'pause') {
       const pause = this.screens.pause;
+      const compact = window.matchMedia('(min-width: 540px) and (max-height: 420px)').matches;
       for (const button of pause.querySelectorAll<HTMLButtonElement>('[data-action="pause-details"]')) {
         const panel = pause.querySelector<HTMLElement>(`#${button.getAttribute('aria-controls')}`)!;
-        panel.hidden = panel.id !== 'pause-mission';
+        panel.hidden = compact || panel.id !== 'pause-mission';
         button.setAttribute('aria-expanded', String(!panel.hidden));
       }
       q<HTMLElement>(pause, '.pause-card').scrollTop = 0;
       q<HTMLButtonElement>(pause, '[data-action="resume"]').focus({ preventScroll: true });
     } else if (screen === 'briefing') {
       const apron = prev === 'flashback' && this.flashbackSlides[this.fbSlideIndex]?.id === 'flashback_06_suffolk';
-      const back = q<HTMLButtonElement>(this.screens.briefing, '[data-role="mission-replay-back"]');
-      back.hidden = !this.replay;
       if (this.cutsceneSlides.length) {
-        this.enterCutsceneSlide(0, apron ? this.flashbackPlates[this.fbActivePlateSlot].src : '');
-        if (prev === 'missions') this.cutsceneNextBtn.focus({ preventScroll: true });
+        const previous = prev === 'suffolk_debrief' ? q<HTMLImageElement>(this.screens.suffolk_debrief, '.suffolk-pencil').src
+          : apron ? this.flashbackPlates[this.fbActivePlateSlot].src : '';
+        this.enterCutsceneSlide(0, previous, piaveScene);
+        if (prev === 'missions' && !this.cutsceneNextBtn.hidden) this.cutsceneNextBtn.focus({ preventScroll: true });
       } else {
         this.skipCutscene();
       }
@@ -1906,6 +1952,7 @@ export class AppScreens {
     }
     const chapterChanged = !this.chapterViewApplied || chapter !== this.chapter;
     if (chapterChanged) {
+      this.piave.cancel();
       this.applyChapterView(chapter);
       this.chapterViewApplied = true;
     }
@@ -1917,13 +1964,18 @@ export class AppScreens {
       this.blastCaptionEl.textContent = caption;
       this.blastCaptionEl.hidden = !caption;
     }
+    const closing = chapter === 'piave' && screen === 'debrief' && summary?.outcome === 'debrief' &&
+      !state.player.isDead && (extras.piaveReturn || this.piave.scene === 'return');
+    const restoreFlight = state.mission.hasPendingRestore && state.mission.pendingCheckpointId !== 'piave_briefing';
+    const intro = extras.piaveBriefing?.intro ?? (restoreFlight ? 'orders' : 'quiet');
+    const piaveScene = closing ? 'return' : chapter === 'piave' && intro !== 'orders' ? intro : 0;
     const name: ScreenName | null = flashback
       ? 'flashback'
       : screen === 'mission' && state.mission.paused
         ? 'pause'
         : screen === 'menu'
           ? (this.active === 'missions' ? 'missions' : 'menu')
-          : screen === 'briefing'
+          : screen === 'briefing' || closing
             ? 'briefing'
             : screen === 'debrief' || screen === 'victory'
               ? chapter === 'suffolk'
@@ -1939,11 +1991,14 @@ export class AppScreens {
       this.lastKey = '';
       return;
     }
-    const restartBriefing = chapterChanged && name === 'briefing' && this.active === 'briefing';
+    const newPiave = chapter === 'piave' && screen === 'briefing' && this.piaveBriefing !== extras.piaveBriefing;
+    this.piaveBriefing = extras.piaveBriefing;
+    const restartBriefing = name === 'briefing' && this.active === 'briefing' &&
+      (chapterChanged || newPiave || (this.piave.scene === 'return' && !closing));
     const openingPause = name === 'pause' && this.active !== 'pause';
-    this.show(name);
+    this.show(name, piaveScene);
     const saveWarning = !this.replay && !state.mission.hasPendingRestore && state.mission.campaignStarted &&
-      state.save.lastWriteOk === false && (chapter === 'suffolk' || (chapter === 'piave' && name === 'briefing'))
+      state.save.lastWriteOk === false && (chapter === 'suffolk' || (chapter === 'piave' && screen === 'briefing'))
       ? 'Não foi possível salvar. ' + saveRecoveryText(state.save) : '';
     if (name === 'pause') {
       q<HTMLButtonElement>(this.screens.pause, '[data-action="review-segunda-memory"]').hidden =
@@ -1960,7 +2015,8 @@ export class AppScreens {
       }
     }
     if (restartBriefing) {
-      if (this.cutsceneSlides.length) this.enterCutsceneSlide(0);
+      this.piave.cancel();
+      if (this.cutsceneSlides.length) this.enterCutsceneSlide(0, '', piaveScene);
       else this.skipCutscene();
       this.lastKey = '';
     }
@@ -1983,8 +2039,9 @@ export class AppScreens {
       });
       const pauseKey = getControlHints(modeUi.mode, modeUi.brand).rows.find(({ action }) => action === 'Pausa')?.keys;
       const pauseHint = `Pausa para ver objetivos e controles (${pauseKey}).`;
-      this.briefingPauseHintEl.textContent = pauseHint;
-      this.cutscenePauseHintEl.textContent = pauseHint;
+      const instruction = chapter === 'piave' ? 'Destrua 2 dos 3 pilares e volte à pista.' : '';
+      this.briefingPauseHintEl.textContent = instruction ? instruction + ' ' + pauseHint : pauseHint;
+      this.cutscenePauseHintEl.textContent = instruction ? instruction + ` Pausa (${pauseKey}).` : pauseHint;
     } else if (name === 'flashback') this.updateFlashback(muted);
     else if (name === 'debrief') {
       if (chapter === 'segunda') this.updateSegundaDebrief(state, extras.segundaDebrief ?? null);
@@ -2074,7 +2131,7 @@ export class AppScreens {
       `A ponte ainda precisa de ${need} ${need === 1 ? 'pilar destruído' : 'pilares destruídos'} ` +
       `(${ordnance.intactPillars} intactos, ${ordnance.remainingPillarHealth} pontos de estrutura). ` +
       `Restam ${ordnance.ammoRemaining} cartuchos e ${ordnance.bombsRemaining} bombas — ` +
-      'insuficiente para concluir a missão. Volte ao último checkpoint ou reinicie a missão.';
+      'insuficiente para concluir a missão. Voltar ao último checkpoint viável devolve a munição e as bombas daquela etapa, ou reinicie a missão.';
     this.ordnanceTextEl.textContent = text;
   }
 
@@ -2433,8 +2490,14 @@ export class AppScreens {
     }
     const totalPilots = MISSION_RULES.failure.pilotsTotal;
     const remainingPilots = Math.max(0, Math.min(totalPilots, state.mission.pilotsRemaining));
+    const showCampaignPoints = !this.replay && state.mission.campaignStarted && summary.campaignPoints !== undefined;
+    const campaignSegment = showCampaignPoints
+      ? summary.campaignPoints!.previous !== undefined
+        ? ` · Campanha: ${summary.campaignPoints!.previous} → ${summary.campaignPoints!.current} pts`
+        : ` · Campanha: ${summary.campaignPoints!.current} pts`
+      : '';
     this.debriefPilotEl.textContent =
-      `Seu voo · Pilotos restantes: ${remainingPilots}/${totalPilots}`;
+      `Seu voo${campaignSegment} · Pilotos restantes: ${remainingPilots}/${totalPilots}`;
     const fiveStarHull = MISSION_RULES.rating.tiers.five.minIntegrityPct;
     const factors: Array<{
       label: string;
@@ -2476,10 +2539,16 @@ export class AppScreens {
           `<span class="debrief-factor-sub">${x.sub}</span></div>`,
       )
       .join('');
+    const pillarsTotal = summary.pillarsTotal ?? MISSION_RULES.victory.pillarsTotal;
+    const bridgeValue = summary.bridgeDestroyed
+      ? summary.pillarsDestroyed !== undefined
+        ? `Destruída (${summary.pillarsDestroyed}/${pillarsTotal} pilares)`
+        : 'Destruída'
+      : 'Operacional';
     const rows: Array<{ label: string; value: string; tone: 'good' | 'bad' | 'neutral' }> = [
       {
         label: 'Ponte ferroviária',
-        value: summary.bridgeDestroyed ? 'Destruída' : 'Operacional',
+        value: bridgeValue,
         tone: summary.bridgeDestroyed ? 'good' : 'bad',
       },
       {
@@ -2490,7 +2559,7 @@ export class AppScreens {
       {
         label: 'Locomotiva',
         value: summary.locomotiveDestroyed ? 'Destruída' : 'Intacta',
-        tone: summary.locomotiveDestroyed ? 'good' : 'bad',
+        tone: summary.locomotiveDestroyed ? 'good' : 'neutral',
       },
       {
         label: 'Vagões',
@@ -2511,11 +2580,6 @@ export class AppScreens {
         label: 'Aeronaves abatidas',
         value: String(summary.fightersDestroyed),
         tone: summary.fightersDestroyed > 0 ? 'good' : 'neutral',
-      },
-      {
-        label: 'Integridade do P-47',
-        value: `${summary.integrityPct}%`,
-        tone: summary.integrityPct >= fiveStarHull ? 'good' : 'bad',
       },
       {
         label: 'Tempo da missão',

@@ -1,6 +1,6 @@
 import { PROLOGUE_CONFIG } from './mission/prologueConfig.ts';
 import { SoundEngine } from './audio/soundEngine.ts';
-import { advancePiaveRadio } from './mission/missionFlow.ts';
+import { clearRadio } from './mission/missionFlow.ts';
 import { SEGUNDA_TRAIN, segundaCarPoseAt } from './combat/segundaTrain.ts';
 import { FixedTimestepClock } from './core/clock.ts';
 import {
@@ -30,7 +30,7 @@ import {
   createInitialGameState,
   type SimulationHooks,
 } from './core/state.ts';
-import { DEBUG_GATE, LAB_ACTIVE, PRIVATE_PREVIEW, SUFFOLK_GYM, SUZZARA_GYM } from './debug/gate.ts';
+import { DEBUG_GATE, LAB_ACTIVE, PIAVE_GYM, PRIVATE_PREVIEW, SUFFOLK_GYM, SUZZARA_GYM } from './debug/gate.ts';
 import type { DebugHandle } from './debug/install.ts';
 import { FlightArrival } from './ui/flightArrival.ts';
 import { getChapter } from './mission/chapter.ts';
@@ -68,12 +68,13 @@ import { MemoryStorage } from './save/storage.ts';
 
 async function boot(): Promise<void> {
   const params = new URLSearchParams(location.search);
-  if (LAB_ACTIVE && !SUZZARA_GYM && !SUFFOLK_GYM) {
+  if (LAB_ACTIVE && !SUZZARA_GYM && !SUFFOLK_GYM && !PIAVE_GYM) {
     return (await import('./debug/lab.ts')).startLab();
   }
   const suffolkExercise = SUFFOLK_GYM ? await import('./debug/suffolkGym.ts') : null;
   const suzzaraExercise = SUZZARA_GYM ? await import('./debug/suzzaraGym.ts') : null;
-  const exercise = suffolkExercise || suzzaraExercise;
+  const piaveExercise = PIAVE_GYM ? await import('./debug/piaveGym.ts') : null;
+  const exercise = suffolkExercise || suzzaraExercise || piaveExercise;
   const gymModule = DEBUG_GATE && params.get('debug') === '1' && params.get('gym') === '1'
     ? await import('./debug/gym.ts') : null;
   const mixer = gymModule ? gymModule.createMixer() : undefined;
@@ -110,7 +111,7 @@ async function boot(): Promise<void> {
     renderer.toneMappingExposure = next.exposure;
   });
   registerLiveTuningController(tuningController);
-  if (!suffolkExercise) void fetchRemoteLiveTuning('/api/tuning', 1800).then((remote) => {
+  if (!suffolkExercise && !piaveExercise) void fetchRemoteLiveTuning('/api/tuning', 1800).then((remote) => {
     if (remote) tuningController.apply(remote);
   });
   const spotter = new SpotterReconController();
@@ -133,11 +134,14 @@ async function boot(): Promise<void> {
       state.mission.invincible = reconSavedInvincible;
       reconSavedInvincible = null;
     }
+    session.suppressHeldInput();
+    touch?.syncThrottle();
   };
 
   const hud = new HudShell(hudRoot, {
     onPause: () => handlePauseToggle(),
     onSkipRecon: () => {
+      if (state.mission.paused) return;
       endReconIfActive();
       updateHud();
     },
@@ -486,6 +490,7 @@ async function boot(): Promise<void> {
         brand: activeBrand(),
         reconActive,
         reconProgress: spotter.getProgress(),
+        realDtSec,
       },
     );
     applyGuidance(overlay, session.combat.stats);
@@ -515,7 +520,7 @@ async function boot(): Promise<void> {
     sound.syncMemory(frame);
   });
 
-  const syncScreens = (): void => {
+  const syncScreens = (piaveReturn = false): void => {
     const chapter = getChapter(state);
     if (chapter !== radioChapter || state.mission.screen === 'menu' ||
         (chapter === 'segunda' && radioSegundaRevision !== session.segunda.revision)) {
@@ -544,6 +549,8 @@ async function boot(): Promise<void> {
     const ordnance =
       state.mission.screen === 'out_of_ordnance' ? session.getOrdnanceStatus() : null;
     screens.sync(state, session.getDebrief(), sound.isMuted, ordnance, inputModeUi(), {
+      piaveBriefing: session.piaveBriefing,
+      piaveReturn,
       prologueMiss: chapter === 'prologue' ? session.prologue.combat.missReason : undefined,
       flashbackActive: flashback,
       blastCue: session.prologue.isBlastPhase() && !radio?.waitSec
@@ -553,7 +560,7 @@ async function boot(): Promise<void> {
       segundaMemoryReplay: chapter === 'segunda' && memory.ready && state.mission.checkpointId !== 'segunda_takeoff',
       segundaLaunchStatus: chapter === 'segunda' && (state.mission.screen === 'briefing' || state.mission.screen === 'debrief')
         ? session.segundaLaunchStatus : undefined,
-      replay: session.isReplay || (!!suffolkExercise && state.mission.screen === 'debrief'),
+      replay: session.isReplay || (!!(suffolkExercise || piaveExercise) && state.mission.screen === 'debrief'),
       pauseDetails: state.mission.paused && latestOverlay
         ? {
             task: latestOverlay.task,
@@ -564,7 +571,7 @@ async function boot(): Promise<void> {
           }
         : undefined,
     });
-    sound.syncMusic(document.hidden || contextLost || screens.isOpening() ? null : state.mission,
+    sound.syncMusic(document.hidden || contextLost || screens.isOpening() || screens.piave.scene !== null ? null : state.mission,
       chapter === 'segunda' && (session.segunda.phase === 'intercept' || session.segunda.phase === 'braking'),
       screens.flashbackSlideId);
   };
@@ -671,9 +678,13 @@ async function boot(): Promise<void> {
       sound.handleEvents([{ type: 'ui_confirm' }]);
       sound.setBlastMuffle(false);
       canopyOil.reset();
+      if (piaveExercise) {
+        endReconIfActive();
+        spotter.resetForNewRun();
+      }
       const pending = state.mission.pendingCheckpointId;
       session.launchMission();
-      if (session.isPrologueChapter() || suffolkExercise) {
+      if (session.isPrologueChapter() || suffolkExercise || piaveExercise) {
         resetInputs();
         keyboard.waitForNeutralGamepad();
       }
@@ -773,6 +784,8 @@ async function boot(): Promise<void> {
       resetInputs();
       snapView();
     },
+    onPiaveReturnEnd: () => syncScreens(),
+    onPauseBriefing: paused => sound.setPaused(paused || state.mission.paused),
     onPreloadBriefingAudio: url => sound.preloadVoiceover(url),
     onPlayBriefingAudio: (url, onEnded, onBlocked, onPlaying) => {
       sound.playVoiceover(url, { onEnded, onBlocked, onPlaying });
@@ -797,7 +810,12 @@ async function boot(): Promise<void> {
     },
     onPiaveContinue: () => {
       sound.unlock();
-      if (session.advanceFromPiaveDebrief()) {
+      if (piaveExercise) {
+        session.returnToMenu();
+        endReconIfActive();
+        resetInputs();
+        snapView();
+      } else if (session.advanceFromPiaveDebrief()) {
         endReconIfActive();
         resetInputs();
         snapView();
@@ -821,6 +839,15 @@ async function boot(): Promise<void> {
       resetSuffolkWorldState();
       snapView();
       keyboard.waitForNeutralGamepad();
+    })
+    ?? piaveExercise?.installPiaveGym(session, screenCallbacks, () => {
+      endReconIfActive();
+      spotter.resetForNewRun();
+      sound.stopVoiceover();
+      sound.syncRadio(null);
+      resetInputs();
+      snapView();
+      keyboard.waitForNeutralGamepad();
     });
   gymModule?.bindVisibility(world.scene, camera);
   const gym = gymModule?.installGym(session, {
@@ -828,7 +855,8 @@ async function boot(): Promise<void> {
       resetInputs();
       touch?.syncThrottle();
       keyboard.waitForNeutralGamepad();
-      sound.setPaused(open || state.mission.paused || memory.paused);
+      screens.piave.suspend(open || document.hidden || contextLost);
+      sound.setPaused(open || state.mission.paused || memory.paused || screens.piave.paused);
     },
     snap: () => {
       memory.cancel();
@@ -854,7 +882,9 @@ async function boot(): Promise<void> {
     // Suppress Flak/collision damage during the 2.5 s Spotter Recon cut-in.
     state.mission.invincible = true;
     state.mission.reconActive = true;
+    clearRadio(session.flow);
     resetInputs();
+    session.suppressHeldInput();
     return true;
   };
 
@@ -900,6 +930,9 @@ async function boot(): Promise<void> {
       }
       const events = session.takeEvents();
       if (events.length > 0) sound.handleEvents(events);
+      if (events.some(event => event.type === 'mission_complete' && event.chapter === 'piave')) {
+        syncScreens(true);
+      }
       if (events.some((event) => event.type === 'mission_complete' && event.chapter === 'segunda')) {
         syncScreens();
         screens.playSegundaDiary();
@@ -959,7 +992,7 @@ async function boot(): Promise<void> {
       return;
     }
     if (debugSelectorOpen?.() ?? false) return;
-    if (spotter.isActive()) {
+    if (spotter.isActive() && !state.mission.paused && !ui.pause) {
       if (ui.cancel || ui.confirm) {
         endReconIfActive();
         updateHud();
@@ -967,7 +1000,8 @@ async function boot(): Promise<void> {
       return;
     }
     if (ui.pause) {
-      if (state.mission.screen === 'mission') {
+      if (screens.piave.scene !== null) screens.piave.togglePause();
+      else if (state.mission.screen === 'mission') {
         sound.unlock();
         handlePauseToggle();
       }
@@ -990,6 +1024,7 @@ async function boot(): Promise<void> {
   window.addEventListener('touchcancel', () => resetInputs());
   document.addEventListener('visibilitychange', () => {
     memory.suspend(document.hidden || contextLost || !!gym?.choosing);
+    screens.piave.suspend(document.hidden || contextLost || !!gym?.choosing);
     if (document.visibilityState === 'hidden') {
       sound.syncMusic(null);
       resetInputs();
@@ -1022,13 +1057,18 @@ async function boot(): Promise<void> {
       }
       return;
     }
-    if (event.repeat && (event.code === 'Enter' || event.code === 'Space') &&
+    if (screens.piave.scene !== null && event.code === 'KeyP') {
+      event.preventDefault();
+      if (!event.repeat) screens.piave.togglePause();
+      return;
+    }
+    if (event.repeat && (event.key === 'Enter' || event.code === 'Space') &&
         (screens.isCutsceneActive() || state.mission.screen === 'briefing')) {
       event.preventDefault();
       return;
     }
     if (screens.isCutsceneActive() && !event.repeat) {
-      if ((event.code === 'Space' || event.code === 'Enter') && !(event.target instanceof HTMLButtonElement)) {
+      if ((event.code === 'Space' || event.key === 'Enter') && !(event.target instanceof HTMLButtonElement)) {
         event.preventDefault();
         screens.advanceCutscene(true);
         return;
@@ -1039,7 +1079,7 @@ async function boot(): Promise<void> {
         return;
       }
     }
-    if (spotter.isActive() && (event.code === 'Space' || event.code === 'Escape') && !event.repeat) {
+    if (spotter.isActive() && !state.mission.paused && event.code === 'Space' && !event.repeat) {
       event.preventDefault();
       endReconIfActive();
       updateHud();
@@ -1110,12 +1150,14 @@ async function boot(): Promise<void> {
     contextLost = true;
     sound.syncMusic(null);
     memory.suspend(true);
+    screens.piave.suspend(true);
     sound.clearSegundaEffects();
     session.segunda.clearLook();
   });
   canvas.addEventListener('webglcontextrestored', () => {
     contextLost = false;
     memory.suspend(document.hidden);
+    screens.piave.suspend(document.hidden || !!gym?.choosing);
     handleViewportChange(true);
   });
 
@@ -1187,10 +1229,11 @@ async function boot(): Promise<void> {
     if (!wasInMemory && !paused && !(contextLost && session.isSegundaChapter() && session.segunda.defenses)) {
       if (state.mission.screen === 'mission' && spotter.isActive()) {
         spotter.step(realDtSec);
-        if (spotter.isActive()) advancePiaveRadio(session.flow, realDtSec);
         if (!spotter.isActive() && reconSavedInvincible !== null) {
           state.mission.invincible = reconSavedInvincible;
           reconSavedInvincible = null;
+          session.suppressHeldInput();
+          touch?.syncThrottle();
         }
       }
       state.mission.reconActive = state.mission.screen === 'mission' && spotter.isActive();
@@ -1245,8 +1288,10 @@ async function boot(): Promise<void> {
     syncPrologueWorldTargets();
     syncSuffolkWorldBindings();
 
-    buildWorldRenderState(state, alpha, renderState, session.combat.shakeIntensity);
-    syncAll(alpha, frameDt);
+    if (!paused || !spotter.isActive()) {
+      buildWorldRenderState(state, alpha, renderState, session.combat.shakeIntensity);
+      syncAll(alpha, frameDt);
+    }
     syncScreens();
     if (!gym?.choosing) screens.tickBriefing(realDtSec);
     updateHud(paused ? 0 : realDtSec);
@@ -1258,6 +1303,7 @@ async function boot(): Promise<void> {
       if (betweenScenes && !memory.active) canvas.style.opacity = '0';
     } else arrival.update(frameDt, paused || document.hidden || contextLost);
     sound.updateEngine({
+      diaryProp: screens.piave.prop,
       throttle: memory.power ?? state.player.throttle,
       speed: memory.speed ?? state.player.speed,
       onGround: state.player.isOnGround,

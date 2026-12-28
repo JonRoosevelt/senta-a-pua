@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 228" lang="pt-BR" role="img" aria-labelledby="piave-title piave-desc">
+  <title id="piave-title">Rota da Ponte do Piave</title>
+  <desc id="piave-desc">Decole da esquerda para a direita. Entre em formação e siga a curva da ferrovia até o rio Piave. A ponte tem quatro vãos. Destrua quaisquer dois dos três pilares para derrubá-la. Volte à pista e pouse.</desc>
+  <defs>
+    <pattern id="piave-grid" width="36" height="36" patternUnits="userSpaceOnUse">
+      <path d="M36 0H0V36" fill="none" stroke="#58492d" opacity=".18"/>
+    </pattern>
+    <path id="piave-river" d="M378.8 0C375.1 36 370.16 68.2 364.5 104.2S350.2 196 347.3 228"/>
+    <path id="piave-rail" d="M0 190H221.5C249 190 276.5 104.2 304 104.2H460"/>
+    <g id="piave-span" fill="none" stroke="#283733" stroke-width="3.5" stroke-linejoin="round">
+      <path d="M0 0V-16L8-24H44L52-16V0ZM4-15L13 0 26-24 39 0 48-15"/>
+    </g>
+    <path id="piave-return" d="M364.5 104.2H402C464 104.2 464 27 402 27H272C182 27 193 113 139 113"/>
+  </defs>
+  <rect width="720" height="228" fill="#ded3ac"/>
+  <path fill="#b0b17a" opacity=".7" d="M0 0H168L147 31 90 23 48 59 0 49ZM0 151L53 144 87 169 66 228H0ZM238 228L285 168 333 190 312 228ZM403 0H469V85L439 78ZM390 228L406 201 467 179V228Z"/>
+  <rect width="720" height="228" fill="url(#piave-grid)"/>
+  <g fill="none">
+    <use href="#piave-river" stroke="#fff1cd" stroke-width="39"/>
+    <use href="#piave-river" stroke="#c3b699" stroke-width="29"/>
+    <use href="#piave-river" stroke="#326477" stroke-width="21"/>
+    <use href="#piave-rail" stroke="#453930" stroke-width="14" stroke-dasharray="3 6"/>
+    <use href="#piave-rail" stroke="#292923" stroke-width="8"/>
+    <use href="#piave-rail" stroke="#ded3ac" stroke-width="3"/>
+    <path id="piave-outbound" d="M19.1 113H202.336H271Q287 104.2 304 104.2H364.5" stroke="#8f301f" stroke-width="5"/>
+    <use href="#piave-return" stroke="#fff1cd" stroke-width="9"/>
+    <use href="#piave-return" stroke="#8f301f" stroke-width="5" stroke-dasharray="11 6"/>
+  </g>
+  <path stroke="#453930" stroke-width="22" d="M18 113H106"/>
+  <path stroke="#fff2ce" stroke-width="3" stroke-dasharray="10 5" d="M21 113H103"/>
+  <path fill="#8f301f" d="M139 113l15-9v18zM259 113l-15-9v18zM302 27l16-9v18z"/>
+  <circle id="piave-formation" cx="202.336" cy="113" r="13" fill="#f3bf43" stroke="#493620" stroke-width="4"/>
+  <path id="piave-bridge" stroke="#283733" stroke-width="19" d="M346.9 104.2H382.1"/>
+  <path fill="none" stroke="#fff1cd" stroke-width="2.5" d="M347 110L356 98 364.5 110 373 98 382 110"/>
+  <circle cx="364.5" cy="104.2" r="25" fill="none" stroke="#8f301f" stroke-width="4"/>
+  <g fill="#292923" font-family="sans-serif" font-weight="bold" font-size="22" text-anchor="middle">
+    <text x="62" y="91">PISTA</text>
+    <text x="166" y="155">FORMAÇÃO</text>
+    <text x="146" y="220">FERROVIA</text>
+    <text x="290" y="62" fill="#8f301f">VOLTA</text>
+    <text x="411" y="169">PIAVE</text>
+    <rect x="464" y="7" width="249" height="214" rx="3" fill="#fff1cd" stroke="#493620" stroke-width="3"/>
+    <text x="588" y="39">PONTE DO PIAVE</text>
+    <path fill="#326477" d="M475 119Q505 113 537 119T598 119T654 119T702 119V138H475Z"/>
+    <path fill="#493620" d="M475 85H491V138H475ZM686 85H702V138H686Z"/>
+    <g transform="translate(484 84)">
+      <use href="#piave-span"/><use href="#piave-span" x="52"/><use href="#piave-span" x="104"/><use href="#piave-span" x="156"/>
+    </g>
+    <path stroke="#283733" stroke-width="6" d="M477 85H700"/>
+    <path fill="#493620" d="M529 88H543L546 133H526ZM581 88H595L598 133H578ZM633 88H647L650 133H630Z"/>
+    <g fill="#f3bf43" stroke="#493620" stroke-width="3">
+      <circle id="pillar_south" cx="536" cy="110" r="12"/>
+      <circle id="pillar_center" cx="588" cy="110" r="12"/>
+      <circle id="pillar_north" cx="640" cy="110" r="12"/>
+    </g>
+    <text x="588" y="173" fill="#8f301f">DESTRUA 2 DOS 3</text>
+    <text x="588" y="201">PILARES</text>
+  </g>
+</svg>

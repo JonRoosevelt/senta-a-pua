@@ -4,7 +4,7 @@ import './suzzaraGym.css';
 
 export function chapterGym(
   session: MissionSession,
-  chapter: 'suzzara' | 'suffolk',
+  chapter: 'suzzara' | 'suffolk' | 'piave',
   title: string,
   buttons: string,
   start: (entry: string) => void,

@@ -353,11 +353,13 @@ describe('Sprint 2 UI: chapter briefings (briefingScript -> AppScreens DOM)', ()
       'MISSÃO 01 · PONTE DO PIAVE',
     );
     expect(briefingEl.querySelectorAll('.cutscene-dot')).toHaveLength(4);
-    expect(briefingEl.querySelector<HTMLImageElement>('.cutscene-plate.is-active')!.src).toMatch(
-      /\/briefing\/slide_01_briefing_room\.webp$/,
-    );
-    briefingEl.querySelector('.cutscene-plate.is-active')!.dispatchEvent(new Event('load'));
+    expect(screens.piave.scene).toBe('quiet');
+    screens.skipCutscene();
+    const room = briefingEl.querySelector<HTMLImageElement>('[data-frame="room"]')!;
+    expect(room.src).toMatch(/\/briefing\/slide_01_briefing_room\.webp$/);
+    room.dispatchEvent(new Event('load'));
     await Promise.resolve();
+    screens.tickBriefing(0);
     expect(played[played.length - 1]).toMatch(/\/audio\/briefing\/slide_01\.mp3$/);
     // Skipping Piave restores the original ORDEM DE OPERAÇÃO card copy (not the prologue card).
     briefingEl.querySelector<HTMLButtonElement>('[data-action="cutscene-skip"]')!.click();

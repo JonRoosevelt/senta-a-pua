@@ -1,4 +1,6 @@
 export const RADIO_AUDIO_MANIFEST: Readonly<Record<string, string>> = {
+  piave_rumo: '/audio/piave/controle-rumo.mp3',
+  piave_caca: '/audio/piave/ala3-caca.mp3',
   takeoff: '/audio/radio/takeoff.mp3',
   form_up: '/audio/radio/form_up.mp3',
   navigate: '/audio/radio/navigate.mp3',

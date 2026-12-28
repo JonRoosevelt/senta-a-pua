@@ -5,6 +5,7 @@ import type { SegundaDefenseId } from '../combat/segundaDefense.ts';
 import {
   countDestroyedBoxcars,
   countDestroyedFlaks,
+  countDestroyedPillars,
   countDestroyedTrucks,
   countEscapedTrucks,
   countKilledFighters,
@@ -78,6 +79,7 @@ import {
   MISSION_ID_PROLOGUE,
   MISSION_ID_SEGUNDA,
   MISSION_ID_SUFFOLK,
+  PIAVE_BRIDGE_OBJECTIVE,
   SEGUNDA_EXIT_OBJECTIVE,
   type ChapterId,
 } from './catalog.ts';
@@ -106,7 +108,7 @@ import {
   showBanner,
   showPilotLost,
   stepMissionFlow,
-  useSpotterRadio,
+  PIAVE_RADIO,
   type MissionFlowState,
 } from './missionFlow.ts';
 import {
@@ -143,9 +145,15 @@ export interface CheckpointHudView {
   revision: number;
 }
 
+export interface PiaveBriefing {
+  intro: 'direct' | 'quiet' | 'orders';
+}
+
 export interface DebriefSummary {
   outcome: 'debrief' | 'game_over';
   bridgeDestroyed: boolean;
+  pillarsDestroyed?: number;
+  pillarsTotal?: number;
   locomotiveDestroyed: boolean;
   boxcarsDestroyed: number;
   boxcarsTotal: number;
@@ -162,6 +170,7 @@ export interface DebriefSummary {
   pilotName: string;
   pilotsLost: number;
   score: number;
+  campaignPoints?: { current: number; previous?: number };
   rating: MissionRatingResult;
   telemetry: CombatTelemetry;
   state: MissionState;
@@ -270,7 +279,9 @@ export class MissionSession {
   private lastRadioSerial = 0;
   private savedProgressSignature = '';
   private piaveFinalSaved = false;
+  private piavePointAwardedThisRun: { before: number; after: number } | null = null;
   piaveRunwaySpawnRevision = 0;
+  piaveBriefing: PiaveBriefing = { intro: 'quiet' };
 
   constructor(state: GameState, options: MissionSessionOptions = {}) {
     this.state = state;
@@ -297,18 +308,40 @@ export class MissionSession {
 
   // ----- events (audio/HUD feedback) -----
 
-  private suppressHeldInput(): void {
+  suppressHeldInput(): void {
     this.fireLatch = false;
     this.bombLatch = false;
     this.segunda.suppressHeldInput();
+  }
+
+  private awardPiaveBridgeCredit(): boolean {
+    const m = this.state.mission;
+    const before = m.score;
+    if (!reportObjective(this.state, 'bridge_pillar')) return false;
+    if (m.campaignStarted && !this.isReplay) {
+      this.piavePointAwardedThisRun = { before, after: m.score };
+    }
+    return true;
   }
 
   private captureProgress(): SaveProgressV1 {
     return captureMissionProgress(this.combat, this.flow.state);
   }
 
+  private progressStateSignature(progress: SaveProgressV1): string {
+    const credited = this.state.mission.objectives.completed.includes(PIAVE_BRIDGE_OBJECTIVE) ? 1 : 0;
+    return `${progressSignature(progress)}|${credited}`;
+  }
+
   private markProgressSaved(): void {
-    this.savedProgressSignature = progressSignature(this.captureProgress());
+    this.savedProgressSignature = this.progressStateSignature(this.captureProgress());
+  }
+
+  private unwindPiaveBridgeCredit(
+    hasCredit = this.state.mission.objectives.completed.includes(PIAVE_BRIDGE_OBJECTIVE),
+  ): void {
+    if (hasCredit) this.state.mission.score = Math.max(0, this.state.mission.score - 1);
+    this.piavePointAwardedThisRun = null;
   }
 
   private canResumePiave(): boolean {
@@ -351,6 +384,7 @@ export class MissionSession {
       });
       return true;
     }
+    this.unwindPiaveBridgeCredit();
     initObjectives(this.state);
     this.launchFallbackTakeoffWithCheckpointBanner();
     return true;
@@ -387,9 +421,11 @@ export class MissionSession {
   /** Programmatic New Game defaults to Piave direct-run; the menu calls newCampaign() (Prologue). */
   newGame(chapter: ChapterId = MISSION_ID_PIAVE): void {
     this.campaignBeforeReplay = null;
+    this.piavePointAwardedThisRun = null;
     this.suppressHeldInput();
     this.prologue.active = false;
     this.suffolk.active = false;
+    this.piaveBriefing = { intro: chapter === MISSION_ID_PIAVE ? 'direct' : 'quiet' };
     startNewGame(this.state, this.save, chapter);
     clearPendingCheckpoint(this.state);
     this.state.mission.paused = false;
@@ -417,6 +453,7 @@ export class MissionSession {
 
   private prepareChapterReplay(chapter: ChapterId, fromPicker = false): void {
     const m = this.state.mission;
+    this.piaveBriefing = { intro: fromPicker ? 'direct' : 'orders' };
     this.campaignBeforeReplay ??= { chapter: getChapter(this.state), mission: { ...m }, fromPicker };
     this.suppressHeldInput();
     this.prologue.active = false;
@@ -426,6 +463,7 @@ export class MissionSession {
     this.pendingBoundaryAbort = false;
     this.boundarySnapshot = null;
     this.piaveCheckpoint = null;
+    this.piavePointAwardedThisRun = null;
     this.respawnTimerSec = 0;
     startCampaign(this.state, chapter);
     m.campaignStarted = false;
@@ -456,8 +494,10 @@ export class MissionSession {
       return false;
     }
     this.campaignBeforeReplay = null;
+    this.piavePointAwardedThisRun = null;
     refreshSaveRuntime(this.state, this.save, !this.previewMissions);
     this.state.mission.paused = false;
+    this.piaveBriefing = { intro: snapshot.checkpoint_id === 'piave_briefing' ? 'quiet' : 'orders' };
     if (snapshot.mission_id === MISSION_ID_SUFFOLK) this.state.save.lastWriteOk = null;
     if (snapshot.mission_id === MISSION_ID_SUFFOLK && snapshot.checkpoint_id === 'suffolk_takeoff' &&
         snapshot.progress?.phase === 'SUFFOLK_FINAL') {
@@ -614,6 +654,7 @@ export class MissionSession {
     }
     this.prologue.active = false;
     this.suffolk.active = false;
+    this.piaveBriefing = { intro: 'orders' };
     startCampaign(this.state, chapter);
     refreshSaveRuntime(this.state, this.save, !this.previewMissions);
     this.state.mission.screen = 'briefing';
@@ -701,6 +742,7 @@ export class MissionSession {
       return true;
     }
     const m = this.state.mission;
+    this.piaveBriefing = { intro: 'quiet' };
     m.state = 'PIAVE_BRIEFING';
     m.stateLabel = getStateLabel('PIAVE_BRIEFING');
     m.checkpointId = 'piave_briefing';
@@ -988,12 +1030,13 @@ export class MissionSession {
   private cleanStartFromTakeoff(): void {
     const m = this.state.mission;
     this.piaveCheckpoint = null;
+    this.unwindPiaveBridgeCredit();
     startMission(this.state);
     const def = CheckpointRegistry.getById('takeoff')!;
     this.applyCheckpoint(def, null, { showBanner: false, clearRadio: true });
     m.screen = 'mission';
     showBanner(this.flow, BANNER_MISSION_START.title, BANNER_MISSION_START.text);
-    playRadio(this.flow, RADIO_LINES.takeoff);
+    playRadio(this.flow, PIAVE_RADIO.runway);
     if (m.campaignStarted || this.isReplay) {
       this.persistCheckpoint('takeoff');
     }
@@ -1016,7 +1059,7 @@ export class MissionSession {
 
   private persistCheckpoint(id: CheckpointId): boolean {
     const progress = this.captureProgress();
-    this.savedProgressSignature = progressSignature(progress);
+    this.savedProgressSignature = this.progressStateSignature(progress);
     if (!this.canResumePiave()) {
       return false;
     }
@@ -1030,7 +1073,7 @@ export class MissionSession {
   private persistProgress(): boolean {
     const m = this.state.mission;
     const progress = this.captureProgress();
-    this.savedProgressSignature = progressSignature(progress);
+    this.savedProgressSignature = this.progressStateSignature(progress);
     if (!m.campaignStarted && !this.isReplay) return false;
     if (!this.canResumePiave()) {
       return false;
@@ -1046,7 +1089,7 @@ export class MissionSession {
     const m = this.state.mission;
     if ((!m.campaignStarted && !this.isReplay) || m.screen !== 'mission' || this.state.player.isDead) return;
     const progress = this.captureProgress();
-    if (progressSignature(progress) === this.savedProgressSignature) return;
+    if (this.progressStateSignature(progress) === this.savedProgressSignature) return;
     this.persistProgress();
   }
 
@@ -1162,9 +1205,16 @@ export class MissionSession {
     if (phase === 'RETURN_TO_BASE') this.configurePiaveFinal();
     snapshotPlayerPrevious(player);
 
+    const hadBridgeCredit = m.objectives.completed.includes(PIAVE_BRIDGE_OBJECTIVE);
+    let scoreHasBridgeCredit = hadBridgeCredit;
     if (def.restoreFlags.objectives && snapshot) {
       restoreObjectives(state, snapshot.objectives);
-      if (this.isReplay || options.restoreScore) m.score = snapshot.campaign.score;
+      const snapshotHasBridgeCredit = m.objectives.completed.includes(PIAVE_BRIDGE_OBJECTIVE);
+      if (this.isReplay || options.restoreScore || hadBridgeCredit !== snapshotHasBridgeCredit) {
+        m.score = snapshot.campaign.score;
+        scoreHasBridgeCredit = snapshotHasBridgeCredit;
+      }
+      if (!snapshotHasBridgeCredit) this.piavePointAwardedThisRun = null;
     }
     if (progress) applyMissionProgress(this.combat, progress, phase);
     restoreLoadout(snapshot?.flags.loadout, player, this.combat, this.combat.pillars, TARGETS_CONFIG.pillarHealth);
@@ -1175,16 +1225,13 @@ export class MissionSession {
     this.flow.stateTimerSec = 0;
     this.flow.missionElapsedSec = 0;
     const ord = phaseOrdinal(phase);
-    this.flow.firstHitCuePlayed =
-      this.combat.pillars.some((p) => p.health < p.maxHealth) ||
-      this.combat.train.started && this.combat.train.loco.health < this.combat.train.loco.maxHealth ||
-      (progress?.destroyed.train.length ?? 0) > 0;
+    this.flow.firstHitCuePlayed = countDestroyedPillars(this.combat) >= 1;
     this.flow.flakCuePlayed = countDestroyedFlaks(this.combat) >= MISSION_FLOW_CONFIG.flakTotal;
+    this.flow.fighterAnnounced = this.combat.fighter.active;
     this.flow.fighterCuePlayed = Boolean(progress?.destroyed.fighter);
     this.flow.trucksCuePlayed = this.combat.trucksStarted;
     this.flow.reconSmokeCuePlayed = ord > phaseOrdinal('NAVIGATE');
     this.flow.reconFlakCuePlayed = ord > phaseOrdinal('TARGET_RUN');
-    this.flow.wingTargetCuePlayed = ord > phaseOrdinal('TARGET_RUN');
     restoreDiscovery(this.flow, this.combat, phase);
     this.flow.wingFlakCuePlayed = this.flow.discovered.flak;
     applyMissionState(state, phase);
@@ -1203,6 +1250,7 @@ export class MissionSession {
     this.suppressHeldInput();
     if (snapshot && !this.canResumePiave()) {
       this.piaveCheckpoint = null;
+      this.unwindPiaveBridgeCredit(scoreHasBridgeCredit);
       initObjectives(state);
       this.launchFallbackTakeoffWithCheckpointBanner();
       return;
@@ -1227,6 +1275,9 @@ export class MissionSession {
     this.combat.attackStarted = false;
     this.combat.shakeIntensity = 0;
     this.combat.hitMarkerSec = 0;
+    this.combat.lastBombImpact = null;
+    this.combat.pullUpWarningActive = false;
+    this.combat.gunRecoveryDismissed = true;
     if (this.combat.fighter.alive) this.combat.fighter.active = false;
   }
 
@@ -1254,8 +1305,7 @@ export class MissionSession {
     m.outOfBounds = false;
     m.outOfBoundsCountdownSec = OPERATIONS_BOUNDS.countdownSec;
     m.returnHeadingDeg = 0;
-    const queuedWarning = this.flow.queuedRadio.findIndex(({ id }) => id === RADIO_LINES.outOfBounds.id);
-    if (queuedWarning >= 0) this.flow.queuedRadio.splice(queuedWarning, 1);
+    if (this.flow.radio?.id === RADIO_LINES.outOfBounds.id) clearRadio(this.flow);
   }
 
   private updateOutOfBounds(dt: number): boolean {
@@ -1308,6 +1358,8 @@ export class MissionSession {
     const mm = Math.floor(sec / 60);
     const ss = Math.floor(sec % 60);
     const bridgeDestroyed = isBridgeDestroyed(this.combat);
+    const pillarsDestroyed = countDestroyedPillars(this.combat);
+    const pillarsTotal = TARGETS_CONFIG.pillarOffsetsZ.length;
     const locomotiveDestroyed = isLocomotiveDestroyed(this.combat);
     const boxcarsDestroyed = countDestroyedBoxcars(this.combat);
     const flaksDestroyed = countDestroyedFlaks(this.combat);
@@ -1315,6 +1367,11 @@ export class MissionSession {
     const fightersDestroyed = countKilledFighters(this.combat);
     const integrityPct = Math.round((player.health / player.maxHealth) * 100);
     const telemetry = getCombatTelemetry(this.combat, player);
+    const campaignPoints = m.campaignStarted && !this.isReplay
+      ? (this.piavePointAwardedThisRun && this.piavePointAwardedThisRun.after === m.score
+        ? { current: m.score, previous: this.piavePointAwardedThisRun.before }
+        : { current: m.score })
+      : undefined;
     const rating = computeMissionRating({
       outcome,
       bridgeDestroyed,
@@ -1334,6 +1391,8 @@ export class MissionSession {
     return {
       outcome,
       bridgeDestroyed,
+      pillarsDestroyed,
+      pillarsTotal,
       locomotiveDestroyed,
       boxcarsDestroyed,
       boxcarsTotal: TRAIN_CONFIG.boxcarCount,
@@ -1350,6 +1409,7 @@ export class MissionSession {
       pilotName: getCurrentPilot(this.state),
       pilotsLost: m.pilotsLostThisMission,
       score: m.score,
+      campaignPoints,
       rating,
       telemetry,
       state: m.state,
@@ -1485,9 +1545,8 @@ export class MissionSession {
       startTrucks(this.combat, samplePoValleyHeight);
     }
 
-    if (!player.isDead) {
-      const north = this.combat.pillars.find((p) => p.id === 'pillar_north');
-      if (north && north.destroyed) reportObjective(state, 'bridge_pillar');
+    if (!player.isDead && isBridgeDestroyed(this.combat)) {
+      this.awardPiaveBridgeCredit();
     }
 
     const flowResult = stepMissionFlow(this.flow, state, this.combat, dt);
@@ -1500,7 +1559,7 @@ export class MissionSession {
       this.checkOrdnanceDepleted();
     }
     if (flowResult.transition === 'SUPPRESS_DEFENSES' && m.screen === 'mission' &&
-        !player.isDead && startSpotterRecon?.()) useSpotterRadio(this.flow);
+        !player.isDead) startSpotterRecon?.();
     this.collectStepEvents(eventIdBefore);
   }
 
@@ -1530,6 +1589,12 @@ export class MissionSession {
 
   private onFlowTransition(next: MissionState): void {
     const m = this.state.mission;
+    this.combat.lastBombImpact = null;
+    if (this.combat.gunRecoveryVisibleSec > 0) this.combat.gunRecoveryDismissed = true;
+    if (phaseOrdinal(next) >= phaseOrdinal('GERMAN_RESPONSE')) {
+      this.combat.pullUpWarningActive = false;
+      this.combat.gunRecoveryDismissed = true;
+    }
     if (next === 'RETURN_TO_BASE') {
       this.flow.runwayReturn = { phase: 'final', circuitLeg: 0 };
       this.clearPiaveReturnThreats();
@@ -1552,13 +1617,14 @@ export class MissionSession {
 
   private finishMission(): void {
     const m = this.state.mission;
+    if (isBridgeDestroyed(this.combat)) this.awardPiaveBridgeCredit();
     completeMission(this.state);
     clearRadio(this.flow);
     this.debrief = this.buildDebrief('debrief');
     m.paused = false;
     m.screen = 'debrief';
     this.suppressHeldInput();
-    this.emit({ type: 'mission_complete' });
+    this.emit({ type: 'mission_complete', chapter: MISSION_ID_PIAVE });
     this.unlockAfterReplay(MISSION_ID_PIAVE);
     if (m.campaignStarted) {
       persistMissionComplete(this.state, this.save, this.captureProgress());
@@ -1601,7 +1667,7 @@ export class MissionSession {
     }
     if (this.flow.radioSerial > this.lastRadioSerial) {
       this.lastRadioSerial = this.flow.radioSerial;
-      this.emit({ type: 'radio', id: this.flow.radio?.id ?? '', serial: this.flow.radioSerial });
+      if (this.flow.radio) this.emit({ type: 'radio', id: this.flow.radio.id, serial: this.flow.radioSerial });
     }
   }
 
@@ -1769,13 +1835,14 @@ export class MissionSession {
       );
     }
     clearProjectiles(this.combat);
+    clearRadio(this.flow);
     snapshotPlayerPrevious(player);
     this.respawnTimerSec = 0;
     this.suppressHeldInput();
   }
 
   // F9 selector / __qa.jumpToCheckpoint: in-memory only. Never writes save, never touches
-  // deaths, campaign, pending restore, or mission objectives; radio queue stays as-is.
+  // deaths, campaign, pending restore, or mission objectives.
   jumpToCheckpoint(id: string): boolean {
     const m = this.state.mission;
     if (m.screen !== 'mission' || this.state.player.isDead || this.isSegundaChapter()) return false;
@@ -1803,16 +1870,17 @@ export class MissionSession {
     snapshotPlayerPrevious(player);
     this.respawnTimerSec = 0;
 
+    clearRadio(this.flow);
     this.flow.state = def.state;
     this.flow.stateTimerSec = 0;
     this.flow.missionElapsedSec = 0;
     this.flow.firstHitCuePlayed = false;
     this.flow.flakCuePlayed = false;
+    this.flow.fighterAnnounced = false;
     this.flow.fighterCuePlayed = false;
     this.flow.trucksCuePlayed = false;
     this.flow.reconSmokeCuePlayed = false;
     this.flow.reconFlakCuePlayed = false;
-    this.flow.wingTargetCuePlayed = false;
     this.flow.wingFlakCuePlayed = false;
     resetDiscovery(this.flow);
     clearPilotLost(this.flow);

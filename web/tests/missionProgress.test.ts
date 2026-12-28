@@ -363,7 +363,7 @@ describe('Mission progress persistence (Wave 4a)', () => {
     }
   });
 
-  it('rewinds the unsaved north pillar credit and retains the last winnable checkpoint', () => {
+  it('gives zero credit for a lone north pillar and retains the last winnable checkpoint', () => {
     const { state, session, storage, mgr } = makeSession();
     launchNewGame(session);
     state.mission.invincible = true;
@@ -381,6 +381,7 @@ describe('Mission progress persistence (Wave 4a)', () => {
     const bytes = storage.dump();
     const writes = state.save.writeCount;
     const north = () => session.combat.pillars.find(({ id }) => id === 'pillar_north')!;
+    const south = () => session.combat.pillars.find(({ id }) => id === 'pillar_south')!;
     const { pilotIndex, pilotsRemaining, deadPilots, pilotsLostThisMission, deathsAtCheckpoint } = state.mission;
     expect(pilotIndex).toBe(1);
     expect(deadPilots).toHaveLength(1);
@@ -394,7 +395,8 @@ describe('Mission progress persistence (Wave 4a)', () => {
     session.step(FIXED_DT, makeInput());
 
     expect(state.mission.screen).toBe('out_of_ordnance');
-    expect(state.mission.score).toBe(5);
+    expect(state.mission.score).toBe(4);
+    expect(state.mission.objectives.completed).toEqual([]);
     expect(storage.dump()).toEqual(bytes);
 
     expect(session.returnToCheckpointFromOutOfOrdnance()).toBe(true);
@@ -417,11 +419,14 @@ describe('Mission progress persistence (Wave 4a)', () => {
 
     damagePillar(session.combat, north(), north().maxHealth, 'bomb');
     session.step(FIXED_DT, makeInput());
+    expect(state.mission.score).toBe(4);
+    damagePillar(session.combat, south(), south().maxHealth, 'bomb');
+    session.step(FIXED_DT, makeInput());
     expect(state.mission.score).toBe(5);
     expect(mgr.loadSave()).toMatchObject({
       campaign: { score: 5, pilot_index: pilotIndex, dead_pilots: deadPilots },
       deaths_at_checkpoint: deathsAtCheckpoint,
-      progress: { destroyed: { flaks: ['flak_south'], pillars: ['pillar_north'] } },
+      progress: { destroyed: { flaks: ['flak_south'], pillars: ['pillar_north', 'pillar_south'] } },
     });
   });
 

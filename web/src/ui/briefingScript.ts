@@ -40,6 +40,13 @@ export const BRIEFING_SLIDE_IDS = [
 
 export type BriefingSlideId = (typeof BRIEFING_SLIDE_IDS)[number];
 
+const stillPose = { scale: 1, translateXPct: 0, translateYPct: 0 };
+const piaveChart = {
+  image: '/briefing/piave/route.svg',
+  imageAlt: 'Decole da esquerda para a direita. Entre em formação e siga a curva da ferrovia até o rio Piave. A ponte tem quatro vãos. Destrua quaisquer dois dos três pilares para derrubá-la. Volte à pista e pouse.',
+  kenBurns: { from: stillPose, to: stillPose },
+};
+
 export const BRIEFING_SLIDES: ReadonlyArray<BriefingSlide> = [
   {
     id: 'slide_01_briefing_room',
@@ -66,14 +73,10 @@ export const BRIEFING_SLIDES: ReadonlyArray<BriefingSlide> = [
   },
   {
     id: 'slide_02_po_valley_fog',
-    image: '/briefing/slide_02_po_valley_fog.webp',
+    ...piaveChart,
     speaker: CAST.commander.name,
     audio: '/audio/briefing/slide_02.mp3',
     durationSec: 9.88,
-    kenBurns: {
-      from: { scale: 1.04, translateXPct: 3, translateYPct: 0 },
-      to: { scale: 1.04, translateXPct: -2, translateYPct: 0 },
-    },
     captions: [
       {
         startSec: 0.0,
@@ -93,15 +96,10 @@ export const BRIEFING_SLIDES: ReadonlyArray<BriefingSlide> = [
   },
   {
     id: 'slide_03_piave_bridge_train',
-    image: '/opening/piave.webp',
-    imageAlt: 'Vista aérea da ponte ferroviária sobre o Piave.',
+    ...piaveChart,
     speaker: CAST.commander.name,
     audio: '/audio/briefing/slide_03.mp3',
     durationSec: 12.54,
-    kenBurns: {
-      from: { scale: 1.06, translateXPct: 0, translateYPct: 0 },
-      to: { scale: 1.12, translateXPct: -2, translateYPct: 1.5 },
-    },
     captions: [
       {
         startSec: 0.0,
@@ -126,15 +124,10 @@ export const BRIEFING_SLIDES: ReadonlyArray<BriefingSlide> = [
   },
   {
     id: 'slide_04_senta_a_pua_scram',
-    image: '/opening/pisa.webp',
-    imageAlt: 'Mecânicos preparam o caça no campo de Pisa.',
+    ...piaveChart,
     speaker: CAST.commander.name,
     audio: '/audio/briefing/slide_04.mp3',
     durationSec: 10.38,
-    kenBurns: {
-      from: { scale: 1.12, translateXPct: 0, translateYPct: 0 },
-      to: { scale: 1.02, translateXPct: 0, translateYPct: -1.5 },
-    },
     captions: [
       {
         startSec: 0.0,
@@ -257,7 +250,6 @@ const SUFFOLK_BRIEF_PARTS: ReadonlyArray<ReadonlyArray<string>> = [
 ];
 
 const SUFFOLK_BRIEF_DURATIONS = [12.958, 9.317] as const;
-const stillPose = { scale: 1, translateXPct: 0, translateYPct: 0 };
 
 export const SUZZARA_MAP = {
   image: '/briefing/suzzara/suzzara-map.svg',

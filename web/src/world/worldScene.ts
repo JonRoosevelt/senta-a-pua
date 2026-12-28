@@ -16,7 +16,6 @@ import { createP47Proxy } from './p47Proxy.ts';
 import { createPiaveRiverAndBridge, updatePiaveWater } from './piave.ts';
 import { preparePiaveBatch } from './piaveStatic.ts';
 import {
-  createDolomitesRing,
   createEmptyWorldPropPlacements,
   createGermanScrambleStrip,
   createItalianVillages,
@@ -96,14 +95,14 @@ export class PoValleyWorldScene {
   private readonly sunOffset = new THREE.Vector3();
   private readonly skyDome: THREE.Mesh;
   private readonly paintedSky = createPaintedSky();
-  private cloudPanorama?: THREE.Texture;
+  private skyTheatre?: TheatreId;
+  private readonly panoramas = new Map<string, Promise<THREE.Texture>>();
   private readonly gradientSky: THREE.Material | THREE.Material[];
   private readonly piaveRoot: THREE.Group;
-  private readonly dolomitesRing: THREE.Object3D;
   private readonly playerRoot: THREE.Group;
   private readonly playerPropBlur: THREE.Mesh;
   private readonly windsock: THREE.Object3D | null;
-  private readonly piaveGroup: THREE.Group;
+  private readonly piaveGroup: ReturnType<typeof createPiaveRiverAndBridge>;
   private readonly combatVisuals: CombatVisuals;
   private readonly atmosphere: Atmosphere;
   private readonly mobile: boolean;
@@ -207,8 +206,6 @@ export class PoValleyWorldScene {
     const propPlacements = createEmptyWorldPropPlacements();
     const terrain = createPoValleyTerrain();
     this.piaveRoot.add(terrain);
-    this.dolomitesRing = createDolomitesRing();
-    this.piaveRoot.add(this.dolomitesRing);
     const villagesGroup = createItalianVillages(propPlacements);
     this.piaveRoot.add(villagesGroup);
     const scrambleFallback = createGermanScrambleStrip(propPlacements);
@@ -223,8 +220,8 @@ export class PoValleyWorldScene {
     const roads = createWindingRoads(propPlacements);
     this.piaveRoot.add(roads);
     const batches: ReturnType<typeof preparePiaveBatch>[] = [];
-    const register = (mesh: THREE.InstancedMesh) => {
-      batches.push(preparePiaveBatch(mesh));
+    const register = (mesh: THREE.InstancedMesh, include?: (index: number) => boolean) => {
+      batches.push(preparePiaveBatch(mesh, include));
     };
     this.piaveGroup = createPiaveRiverAndBridge(assetLoader, sunDir, register);
     const ribbon = this.piaveGroup.getObjectByName('piave_river_ribbon')!;
@@ -384,26 +381,35 @@ export class PoValleyWorldScene {
   }
 
   private selectSky(theatre: TheatreId): void {
-    if (theatre === 'piave' || theatre === 'segunda' || typeof document === 'undefined') return;
-    const show = (texture: THREE.Texture) => {
+    if (theatre === 'segunda' || typeof document === 'undefined') return;
+    const piave = theatre === 'piave';
+    const file = piave ? 'piave-dolomites.png' : 'suffolk.webp';
+    let panorama = this.panoramas.get(file);
+    if (!panorama) {
+      const url = new URL(`assets/wave25-sky/${file}`, document.baseURI);
+      panorama = new THREE.TextureLoader().loadAsync(url.href).then(texture => {
+        texture.colorSpace = THREE.SRGBColorSpace;
+        texture.wrapS = THREE.RepeatWrapping;
+        if (piave) texture.anisotropy = 8;
+        return texture;
+      });
+      this.panoramas.set(file, panorama);
+    }
+    panorama.then(texture => {
       if (this.activeTheatre !== theatre) return;
       const preset = THEATRE_ATMOSPHERE[theatre];
       const uniforms = this.paintedSky.uniforms;
       uniforms.panorama!.value = texture;
       uniforms.afternoon!.value = theatre === 'prologue';
-      uniforms.azimuth!.value = THREE.MathUtils.degToRad(preset.sunAzimuthDeg);
-      uniforms.pole!.value.setHex(theatre === 'suffolk' ? 0x1a73d8 : preset.skyZenith);
+      uniforms.piave!.value = piave;
+      uniforms.azimuth!.value = piave ? 0 : THREE.MathUtils.degToRad(preset.sunAzimuthDeg);
+      uniforms.pole!.value.setHex(piave ? 0x89bfe8 : theatre === 'suffolk' ? 0x1a73d8 : preset.skyZenith);
       uniforms.haze!.value.setHex(preset.fogColor);
       this.skyDome.material = this.paintedSky;
-    };
-    if (this.cloudPanorama) return show(this.cloudPanorama);
-    const url = new URL('assets/wave25-sky/suffolk.webp', document.baseURI);
-    new THREE.TextureLoader().load(url.href, texture => {
-      texture.colorSpace = THREE.SRGBColorSpace;
-      texture.wrapS = THREE.RepeatWrapping;
-      this.cloudPanorama = texture;
-      show(texture);
-    }, undefined, error => console.warn('Using gradient sky', error));
+    }, error => {
+      this.panoramas.delete(file);
+      console.warn('Using gradient sky', error);
+    });
   }
 
   private applyActiveTheatreAtmosphere(): void {
@@ -453,7 +459,7 @@ export class PoValleyWorldScene {
       sunDisc: this.activeTheatre === 'segunda' ? 2 : 0,
     });
     updateSkySunDirection(this.skyDome, this.sunDir);
-    this.selectSky(this.activeTheatre);
+    this.skyTheatre = undefined;
     SHARED_HORIZON_SUN_DIR.value.copy(this.sunDir);
 
     if (this.scene.background instanceof THREE.Color) {
@@ -520,11 +526,17 @@ export class PoValleyWorldScene {
     this.sunLight.position.copy(this.sunLight.target.position).add(this.sunOffset);
     this.sunLight.target.updateMatrixWorld();
 
-    this.skyDome.position.set(camera.position.x, this.activeTheatre === 'piave' ? 0 : camera.position.y, camera.position.z);
+    if (renderState.screen !== 'menu' && this.skyTheatre !== this.activeTheatre) {
+      this.skyTheatre = this.activeTheatre;
+      this.selectSky(this.activeTheatre);
+    }
+    this.skyDome.position.copy(camera.position);
 
     if (this.activeTheatre === 'piave') {
-      // Keep the Dolomites ring perpetually >= 5 km out on the horizon with subtle 10% parallax.
-      this.dolomitesRing.position.set(camera.position.x * 0.9, 0, camera.position.z * 0.9);
+      // Place the painted foothills where the plain disappears into fog.
+      if (this.scene.fog instanceof THREE.Fog) {
+        this.paintedSky.uniforms.horizonDrop!.value = Math.max(0, camera.position.y) / this.scene.fog.far;
+      }
       updatePiaveWater(this.piaveGroup, t);
     } else if (this.activeTheatre === 'prologue') {
       this.prologueWorld?.update(dtSec, t);
@@ -660,6 +672,7 @@ export class PoValleyWorldScene {
     alpha: number,
     camera: THREE.PerspectiveCamera,
   ): void {
-    this.combatVisuals.sync(combat, renderState, alpha, camera);
+    const down = this.activeTheatre === 'piave' && this.piaveGroup.syncBridge(combat);
+    this.combatVisuals.sync(combat, renderState, alpha, camera, down);
   }
 }

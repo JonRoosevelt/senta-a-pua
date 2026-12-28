@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import * as THREE from 'three';
 import { describe, expect, it, vi } from 'vitest';
+import { buildWorldRenderState, createInitialGameState } from '../src/core/state.ts';
 import { AssetLoader } from '../src/render/assetLoader.ts';
 import { mergeLiveTuning } from '../src/tuning/tuningSchema.ts';
 import {
@@ -540,6 +541,66 @@ describe('Sprint 2 — 3-theatre worlds, atmosphere curves, procedural invariant
     expect(suffolkGlbTris).toBeGreaterThan(150_000);
     expect(prologueTotalTris).toBeLessThan(1_300_000);
     expect(suffolkTotalTris).toBeLessThan(1_300_000);
+  });
+
+  it('isolates delayed Piave art and retries a failed sky on re-entry', async () => {
+    const world = new PoValleyWorldScene(new AssetLoader({ manifestUrl: 'invalid://skip' }));
+    const frame = buildWorldRenderState(createInitialGameState(), 1);
+    const camera = new THREE.PerspectiveCamera();
+    const dome = world['skyDome'];
+    const gradient = dome.material;
+    const clouds = new THREE.Texture();
+    const peaks = new THREE.Texture();
+    let finish!: (texture: THREE.Texture) => void;
+    const load = vi.spyOn(THREE.TextureLoader.prototype, 'loadAsync')
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce(clouds);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const sync = () => {
+      vi.stubGlobal('document', { baseURI: 'https://example.test/' });
+      try {
+        world.syncFromState(frame, camera);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    };
+    try {
+      frame.screen = 'menu';
+      sync();
+      expect(load).not.toHaveBeenCalled();
+      frame.screen = 'mission';
+      sync();
+      await vi.waitFor(() => expect(warn).toHaveBeenCalledWith('Using gradient sky', expect.any(Error)));
+      expect(dome.material).toBe(gradient);
+      world.setTheatre('piave');
+      sync();
+      expect(load.mock.calls[1]?.[0]).toMatch(/piave-dolomites\.png$/);
+      world.setTheatre('suffolk');
+      sync();
+      const uniforms = world['paintedSky'].uniforms;
+      await vi.waitFor(() => expect(uniforms.panorama!.value).toBe(clouds));
+      finish(peaks);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(uniforms.panorama!.value).toBe(clouds);
+      expect(uniforms.piave!.value).toBe(false);
+      world.setTheatre('piave');
+      sync();
+      await vi.waitFor(() => expect(uniforms.panorama!.value).toBe(peaks));
+      expect(uniforms.piave!.value).toBe(true);
+      expect(peaks.anisotropy).toBe(8);
+      expect(clouds.anisotropy).toBe(1);
+      camera.position.y = 66;
+      sync();
+      expect(uniforms.horizonDrop!.value).toBeCloseTo(66 / (world.scene.fog as THREE.Fog).far, 6);
+      const terrain = world.scene.getObjectByName('po_valley_terrain') as THREE.Mesh;
+      expect(terrain.renderOrder).toBeGreaterThan(dome.renderOrder);
+      expect((terrain.material as THREE.Material).blending).toBe(THREE.CustomBlending);
+      expect(load).toHaveBeenCalledTimes(3);
+    } finally {
+      load.mockRestore();
+      warn.mockRestore();
+    }
   });
 
   it('wires waving flagpoles, plaque, and PoValleyWorldScene 3-theatre switching without clobbering dusk/midday', () => {

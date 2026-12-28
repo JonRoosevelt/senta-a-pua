@@ -9,9 +9,10 @@ function bundle(root) {
 
 const release = bundle('dist');
 const qa = bundle('dist-qa');
-for (const marker of ['exercise=suffolk', 'exercise=suzzara', '#suffolk-tools', '#suzzara-tools',
-  'Impacto simulado em voo baixo', 'GAMEPLAY GYM', '__qa', '__stats']) {
+for (const marker of ['exercise=piave', 'exercise=suffolk', 'exercise=suzzara',
+  '#piave-tools', '#suffolk-tools', '#suzzara-tools',
+  'Munição reduzida simulada', 'Impacto simulado em voo baixo', 'GAMEPLAY GYM', '__qa', '__stats']) {
   assert(!release.includes(marker), 'Production contains ' + marker);
   assert(qa.includes(marker), 'QA missing ' + marker);
 }
-assert.doesNotMatch(release, /(?:suffolkGym|suzzaraGym|chapterGym|labControls)-[\w-]+\.(js|css)/);
+assert.doesNotMatch(release, /(?:piaveGym|suffolkGym|suzzaraGym|chapterGym|labControls)-[\w-]+\.(js|css)/);
