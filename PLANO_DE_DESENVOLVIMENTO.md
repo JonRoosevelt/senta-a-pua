@@ -329,6 +329,7 @@ Documentação: [`docs/PLANO_CHECKPOINTS.md`](./docs/PLANO_CHECKPOINTS.md) (arqu
 - [ ] **Configurações:** resolução, fullscreen, qualidade gráfica
 - [ ] **Controles configuráveis:** teclado e suporte a gamepad/joystick
   - [x] Suporte USB ao GameSir G7 SE no Chrome em Pausa → Controles. Detecção automática pelo Gamepad API e reconexão USB após autorização. Referência: `87d7107`.
+  - [x] Navegação com controle e alternância automática de entrada, diagrama de comandos em Configurações e esquemas de voo Clássico (padrão) e Arcade. Referência: `9d00174`.
 - [ ] **Página no itch.io:** distribuição gratuita para a comunidade
 - [ ] **README do projeto:** instruções de build, créditos, referências históricas
 - [ ] **Testes de performance:** framerate estável em hardware modesto
