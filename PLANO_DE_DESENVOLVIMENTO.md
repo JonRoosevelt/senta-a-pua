@@ -363,7 +363,10 @@ Documentação: [`docs/PLANO_CHECKPOINTS.md`](./docs/PLANO_CHECKPOINTS.md) (arqu
 - [x] Revisar a Ponte do Piave (`36ddcff`). O horizonte usa panorama pintado das Dolomitas com o relevo do vale, margens e corredores laterais ajustados. A ponte abre vão visível ao cair com continuidade de frenagem e destroços do trem, e qualquer par de pilares concede o ponto da missão. O briefing combina o diário ilustrado, o mapa de rota e as quatro ordens narradas, e o pouso traz a memória final antes do debriefing. As falas novas de rádio e de fechamento seguem o elenco da campanha.
 - [x] Conferir o Piave no Chromium com toque emulado em 640 × 320 e 844 × 390. Os testes cobriram reconhecimento, orientações de ataque e recuperação, falhas isoladas, menus compactos e o Gym privado fora da produção. Nas decolagens com sombras ativas, o pico ficou em 1.440.912 triângulos nas duas larguras, sem quadros acima de 1,5 milhão. O filme contínuo aprovado de 4 min 10 s parte do save de Suffolk, destrói dois pilares com bombas, pousa de primeira com 33% de casco e chega a dezembro com seis pilotos e dez pontos.
 - [x] Verificar tipos, 1.009 testes em 88 arquivos e builds de produção e QA. O build de produção manteve os 62 arquivos antigos excluídos, conferiu os 198 arquivos exatos contra o manifesto congelado (`09a1260d968a`), confirmou as 11 referências de voz e manteve as ferramentas de treino fora da versão pública.
-- [ ] Conferir o Piave em produção.
+- [x] Publicar a Ponte do Piave (`36ddcff`, `3547539`). Em 28/12/2026, a leitura pública confirmou os hashes SHA-256 de 25 arquivos, as rotas administrativas e de leitura da API, seis cabeçalhos de música e 14 caminhos excluídos em 404, sem conferência independente no navegador hospedado.
+- [x] Exibir o identificador da versão no menu principal (`0abe362`). O rótulo mostra o hash do pacote carregado apenas no menu principal, sem alterar a posição dos botões e sem aparecer na abertura, na seleção de missões ou no briefing.
+- [x] Verificar tipos, 1.009 testes em 88 arquivos, builds de produção (`Dijcx7Gd`) e QA (`D6y9EUrg`), ausência de vazamentos privados e 12 cenários locais de menu no Chromium em 1280 × 720, 844 × 390 e 640 × 320 com margens de segurança.
+- [ ] Conferir a versão exibida no menu principal em produção.
 - [ ] Ouvir a mixagem nos alto-falantes.
 - [ ] Repetir os pousos em celular físico.
 
@@ -400,4 +403,4 @@ A direção de arte do projeto segue o estilo **low-poly de alto contraste**:
 >
 > **Referências do Godot:** `e9fea17` (checkpoint do Piave), `74b039b` (reorganização) e `bba624b` (checkpoints para debug).
 >
-> **Navegador:** Verona–Ostiglia, abertura, trilha, Suzzara, vozes dos quatro capítulos e Suffolk (`37b4fd0`) em produção. A revisão do Piave (`36ddcff`) passou nos 1.009 testes locais, nos builds filtrados e no filme contínuo. Faltam a conferência pública do Piave, a escuta nos alto-falantes e os pousos em celular físico.
+> **Navegador:** Verona–Ostiglia, abertura, trilha, Suzzara, vozes dos quatro capítulos, Suffolk (`37b4fd0`) e Piave (`36ddcff`, leitura pública de 25 arquivos) em produção. O identificador de versão no menu principal (`0abe362`) passou na análise de tipos, nos 1.009 testes, nos builds filtrados (`Dijcx7Gd`) e nos 12 testes locais de menu no Chromium. Faltam a conferência independente da versão no menu em produção, a escuta nos alto-falantes e os pousos em celular físico.
