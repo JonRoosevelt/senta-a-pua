@@ -223,7 +223,7 @@ function createBf109ProxyGeometry(): THREE.BufferGeometry {
   return mergeColored(parts);
 }
 
-function createFlakGunGeometry(): THREE.BufferGeometry {
+export function createFlakGunGeometry(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
   const steel = 0x565c50;
   const dark = 0x3c4139;

@@ -367,9 +367,13 @@ export function createSegundaLandscape(loader?: AssetLoader, onReady?: (updates:
     shed: scenery('winter_sheds'),
     smoke: scenery('winter_hearth'),
   };
-  function house(x: number, z: number, w: number, h: number, d: number, wall: number, asset: keyof typeof houses = 'hamlet') {
+  function house(x: number, z: number, w: number, h: number, d: number, wall: number,
+    asset: keyof typeof houses = 'hamlet', turn = false) {
     const { fallback, sites } = houses[asset];
-    const box = fallback.add;
+    const box = turn
+      ? (px: number, y: number, pz: number, width: number, height: number, depth: number, color: number, yaw = 0, tilt = 0) =>
+        fallback.add(x + pz - z, y, z - (px - x), width, height, depth, color, yaw + Math.PI / 2, tilt)
+      : fallback.add;
     if (asset === 'smoke' || asset === 'shed') {
       sites.push({ pos: { x, y: 0, z }, rotY: 0, scale: asset === 'smoke' ? 1 : { x: w / 12, y: 1, z: d / 8 } });
     } else {
@@ -377,7 +381,7 @@ export function createSegundaLandscape(loader?: AssetLoader, onReady?: (updates:
         : asset === 'house01' ? [10, 7, 7.25] as const : [10.003, 7.026, 7.25] as const;
       sites.push({
         pos: { x, y: asset === 'hamlet' ? 0 : 0.18, z },
-        rotY: x < 0 ? Math.PI : 0,
+        rotY: (x < 0 ? Math.PI : 0) + (turn ? Math.PI / 2 : 0),
         scale: { x: w / width, y: (h + 2) / height, z: d / depth },
       });
     }
@@ -392,12 +396,14 @@ export function createSegundaLandscape(loader?: AssetLoader, onReady?: (updates:
     box(x, h + d * 0.08, z, w, d * 0.16, d * 0.56, wall);
     box(x - w * 0.3, h + 1, z, 0.95, 4, 1.1, 0x996c56);
     box(x, 1.4, z + d / 2, 2, 2.8, 0.22, 0x604738);
-    patch(x - w / 2, z - d / 2, w + 4, d + 5, 0.19, 0x796346);
+    const [width, depth] = turn ? [d, w] : [w, d];
+    patch(x - width / 2, z - depth / 2, width + 4, depth + 5, 0.19, 0x796346);
   }
   function court(x: number, z: number, cottages: 'house01' | 'shed' = 'shed') {
     patch(x - 26, z - 20, 52, 41, 0.14, 0xb3986d);
     house(x - 8, z - 10, 21, 7, 10, 0xbaa282, x === -470 ? 'smoke' : 'farmhouse');
-    house(x + 16, z + 1, 12, 4, 9, 0xb98466, cottages);
+    const sideCourt = cottages === 'house01';
+    house(x + (sideCourt ? 10 : 16), z + 1, 12, 4, 9, 0xb98466, cottages, sideCourt);
     house(x - 15, z + 13, 14, 4, 8, 0xc3a17a, cottages);
     box(x + 12, 0.9, z + 18, 22, 1.8, 0.65, 0xbfa37d);
     for (let k = 0; k < 5; k++) poplar(x - scatter.range(29, 35), z - 20 + k * 8 + scatter.range(-2, 2));
@@ -408,7 +414,12 @@ export function createSegundaLandscape(loader?: AssetLoader, onReady?: (updates:
   patch(-495, 400, 695, 4, 0.13, 0xaf956d);
   patch(-570, -440, 4, 844, 0.13, 0xaf956d);
   patch(-566, 400, 71, 4, 0.13, 0xaf956d);
-  for (let i = 0; i < 13; i++) house(-540 + i * 29, rng.range(-1430, -1360), 19, rng.range(5, 9), 12, 0xc4a783, 'house01');
+  for (const [x, turn] of [
+    [-540], [-519, true], [-482], [-456, true], [-431], [-395], [-345, true],
+    [-324], [-310, true], [-274], [-246], [-225, true], [-192],
+  ] as const) {
+    house(x, rng.range(-1430, -1360), 19, rng.range(5, 9), 12, 0xc4a783, 'house01', turn);
+  }
   const towers = batch(group, 'winter_towers', new THREE.BoxGeometry());
   towers.add(-380, 15, -1370, 8, 30, 8, 0xc69e76);
   towers.add(-380, 26, -1370, 4, 5, 8.2, 0x56473d);
@@ -541,7 +552,7 @@ export function createSegundaLandscape(loader?: AssetLoader, onReady?: (updates:
   court(475, -655, 'house01');
   house(507, -662, 31, 11, 16, 0xc3ac8b, 'farmhouse');
   house(555, -651, 25, 8, 13, 0xb69d7d, 'house01');
-  house(581, -660, 18, 7, 11, 0xc3a17a, 'house01');
+  house(585, -663, 18, 7, 11, 0xc3a17a, 'house01', true);
   towers.add(525, 18, -643, 10, 36, 10, 0xc69e76);
   towers.add(525, 31, -643, 5, 6, 10.2, 0x56473d);
   towers.add(525, 36, -643, 12, 1.5, 12, 0xdfc79c);

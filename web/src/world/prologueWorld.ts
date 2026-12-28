@@ -1,4 +1,7 @@
+import { PROLOGUE_CONFIG } from '../mission/prologueConfig.ts';
+import { createFlakGunGeometry, createTruckGeometry } from './combatVisuals.ts';
 import { landscapeBatch } from './landscape.ts';
+import { preparePiaveBatch } from './piaveStatic.ts';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { AssetLoader, InstancedAssetTransform } from '../render/assetLoader.ts';
@@ -24,6 +27,7 @@ export interface PrologueEcologicalCounts {
 
 export interface PrologueWorld {
   readonly group: THREE.Group;
+  readonly sceneryBatches: ReturnType<typeof preparePiaveBatch>[];
   readonly terrainMesh: THREE.Mesh;
   readonly roadMesh: THREE.Mesh;
   readonly ecologicalCounts: PrologueEcologicalCounts;
@@ -56,21 +60,38 @@ function seededRand(seed: number): () => number {
   };
 }
 
-function sampleSlopedFoundationY(
-  x: number,
-  z: number,
-  halfW: number,
-  halfD: number,
-  glbMinY: number,
-): number {
-  const minCorner = Math.min(
-    samplePrologueHeight(x, z),
-    samplePrologueHeight(x - halfW, z - halfD),
-    samplePrologueHeight(x + halfW, z - halfD),
-    samplePrologueHeight(x - halfW, z + halfD),
-    samplePrologueHeight(x + halfW, z + halfD),
-  );
-  return minCorner - glbMinY - 0.08;
+function farmBuilding(x: number, z: number, rotY: number, halfW: number, halfD: number) {
+  const c = Math.cos(rotY), s = Math.sin(rotY);
+  let y = samplePrologueHeight(x, z);
+  for (const dx of [-halfW, halfW]) {
+    for (const dz of [-halfD, halfD]) {
+      y = Math.min(y, samplePrologueHeight(x + dx * c + dz * s, z - dx * s + dz * c));
+    }
+  }
+  return { pos: { x, y: y - 0.08, z }, rotY };
+}
+
+const farms = ([
+  [-134, 1440, 28, 1450], [92, 1445, 25, 1515], [-310, 860, -42, 830],
+  [320, 910, 324, 1280], [-410, 1785, -310, 1920], [390, 1890, 324, 1280],
+  [167, 2400, -570, 2210], [-208, 2640, -570, 2210], [525, 2780, 347, 1280],
+  [-590, 1320, -24, 1270],
+] as const).map(([x, z, roadX, roadZ], i) => {
+  const yaw = Math.atan2(x - roadX, z - roadZ);
+  const c = Math.cos(yaw), s = Math.sin(yaw);
+  const cottage = (dx: number, dz: number, angle: number) =>
+    farmBuilding(x + dx * c + dz * s, z - dx * s + dz * c, yaw + angle, 5, 3.63);
+  const cottages = [
+    cottage(-15 - i % 4, i % 2 ? 8 : -9, i % 2 ? 0.1 : Math.PI / 2),
+    cottage(17 + i % 3, i % 3 ? -6 : 6, i % 3 ? -Math.PI / 2 : -0.15),
+  ];
+  const farmhouse = farmBuilding(x + 7 * s, z + 7 * c, yaw + (i % 3 - 1) * 0.13, 7, 4.68);
+  const lane = new THREE.Line3(new THREE.Vector3(x, 0, z), new THREE.Vector3(roadX, 0, roadZ));
+  return { x, z, lane, yaw, cottages, farmhouse, buildings: [farmhouse, ...cottages] };
+});
+
+function ditchX(z: number) {
+  return 260 + Math.min(0, z - 700) * 0.08 + Math.max(0, z - 2400) * 0.12;
 }
 
 function colorGeo(geo: THREE.BufferGeometry, hex: number): THREE.BufferGeometry {
@@ -173,20 +194,38 @@ function createFieldMap(): THREE.CanvasTexture | null {
   }
   ctx.fillStyle = '#897559';
   for (const { x, z } of PROLOGUE_LAYOUT.truckPositions) ctx.fillRect(x - 5, z - 10, 10, 20);
-  for (const [x, z] of farmCenters) {
-    ctx.fillStyle = '#ffeac5';
-    ctx.fillRect(x - 22, z - 14, 44, 32);
-    ctx.beginPath();
-    ctx.moveTo(x, z);
-    ctx.lineTo(x * 0.55, z + 18);
-    ctx.lineTo(Math.abs(x) > 250 ? x * 0.53 : 0, z + 29);
-    ctx.strokeStyle = '#f3dab0';
-    ctx.lineWidth = 4;
-    ctx.stroke();
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = '#d7b580';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  for (const { lane } of farms) {
+    ctx.moveTo(lane.start.x, lane.start.z);
+    ctx.lineTo(lane.end.x, lane.end.z);
   }
+  ctx.moveTo(-24, 1270);
+  ctx.lineTo(189, 1280);
+  ctx.stroke();
+  for (const { x, z, buildings } of farms) {
+    ctx.strokeStyle = '#b09a66';
+    ctx.lineWidth = 14;
+    ctx.beginPath();
+    for (const { pos } of buildings) {
+      ctx.moveTo(x, z);
+      ctx.lineTo(pos.x, pos.z);
+    }
+    ctx.stroke();
+    ctx.fillStyle = '#c9ae7a';
+    ctx.beginPath();
+    ctx.ellipse(x, z, 8, 7, 0, 0, 2 * Math.PI);
+    ctx.fill();
+  }
+  // Clamp-to-edge carries the drainage channel across the outer terrain.
   for (const [width, color] of [[34, '#706c37'], [26, '#ae995c'], [19, '#384a40'], [14, '#5795a6']] as const) {
-    ctx.fillStyle = color;
-    ctx.fillRect(260 - width / 2, 700, width, 1700);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.beginPath();
+    for (const z of [-648, 700, 2400, 3448]) ctx.lineTo(ditchX(z), z);
+    ctx.stroke();
   }
   ctx.fillStyle = '#dbc08a';
   ctx.fillRect(189, 1272, 158, 16);
@@ -202,8 +241,6 @@ function createFieldMap(): THREE.CanvasTexture | null {
   return map;
 }
 
-const farmCenters = [[-134, 1440], [92, 1445], [-310, 860], [320, 910], [-410, 1785], [390, 1890], [167, 2400], [-208, 2640], [525, 2780], [-590, 1320]] as const;
-
 function dressPlain(group: THREE.Group, road: readonly RoadWaypoint[]) {
   const rand = seededRand(25194);
   const { plant, load } = landscapeBatch(group, samplePrologueHeight);
@@ -217,29 +254,45 @@ function dressPlain(group: THREE.Group, road: readonly RoadWaypoint[]) {
       orchardTrees++;
     }
   }
-  for (const [x, z] of farmCenters) {
-    for (const side of [-1, 1]) {
-      for (let i = 0; i < 8; i++) plant('low-shrub', x + side * (8 + 1.9 * i), z - 15 + rand(), 1.25, 0, 1.45);
-    }
+  for (const { yaw, cottages } of farms) {
+    cottages.forEach(({ pos }, index) => {
+      const side = index ? 1 : -1;
+      for (let i = 0; i < 8; i++) {
+        const jitter = rand();
+        const dx = side * (9 + jitter), dz = 2 * i - 7;
+        plant('low-shrub', pos.x + dx * Math.cos(yaw) + dz * Math.sin(yaw),
+          pos.z - dx * Math.sin(yaw) + dz * Math.cos(yaw), 1.1 + 0.3 * jitter, yaw + Math.PI / 2, 1.45);
+      }
+    });
   }
   for (const [x, z] of [[-95, 1908], [95, 1908], [-122, 1924], [122, 1924]] as const) {
     plant('turf-revetment', x, z, 1, z === 1924 ? Math.PI / 2 : 0);
   }
   let bankTrees = 0;
-  for (const start of [760, 1040, 1340, 1570, 1920, 2250]) {
+  for (const start of [440, 1040, 1340, 1570, 1920, 2530]) {
     for (let i = 0; i < 5; i++) {
-      plant('poplar', 280 + rand() * 4, start + i * 15 + rand() * 8, 0.8 + rand() * 0.45, rand() * 6);
+      const offset = 20 + rand() * 4;
+      const z = start + i * 15 + rand() * 8;
+      plant('poplar', ditchX(z) + offset, z, 0.8 + rand() * 0.45, rand() * 6);
       bankTrees++;
     }
-    for (let i = 0; i < 11; i++) plant('low-shrub', 246 + rand() * 4, start + i * 3, 2, 1.5, 1.7);
+    for (let i = 0; i < 11; i++) {
+      const z = start + i * 3;
+      plant('low-shrub', ditchX(z) - 14 + rand() * 4, z, 2, 1.5, 1.7);
+    }
   }
   load();
 
   const trees: THREE.Matrix4[] = [];
   const dummy = new THREE.Object3D();
+  const nearest = new THREE.Vector3();
   const tree = (x: number, z: number) => {
-    if (Math.abs(x - 260) < 22 && z < 2400) return;
-    if (farmCenters.some(([fx, fz]) => Math.abs(x - fx) < 30 && Math.abs(z - fz) < 24)) return;
+    if (Math.abs(x - ditchX(z)) < 22) return;
+    dummy.position.set(x, 0, z);
+    for (const { buildings, lane } of farms) {
+      if (buildings.some(({ pos }) => (x - pos.x) ** 2 + (z - pos.z) ** 2 < 18 ** 2)) return;
+      if (lane.closestPointToPoint(dummy.position, true, nearest).distanceToSquared(dummy.position) < 6 ** 2) return;
+    }
     dummy.position.set(x, samplePrologueHeight(x, z) - 0.2, z);
     dummy.rotation.y = rand() * 6;
     dummy.scale.set(1.05 + rand(), 0.8 + rand() * 1.15, 1 + rand());
@@ -638,26 +691,29 @@ function createHangarFallbackMesh(): THREE.Mesh {
   return mesh;
 }
 
-function createSupplyTruckMesh(destroyed: boolean): THREE.Mesh {
+function createSupplyTruckWreck(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
-  const bodyCol = destroyed ? 0x25211f : 0x4d5144;
-  const canopyCol = destroyed ? 0x1d1a18 : 0x69644f;
-  const wheelCol = 0x1b1b1b;
-
-  if (destroyed) {
-    pushColoredBox(parts, 2.4, 0.45, 4.4, 0, 0.75, -0.5, canopyCol);
-    pushColoredBox(parts, 0.3, 1.3, 3.8, -1.05, 1.2, -0.5, 0x332a23, 0.12);
-    pushColoredBox(parts, 1.8, 0.35, 1.9, 1.6, 0.35, -1.8, 0x332a23, -0.45);
-  } else {
-    pushColoredBox(parts, 2.4, 1.5, 4.4, 0, 1.45, -0.5, canopyCol);
-  }
-  pushColoredBox(parts, 2.2, 1.35, 1.9, 0, 1.3, 2.4, bodyCol);
-  pushColoredBox(parts, 2.55, 0.85, 0.85, 0, 0.45, -1.7, wheelCol);
-  pushColoredBox(parts, 2.55, 0.85, 0.85, 0, 0.45, 2.0, wheelCol);
-
+  pushColoredBox(parts, 2.4, 0.45, 4.4, 0, 0.75, -0.5, 0x1d1a18);
+  pushColoredBox(parts, 0.3, 1.3, 3.8, -1.05, 1.2, -0.5, 0x332a23, 0.12);
+  pushColoredBox(parts, 1.8, 0.35, 1.9, 1.6, 0.35, -1.8, 0x332a23, -0.45);
+  pushColoredBox(parts, 2.2, 1.35, 1.9, 0, 1.3, 2.4, 0x25211f);
+  pushColoredBox(parts, 2.55, 0.85, 0.85, 0, 0.45, -1.7, 0x1b1b1b);
+  pushColoredBox(parts, 2.55, 0.85, 0.85, 0, 0.45, 2.0, 0x1b1b1b);
   const merged = mergeGeometries(parts, false);
   for (const p of parts) p.dispose();
   if (!merged) throw new Error('Failed to merge supply truck geometry');
+  return merged;
+}
+
+function createSupplyTruckMesh(): THREE.Mesh {
+  const truck = createTruckGeometry().rotateY(Math.PI);
+  truck.computeBoundingBox();
+  const bounds = truck.boundingBox!;
+  const size = bounds.getSize(new THREE.Vector3());
+  // Keep the old truck footprint and the cab facing +Z.
+  truck.translate(0, -bounds.min.y, -bounds.min.z);
+  truck.scale(2.55 / size.x, 6.05 / size.z, 6.05 / size.z);
+  truck.translate(0, 0, -2.7);
   const mat = new THREE.MeshStandardMaterial({
     vertexColors: true,
     roughness: 0.92,
@@ -665,7 +721,7 @@ function createSupplyTruckMesh(destroyed: boolean): THREE.Mesh {
     flatShading: true,
   });
   applyValleyMist(mat);
-  const mesh = new THREE.Mesh(merged, mat);
+  const mesh = new THREE.Mesh(truck, mat);
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   return mesh;
@@ -673,6 +729,7 @@ function createSupplyTruckMesh(destroyed: boolean): THREE.Mesh {
 
 export function createPrologueWorld(assetLoader?: AssetLoader): PrologueWorld {
   const group = new THREE.Group();
+  const sceneryBatches: PrologueWorld['sceneryBatches'] = [];
   group.name = 'prologue_world';
 
   const terrainMesh = createPrologueTerrain();
@@ -737,11 +794,15 @@ export function createPrologueWorld(assetLoader?: AssetLoader): PrologueWorld {
     const intact = new THREE.Group();
     intact.name = id + '_intact';
     intact.position.set(x, 0.01, z);
-    intact.rotation.y = Math.PI;
+    const gate = PROLOGUE_CONFIG.approachGate;
+    // The sculpt points along -X. The temporary gun points along -Z at world scale.
+    intact.rotation.y = Math.atan2(gate.z - z, x - gate.x);
     intact.scale.setScalar(2.1);
-    const gun = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.32, 5), new THREE.MeshStandardMaterial({ color: 0x34362b }));
-    gun.position.y = 1.6;
-    gun.rotation.x = 0.55;
+    const gun = new THREE.Mesh(createFlakGunGeometry(), new THREE.MeshStandardMaterial({ vertexColors: true }));
+    gun.rotation.y = Math.PI / 2;
+    gun.scale.setScalar(1 / intact.scale.x);
+    gun.castShadow = gun.receiveShadow = true;
+    applyValleyMist(gun.material);
     intact.add(gun);
     void assetLoader?.loadAssetOrProxy('flak88', () => new THREE.Group()).then(loaded => {
       if (loaded.source !== 'glb') return;
@@ -763,9 +824,12 @@ export function createPrologueWorld(assetLoader?: AssetLoader): PrologueWorld {
     targets.set(id, { intact, wrecked });
   }
   const truckYaws = [0.22, -0.35, 1.18];
+  const truck = createSupplyTruckMesh();
+  const wreck = createSupplyTruckWreck();
   PROLOGUE_LAYOUT.truckPositions.forEach((tr, idx) => {
-    const intact = createSupplyTruckMesh(false);
-    const wrecked = createSupplyTruckMesh(true);
+    const intact = truck.clone();
+    const wrecked = new THREE.Mesh(wreck, truck.material);
+    wrecked.castShadow = wrecked.receiveShadow = true;
     const y = samplePrologueHeight(tr.x, tr.z);
     intact.position.set(tr.x, y, tr.z);
     intact.scale.setScalar(1.38);
@@ -834,19 +898,8 @@ export function createPrologueWorld(assetLoader?: AssetLoader): PrologueWorld {
     { pos: { x: 132, y: -0.001, z: 1838 }, rotY: Math.PI / 2 },
   ];
 
-  const houseCoords = farmCenters.flatMap(([x, z]) => [
-    [x - 15, z + 7, 0.15], [x + 16, z - 4, -0.2],
-  ] as const);
-  const houseTransforms: InstancedAssetTransform[] = houseCoords.map(([x, z, rotY]) => ({
-    pos: { x, y: sampleSlopedFoundationY(x, z, 5.0, 3.63, 0), z },
-    rotY,
-  }));
-
-  const farmhouseCoords = farmCenters.map(([x,z]) => [x, z, Math.sin(z) * 0.32] as const);
-  const farmhouseTransforms: InstancedAssetTransform[] = farmhouseCoords.map(([x, z, rotY]) => ({
-    pos: { x, y: sampleSlopedFoundationY(x, z, 7.0, 4.68, 0), z },
-    rotY,
-  }));
+  const houseTransforms = farms.flatMap(farm => farm.cottages);
+  const farmhouseTransforms = farms.map(farm => farm.farmhouse);
 
   // Lightweight procedural fallback for compound depots & bunkers until GLBs stream in.
   const fallbackParts: THREE.BufferGeometry[] = [];
@@ -900,7 +953,10 @@ export function createPrologueWorld(assetLoader?: AssetLoader): PrologueWorld {
         receiveShadow: true,
         frustumCulled: true,
         matteClamp: true,
-        onLoaded: (mesh) => applyValleyMist(mesh.material),
+        onLoaded: (mesh) => {
+          applyValleyMist(mesh.material);
+          if (key === 'house01' || key === 'farmhouse') sceneryBatches.push(preparePiaveBatch(mesh));
+        },
       });
       if (key === 'ammo_depot' || key === 'bunker') {
         depotBunkerLoads.push(p);
@@ -1171,6 +1227,7 @@ export function createPrologueWorld(assetLoader?: AssetLoader): PrologueWorld {
 
   return {
     group,
+    sceneryBatches,
     terrainMesh,
     roadMesh,
     ecologicalCounts,

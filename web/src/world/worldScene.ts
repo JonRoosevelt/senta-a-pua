@@ -236,6 +236,7 @@ export class PoValleyWorldScene {
     const projection = new THREE.Matrix4();
     this.scene.onBeforeRender = (renderer, _scene, camera) => {
       const active = this.piaveRoot.visible ? batches
+        : this.prologueWorld?.group.visible ? this.prologueWorld.sceneryBatches
         : this.suffolkWorld?.group.visible ? this.suffolkWorld.sceneryBatches
         : this.segundaWorld?.group.visible ? this.segundaWorld.sceneryBatches : null;
       if (!active?.length) return;
