@@ -257,43 +257,70 @@ export class GamepadUiTracker {
   private navHeldDir = 0;
   private navHeldSec = 0;
   private navRepeats = 0;
+  private awaitingRealReport = false;
+  private navRequireRelease = false;
 
   reset(): void {
     this.prev = [];
     this.navHeldDir = 0;
     this.navHeldSec = 0;
     this.navRepeats = 0;
+    this.awaitingRealReport = false;
+    this.navRequireRelease = false;
   }
 
   sample(pad: GamepadLike | null | undefined, dtSec = 0): GamepadUiActions {
     const actions: GamepadUiActions = { pause: false, confirm: false, cancel: false, navY: 0 };
     if (!pad || !pad.axes || !pad.buttons) {
+      this.reset();
+      return actions;
+    }
+    if (pad.pendingInput) {
       this.prev = [];
       this.navHeldDir = 0;
       this.navHeldSec = 0;
       this.navRepeats = 0;
+      this.navRequireRelease = false;
+      this.awaitingRealReport = true;
       return actions;
     }
     const cfg = GAMEPAD_BINDINGS;
+    const axisY = pad.axes[cfg.navAxis] ?? 0;
+    const up = buttonDown(pad, [cfg.dpadUpButton]) || axisY < -cfg.navDeadzone;
+    const down = buttonDown(pad, [cfg.dpadDownButton]) || axisY > cfg.navDeadzone;
+    const dir = down && !up ? 1 : up && !down ? -1 : 0;
+
+    if (this.awaitingRealReport) {
+      // Prime held state from the first real hardware packet after a synthetic neutral pad.
+      this.awaitingRealReport = false;
+      this.prev[cfg.pauseButton] = buttonDown(pad, [cfg.pauseButton]);
+      this.prev[cfg.confirmButton] = buttonDown(pad, [cfg.confirmButton]);
+      this.prev[cfg.cancelButton] = buttonDown(pad, [cfg.cancelButton]);
+      this.navHeldDir = 0;
+      this.navHeldSec = 0;
+      this.navRepeats = 0;
+      this.navRequireRelease = dir !== 0;
+      return actions;
+    }
+
     const edge = (index: number): boolean => {
-      const down = buttonDown(pad, [index]);
+      const pressed = buttonDown(pad, [index]);
       const was = this.prev[index] ?? false;
-      this.prev[index] = down;
-      return down && !was;
+      this.prev[index] = pressed;
+      return pressed && !was;
     };
     actions.pause = edge(cfg.pauseButton);
     actions.confirm = edge(cfg.confirmButton);
     actions.cancel = edge(cfg.cancelButton);
 
-    const axisY = pad.axes[cfg.navAxis] ?? 0;
-    const up = buttonDown(pad, [cfg.dpadUpButton]) || axisY < -cfg.navDeadzone;
-    const down = buttonDown(pad, [cfg.dpadDownButton]) || axisY > cfg.navDeadzone;
-    const dir = down && !up ? 1 : up && !down ? -1 : 0;
     const dt = Number.isFinite(dtSec) && dtSec > 0 ? dtSec : 0;
     if (dir === 0) {
       this.navHeldDir = 0;
       this.navHeldSec = 0;
       this.navRepeats = 0;
+      this.navRequireRelease = false;
+    } else if (this.navRequireRelease) {
+      // Wait for stick/D-pad release before emitting navigation or repeats.
     } else if (dir !== this.navHeldDir) {
       this.navHeldDir = dir;
       this.navHeldSec = 0;
@@ -314,6 +341,7 @@ export class GamepadUiTracker {
 export interface GamepadLike {
   axes: ReadonlyArray<number>;
   buttons: ReadonlyArray<{ pressed: boolean; value: number }>;
+  pendingInput?: boolean;
 }
 
 const BOUND_CODES: ReadonlySet<string> = new Set<string>([

@@ -3117,3 +3117,43 @@
   [data-piave] .cutscene-caption { font-size: 14px; }
   [data-piave] .piave-stage { bottom: 112px; }
 }
+
+.gamesir-usb-connect {
+  display: block;
+  width: 100%;
+  margin-top: 8px;
+  min-height: 44px;
+  padding: 8px 12px;
+  color: #f0e2c2;
+  background: rgba(24, 29, 34, 0.92);
+  border: 2px solid #82755d;
+  text-align: left;
+  text-transform: none;
+  letter-spacing: 0.04em;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.gamesir-usb-connect:hover,
+.gamesir-usb-connect:focus-visible {
+  background: rgba(230, 222, 200, 0.16);
+  outline: 2px solid #f1c53a;
+  outline-offset: 2px;
+}
+
+.gamesir-usb-connect:disabled {
+  opacity: 0.72;
+  cursor: wait;
+}
+
+.gamesir-usb-connect[hidden] {
+  display: none;
+}
+
+@media (max-width: 820px), (max-height: 600px) {
+  .pause-panel .gamesir-usb-connect {
+    min-height: 44px;
+    padding: 6px 10px;
+    font-size: 12px;
+  }
+}

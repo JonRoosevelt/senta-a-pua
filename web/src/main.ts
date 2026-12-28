@@ -39,6 +39,7 @@ import { PROLOGUE_LAYOUT, SUFFOLK_LAYOUT } from './world/theatreHeights.ts';
 import { CanopyOilVfx } from './world/canopyOilVfx.ts';
 import type { TheatreId } from './world/theatreHeights.ts';
 import { BrowserInputSource } from './platform/browserInput.ts';
+import { mountGameSirUsb, type GameSirUsbHandle } from './platform/gameSirUsb.ts';
 import { createBrowserStorageAdapter } from './platform/browserStorage.ts';
 import { TouchControls, isTouchDevice } from './platform/touchControls.ts';
 import { SaveManager } from './save/saveManager.ts';
@@ -177,7 +178,8 @@ async function boot(): Promise<void> {
   session.bootToMenu();
 
   const hasTouch = isTouchDevice();
-  const keyboard = new BrowserInputSource(window);
+  let gameSir: GameSirUsbHandle | null = null;
+  const keyboard = new BrowserInputSource(window, undefined, () => gameSir?.getGamepad() ?? null);
   const touch = hasTouch ? new TouchControls(touchRoot as HTMLElement, {
     getThrottle: () => state.player.throttle,
     getOnGround: () => state.player.isOnGround,
@@ -574,6 +576,14 @@ async function boot(): Promise<void> {
     sound.syncMusic(document.hidden || contextLost || screens.isOpening() || screens.piave.scene !== null ? null : state.mission,
       chapter === 'segunda' && (session.segunda.phase === 'intercept' || session.segunda.phase === 'braking'),
       screens.flashbackSlideId);
+    gameSir?.setVisible(
+      !gamepadConnected &&
+        !gym?.choosing &&
+        !flashback &&
+        !memory.active &&
+        state.mission.screen === 'mission' &&
+        state.mission.paused,
+    );
   };
 
   let debugHandle: DebugHandle | null = null;
@@ -835,6 +845,11 @@ async function boot(): Promise<void> {
     ? 'desenvolvimento'
     : new URL(import.meta.url).pathname.match(/\/index-([\w-]+)\.js$/)?.[1] ?? 'indisponível';
   const screens = new AppScreens(screensRoot, screenCallbacks, buildId);
+  gameSir = mountGameSirUsb(window, {
+    onStateChange: () => refreshGamepadState(),
+    container: screens.getUsbControlsContainer(),
+    initiallyVisible: false,
+  });
 
   const chapterGym = suzzaraExercise?.installSuzzaraGym(session, screenCallbacks, resetPrologueWorldState, snapView)
     ?? suffolkExercise?.installSuffolkGym(session, screenCallbacks, () => {
@@ -983,7 +998,16 @@ async function boot(): Promise<void> {
     if (nextMode !== inputMode || nextMode === 'gamepad') {
       inputMode = nextMode;
       applyModeVisuals();
-      resetInputs();
+    }
+    resetInputs();
+    session.suppressHeldInput();
+    session.prologue.suppressHeldInput();
+    session.suffolk.suppressHeldInput();
+    if (gamepadConnected) {
+      keyboard.waitForNeutralGamepad();
+      gamepadUi.sample(keyboard.getActiveGamepad());
+    } else {
+      gamepadUi.reset();
     }
     updateHud();
     syncScreens();
@@ -1200,7 +1224,8 @@ async function boot(): Promise<void> {
     const pad = keyboard.getActiveGamepad();
     const uiActions = gamepadUi.sample(pad, realDtSec);
     if (waitForMemoryPad) {
-      waitForMemoryPad = !!pad && (pad.buttons.some(button => button.pressed || button.value > 0.1) ||
+      waitForMemoryPad = !!pad && (Boolean(pad.pendingInput) ||
+        pad.buttons.some(button => button.pressed || button.value > 0.1) ||
         pad.axes.some(axis => Math.abs(axis) > 0.15));
     } else if (!gym?.choosing && !document.hidden && !contextLost && (uiActions.pause || uiActions.confirm || uiActions.cancel || uiActions.navY !== 0)) {
       handleGamepadUi(uiActions);

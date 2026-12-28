@@ -1772,6 +1772,10 @@ export class AppScreens {
     return this.active === 'menu' && !this.startButton.hidden;
   }
 
+  getUsbControlsContainer(): HTMLElement {
+    return q(this.screens.pause, '#pause-controls');
+  }
+
   private dismissTitle(): void {
     this.startButton.hidden = true;
     q(this.screens.menu, '.menu-card').hidden = false;

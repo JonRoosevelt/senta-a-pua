@@ -51,11 +51,14 @@ export class BrowserInputSource implements InputSource {
   private readonly doc: Document | null;
   private gamepadNeutralRequired = false;
   private activePad: GamepadLike | null = null;
+  private disconnectedPad: GamepadLike | null = null;
   private padInfo: GamepadConnectionInfo = { connected: false, brand: 'generic', id: '' };
+  private initialized = false;
 
   constructor(
     private readonly target: Window,
     private readonly gamepadProvider: GamepadProvider = defaultGamepads,
+    private readonly fallbackGamepad: () => GamepadLike | null = () => null,
   ) {
     this.onKeyDown = (event: KeyboardEvent) => {
       if (!isBoundKeyCode(event.code)) return;
@@ -80,12 +83,19 @@ export class BrowserInputSource implements InputSource {
     };
     this.onGamepadEvent = (event: Event) => {
       const gp = (event as Event & { gamepad?: GamepadWithConnection | null }).gamepad ?? null;
-      if (event.type === 'gamepadconnected' && gp) {
+      if (event.type === 'gamepadconnected' && gp && gp.connected !== false) {
+        if (gp === this.disconnectedPad) this.disconnectedPad = null;
+        const wasConnected = this.padInfo.connected;
+        const prevId = this.padInfo.id;
         this.setActivePad(gp);
+        if (gp.pendingInput || !wasConnected || (prevId && this.padInfo.id !== prevId)) {
+          this.gamepadNeutralRequired = true;
+        }
         return;
       }
       const hadId = this.padInfo.id;
       const hadBrand = this.padInfo.brand;
+      this.disconnectedPad = gp;
       this.refreshGamepad();
       if (!this.padInfo.connected && hadId && gp !== null) {
         this.padInfo = { connected: false, brand: hadBrand, id: hadId };
@@ -100,6 +110,7 @@ export class BrowserInputSource implements InputSource {
     target.addEventListener('gamepaddisconnected', this.onGamepadEvent);
     this.doc?.addEventListener('visibilitychange', this.onVisibility);
     this.refreshGamepad();
+    this.initialized = true;
   }
 
   private setActivePad(pad: GamepadLike): void {
@@ -113,14 +124,26 @@ export class BrowserInputSource implements InputSource {
 
   private refreshGamepad(): void {
     const pads = this.gamepadProvider();
-    let found: GamepadLike | null = null;
+    let found: GamepadWithConnection | null = null;
+    let disconnectedStillListed = false;
     if (pads) {
       for (let i = 0; i < pads.length; i += 1) {
         const candidate = pads[i] as GamepadWithConnection | null | undefined;
-        if (candidate && candidate.connected !== false) {
-          found = candidate;
-          break;
+        if (!candidate || candidate.connected === false) continue;
+        if (candidate === this.disconnectedPad) {
+          disconnectedStillListed = true;
+          continue;
         }
+        if (!found) found = candidate;
+      }
+    }
+    if (this.disconnectedPad && !disconnectedStillListed) {
+      this.disconnectedPad = null;
+    }
+    if (!found) {
+      const fallback = this.fallbackGamepad() as GamepadWithConnection | null | undefined;
+      if (fallback && fallback !== this.disconnectedPad && fallback.connected !== false) {
+        found = fallback;
       }
     }
     if (!found) {
@@ -130,14 +153,21 @@ export class BrowserInputSource implements InputSource {
       }
       return;
     }
+    const wasConnected = this.padInfo.connected;
+    const prevId = this.padInfo.id;
     this.setActivePad(found);
+    if (found.pendingInput || (this.initialized && (!wasConnected || (prevId && this.padInfo.id !== prevId)))) {
+      this.gamepadNeutralRequired = true;
+    }
   }
 
   getGamepadInfo(): GamepadConnectionInfo {
+    this.refreshGamepad();
     return { ...this.padInfo };
   }
 
   getActiveGamepad(): GamepadLike | null {
+    this.refreshGamepad();
     return this.activePad;
   }
 
@@ -150,19 +180,24 @@ export class BrowserInputSource implements InputSource {
   }
 
   waitForNeutralGamepad(required = true): void {
-    this.gamepadNeutralRequired = required;
+    this.gamepadNeutralRequired = required || Boolean((this.activePad as GamepadWithConnection | null)?.pendingInput);
   }
 
   sample(_dt: number): FlightInput {
     this.refreshGamepad();
+    const pending = Boolean((this.activePad as GamepadWithConnection | null)?.pendingInput);
     if (this.gamepadNeutralRequired) {
-      const probe = createFlightInput();
-      sampleGamepad(this.activePad, probe);
-      this.gamepadNeutralRequired = Object.values(probe).some(Boolean);
+      if (!this.activePad) {
+        this.gamepadNeutralRequired = false;
+      } else if (!pending) {
+        const probe = createFlightInput();
+        sampleGamepad(this.activePad, probe);
+        this.gamepadNeutralRequired = Object.values(probe).some(Boolean);
+      }
     }
     const frame = createFlightInput();
     sampleKeyboard(this.pressed, frame);
-    if (this.activePad && !this.gamepadNeutralRequired) sampleGamepad(this.activePad, frame);
+    if (this.activePad && !pending && !this.gamepadNeutralRequired) sampleGamepad(this.activePad, frame);
     return frame;
   }
 
