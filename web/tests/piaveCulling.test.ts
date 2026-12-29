@@ -1,16 +1,63 @@
+import { readFileSync } from 'node:fs';
 import * as THREE from 'three';
 import { expect, it } from 'vitest';
 import { createCombatState, damageTrainCar, pushExplosion, resetCombatState } from '../src/combat/targets.ts';
+import { spawnBullet } from '../src/combat/weapons.ts';
 import { buildWorldRenderState, createInitialGameState } from '../src/core/state.ts';
+import { createMissionSession } from '../src/mission/session.ts';
 import { AssetLoader, type LoadedAssetResult } from '../src/render/assetLoader.ts';
 import { railPitchAtS, railSurfaceYAtZ } from '../src/world/railway.ts';
 import { CombatVisuals } from '../src/world/combatVisuals.ts';
+import { PoValleyWorldScene } from '../src/world/worldScene.ts';
+
+it('draws player rounds only for the active chapter and clears them between flights', () => {
+  const world = new PoValleyWorldScene(new AssetLoader({ manifestUrl: 'invalid://skip' }));
+  const camera = new THREE.PerspectiveCamera();
+  const state = createInitialGameState();
+  const session = createMissionSession(state);
+  session.segunda.start(state);
+  const frame = buildWorldRenderState(state, 1);
+  const sync = () => world.syncCombat(session, frame, 1, camera);
+  const shared = world.scene.getObjectByName('player_tracers') as THREE.InstancedMesh;
+  for (const [theatre, pool, x] of [
+    ['piave', session.combat.playerBullets, 10],
+    ['prologue', session.prologue.combat.playerBullets, 20],
+    ['suffolk', session.suffolk.combat.playerBullets, 30],
+    ['segunda', session.segunda.bullets, 40],
+  ] as const) {
+    world.setTheatre(theatre);
+    expect(shared.count).toBe(0);
+    spawnBullet(pool, { x, y: 30, z: 50 }, { x: 0, y: 0, z: -100 }, 1, 1);
+    frame.screen = 'mission';
+    sync();
+    const visible: number[] = [];
+    world.scene.traverseVisible(node => {
+      if (node.name !== 'player_tracers' && node.name !== 'segunda_tracers') return;
+      if (!(node instanceof THREE.InstancedMesh)) return;
+      const matrix = new THREE.Matrix4();
+      for (let i = 0; i < node.count; i++) {
+        node.getMatrixAt(i, matrix);
+        visible.push(matrix.elements[12]!);
+      }
+    });
+    expect(visible, theatre).toEqual([x]);
+    if (theatre !== 'segunda') {
+      frame.screen = 'menu';
+      sync();
+      expect(shared.visible).toBe(false);
+      expect(shared.count).toBe(0);
+      frame.screen = 'mission';
+      sync();
+    }
+  }
+});
 
 it('restores sparse Piave pools after destruction, chapter changes and combat reset', () => {
   const scene = new THREE.Scene();
   const visuals = new CombatVisuals(scene);
   const camera = new THREE.PerspectiveCamera();
   const frame = buildWorldRenderState(createInitialGameState(), 1);
+  frame.screen = 'mission';
   const combat = createCombatState();
   const sync = (time: number) => {
     frame.simTimeSec = time;
@@ -74,19 +121,57 @@ it('lets the camera and light cull each loaded wingman and locomotive independen
   const scene = new THREE.Scene();
   const loader = new AssetLoader();
   loader.loadAssetOrProxy = async (id, proxy): Promise<LoadedAssetResult> => {
-    if (id !== 'p47' && id !== 'steam_train') return { source: 'proxy', object: proxy() };
+    if (id !== 'p47' && id !== 'segunda-engine') return { source: 'proxy', object: proxy() };
     const mesh = new THREE.Mesh(new THREE.BoxGeometry());
     mesh.name = id;
     mesh.castShadow = true;
-    return { source: 'glb', object: new THREE.Group().add(mesh) };
+    const root = new THREE.Group().add(mesh);
+    if (id === 'segunda-engine') {
+      const stack = new THREE.Object3D();
+      stack.name = 'StackLip';
+      const glb = readFileSync('public/assets/segunda-engine.glb');
+      const nodes: { name: string; translation: number[] }[] = JSON.parse(glb.subarray(20, 20 + glb.readUInt32LE(12)).toString()).nodes;
+      stack.position.fromArray(nodes.find(node => node.name === stack.name)!.translation);
+      root.add(stack);
+    }
+    return { source: 'glb', object: root };
   };
-  new CombatVisuals(scene, loader);
+  const visuals = new CombatVisuals(scene, loader);
+  const frame = buildWorldRenderState(createInitialGameState(), 1);
+  const combat = createCombatState();
+  const sync = () => visuals.sync(combat, frame, 0.5, new THREE.PerspectiveCamera());
+  sync();
   await Promise.resolve();
-  for (const [id, count] of [['p47', 2], ['steam_train', 1]] as const) {
+  expect(scene.getObjectByName('segunda-engine')).toBeUndefined();
+  frame.screen = 'mission';
+  sync();
+  await Promise.resolve();
+  sync();
+  for (const [id, count] of [['p47', 2], ['segunda-engine', 1]] as const) {
     const models = scene.getObjectsByProperty('name', id);
     expect(models).toHaveLength(count);
     for (const model of models) expect(model).toMatchObject({ frustumCulled: true, castShadow: true });
   }
+  const stack = scene.getObjectByName('StackLip')!;
+  const loco = combat.train.loco;
+  loco.prevPos.z -= 2;
+  loco.headingRad = 0.4;
+  sync();
+  const z = loco.pos.z - 1;
+  const expected = stack.position.clone()
+    .applyEuler(new THREE.Euler(railPitchAtS(loco.s), loco.headingRad, 0, 'YXZ'))
+    .add(new THREE.Vector3(loco.pos.x, railSurfaceYAtZ(z, loco.pos.y), z));
+  expect(stack.getWorldPosition(new THREE.Vector3()).distanceTo(expected)).toBeLessThan(1e-5);
+  const smoke = scene.getObjectByName('smoke_puffs') as THREE.InstancedMesh;
+  const heights = () => Array.from({ length: smoke.count }, (_, i) => {
+    const m = new THREE.Matrix4();
+    smoke.getMatrixAt(i, m);
+    return m.elements[13];
+  });
+  const before = heights();
+  stack.position.y += 1;
+  sync();
+  expect(heights().some((y, i) => Math.abs(y - before[i]! - 1) < 1e-4)).toBe(true);
 });
 
 it('keeps boxcars aligned through proxy swap, destruction, track exit and reset', async () => {
@@ -98,12 +183,13 @@ it('keeps boxcars aligned through proxy swap, destruction, track exit and reset'
   model.add(mesh);
   const loader = new AssetLoader();
   loader.loadAssetOrProxy = async (id, proxy): Promise<LoadedAssetResult> =>
-    id === 'boxcar' ? { source: 'glb', object: model } : { source: 'proxy', object: proxy() };
+    id === 'segunda-boxcar' ? { source: 'glb', object: model } : { source: 'proxy', object: proxy() };
   const visuals = new CombatVisuals(scene, loader);
   const batch = scene.getObjectByName('train_boxcars') as THREE.InstancedMesh;
   const combat = createCombatState();
   const frame = buildWorldRenderState(createInitialGameState(), 1);
   const camera = new THREE.PerspectiveCamera();
+  frame.screen = 'mission';
   const sync = () => visuals.sync(combat, frame, 0.5, camera);
   const cars = combat.train.boxcars;
   const car = cars[1]!;
@@ -130,8 +216,6 @@ it('keeps boxcars aligned through proxy swap, destruction, track exit and reset'
   wrapper.position.set(car.pos.x - 1, railSurfaceYAtZ(z, car.pos.y), z);
   wrapper.rotation.set(railPitchAtS(car.s), car.headingRad, 0, 'YXZ');
   const expected = new THREE.Group();
-  expected.rotation.y = -Math.PI / 2;
-  expected.scale.set(1.32, 1.02, 1.15);
   expected.add(mesh.clone());
   wrapper.add(expected);
   wrapper.updateMatrixWorld(true);

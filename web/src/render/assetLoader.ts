@@ -23,6 +23,8 @@ export interface LoadedAssetResult {
 export interface InstancedAssetTransform {
   pos: { x: number; y: number; z: number };
   rotY: number;
+  pitch?: number;
+  roll?: number;
   scale?: number | { x: number; y: number; z: number };
 }
 
@@ -32,6 +34,7 @@ export interface InstancedAssetOptions {
   receiveShadow?: boolean;
   frustumCulled?: boolean;
   matteClamp?: boolean;
+  localMaterial?: boolean;
   onLoaded?: (mesh: THREE.InstancedMesh) => void;
 }
 
@@ -48,16 +51,17 @@ const ASSET_LOAD_PRIORITY: Readonly<Record<string, number>> = {
   hangar01: 1,
   hangar02: 2,
   tower: 3,
-  railway_bridge: 4,
+  'piave-railway-bridge': 4,
   bf109: 5,
   flak88: 6,
-  steam_train: 7,
-  boxcar: 8,
-  church01: 9,
-  house01: 10,
-  village_building: 11,
-  church: 12,
-  farmhouse: 13,
+  'piave-truck': 7,
+  'segunda-engine': 8,
+  'segunda-boxcar': 9,
+  'seconda-church': 9,
+  'segunda-house': 10,
+  'winter-farmhouse-lod': 11,
+  'suffolk-house': 10,
+  'segunda-house-lod': 13,
   ammo_depot: 14,
   bunker: 15,
   boxes01: 16,
@@ -67,11 +71,6 @@ const ASSET_LOAD_PRIORITY: Readonly<Record<string, number>> = {
 
 const HERO_AIRCRAFT_IDS = new Set(['p47', 'bf109']);
 const MATTE_SCENERY_IDS = new Set([
-  'house01',
-  'village_building',
-  'farmhouse',
-  'church',
-  'church01',
   'hangar02',
   'ammo_depot',
   'bunker',
@@ -252,11 +251,12 @@ export class AssetLoader {
       : sourceMesh.material;
     if (!rawMat) return null;
 
+    const material = options?.localMaterial ? rawMat.clone() : rawMat;
     if (options?.matteClamp ?? true) {
-      applySceneryMatteClamp(rawMat);
+      applySceneryMatteClamp(material);
     }
 
-    const instanced = new THREE.InstancedMesh(sourceMesh.geometry, rawMat, transforms.length);
+    const instanced = new THREE.InstancedMesh(sourceMesh.geometry, material, transforms.length);
     instanced.name = options?.name ?? `instanced_${id}`;
     instanced.castShadow = options?.castShadow ?? true;
     instanced.receiveShadow = options?.receiveShadow ?? true;
@@ -270,7 +270,7 @@ export class AssetLoader {
     for (let i = 0; i < transforms.length; i += 1) {
       const t = transforms[i]!;
       dummy.position.set(t.pos.x, t.pos.y, t.pos.z);
-      dummy.rotation.set(0, t.rotY, 0);
+      dummy.rotation.set(t.pitch ?? 0, t.rotY, t.roll ?? 0, 'YXZ');
       if (typeof t.scale === 'number') {
         dummy.scale.setScalar(t.scale);
       } else if (t.scale) {

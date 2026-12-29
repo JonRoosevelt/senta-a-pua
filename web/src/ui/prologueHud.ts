@@ -23,9 +23,7 @@ import {
   bombReleaseCommand,
   bombReleaseReady,
   formatDistance,
-  shouldSuppressTargetLabel,
   targetLabelOverlapsTouchControls,
-  waypointLabelOverlapsTouchChrome,
   type HudObjectiveRow,
   type HudOverlayData,
   type HudTargetMarker,
@@ -126,7 +124,7 @@ export function buildPrologueHudOverlay(
   let waypoint: HudWaypoint | null = null;
   if (flow.phase === 'APPROACH') {
     const gate: Vec3 = { x: PROLOGUE_CONFIG.approachGate.x, y: 150, z: PROLOGUE_CONFIG.approachGate.z };
-    const p = projectHudPoint(gate, camera, width, height);
+    const p = projectHudPoint(gate, camera, width, height, undefined, undefined, 'projected');
     const dx = gate.x - player.pos.x;
     const dy = gate.y - player.pos.y;
     const dz = gate.z - player.pos.z;
@@ -192,7 +190,7 @@ export function buildPrologueHudOverlay(
         targetCenter.z - player.pos.z,
       ),
       locked: targetLocked,
-      labelHidden: false,
+      labelHidden: p.onScreen && flow.phase === 'HANGAR_ATTACK',
       label: targetLabel,
     };
   }
@@ -223,10 +221,7 @@ export function buildPrologueHudOverlay(
     const activeBomb = combat.bombs.items.find((b) => b.active);
     const tooLow = player.altitudeAgl < PROLOGUE_CONFIG.minBombReleaseAgl;
     const returning = !target?.onScreen;
-    if (activeBomb && target) {
-      if (target.y > height * 0.48) target = null;
-      else target.labelHidden = true;
-    }
+    if (activeBomb && target && target.y > height * 0.48) target = null;
     if (returning && target) {
       if (tooLow || activeBomb || !combat.bombsRemaining) target = null;
       else if (state.mission.touchAssist) {
@@ -282,16 +277,9 @@ export function buildPrologueHudOverlay(
     criticalTip = true;
   }
 
-  if (target && bombSight && shouldSuppressTargetLabel(target, bombSight)) {
-    target.labelHidden = true;
-  }
   if (target && state.mission.touchAssist && targetLabelOverlapsTouchControls(target, width, height)) {
     target.labelHidden = true;
   }
-  if (waypoint && state.mission.touchAssist) {
-    waypoint.labelHidden = waypointLabelOverlapsTouchChrome(waypoint, width, height, false);
-  }
-
   const radio = flow.radio && !flow.radio.waitSec
     ? {
         speaker: flow.radio.speaker,

@@ -83,6 +83,99 @@ describe('Wave 19C Prologue HUD parity (target, aim lock, bomb sight, waypoint)'
     expect(overlay.waypoint!.distanceM).toBeGreaterThan(600);
   });
 
+  it.each([[844, 390], [640, 320]])('keeps the Suzzara waypoint label clear of ordnance at %i × %i',
+    (width, height) => {
+      const state = airState(0, 75, 1540);
+      const combat = createPrologueCombatState();
+      const flow = createPrologueFlowState();
+      const camera = cameraLookingAt(state.player.pos, { x: 0, y: 75, z: 1640 });
+      const overlay = buildPrologueHudOverlay(state, combat, flow, camera, width, height, 0);
+      const root = document.createElement('div');
+      const shell = new HudShell(root);
+      const ordnance = root.querySelector<HTMLElement>('.hud-ordinance')!;
+      const marker = root.querySelector<HTMLElement>('.hud-waypoint')!;
+      const label = root.querySelector<HTMLElement>('.hud-waypoint-label')!;
+      const waypoint = overlay.waypoint!;
+      Object.assign(waypoint, { x: width - 175, y: height - 84, onScreen: true });
+      ordnance.getBoundingClientRect = () => new DOMRect(width - 172, height - 76, 148, 52);
+      label.getBoundingClientRect = () => {
+        const offset = Number(label.style.top.match(/\+ (-?[\d.]+)px/)?.[1] ?? 0);
+        return new DOMRect(waypoint.x - 60, waypoint.y + 13 + offset, 120, 15);
+      };
+
+      expect(labelRectsOverlap(label.getBoundingClientRect(), ordnance.getBoundingClientRect())).toBe(true);
+      shell.update(buildWorldRenderState(state, 1), overlay, 'keyboard');
+      expect(marker.classList.contains('is-onscreen')).toBe(true);
+      expect(marker.classList.contains('is-label-suppressed')).toBe(false);
+      expect(label.classList.contains('is-under-chrome')).toBe(false);
+      expect(label.getBoundingClientRect().bottom).toBeLessThan(waypoint.y);
+      expect(labelRectsOverlap(label.getBoundingClientRect(), ordnance.getBoundingClientRect())).toBe(false);
+
+      waypoint.x = width / 2;
+      shell.update(buildWorldRenderState(state, 1), overlay, 'keyboard');
+      expect(label.getBoundingClientRect().top).toBe(waypoint.y + 13);
+    });
+
+  it('clips the touch waypoint along its bearing at either edge of the control corridor', () => {
+    const state = airState(0, 150, 300);
+    const camera = cameraLookingAt(state.player.pos, { x: 0, y: 150, z: 900 });
+    const overlay = buildPrologueHudOverlay(state, createPrologueCombatState(), createPrologueFlowState(),
+      camera, window.innerWidth, window.innerHeight, 0);
+    const cx = window.innerWidth / 2;
+    const cy = window.innerHeight / 2;
+    const root = document.createElement('div');
+    const shell = new HudShell(root);
+    root.insertAdjacentHTML('beforeend',
+      '<div class="touch-controls"><div class="touch-stick"></div><div class="touch-right"></div></div>');
+    document.body.append(root);
+    document.body.classList.add('is-touch', 'touch-active');
+    root.querySelector('.touch-stick')!.getBoundingClientRect = () => new DOMRect(cx - 220, cy, 120, 120);
+    root.querySelector('.touch-right')!.getBoundingClientRect = () => new DOMRect(cx + 100, cy, 170, 120);
+    const marker = root.querySelector<HTMLElement>('.hud-waypoint')!;
+    const arrow = root.querySelector<HTMLElement>('.hud-waypoint-arrow')!;
+    const render = buildWorldRenderState(state, 1);
+    const waypoint = overlay.waypoint!;
+
+    try {
+      Object.assign(waypoint, { x: cx, y: cy, onScreen: true });
+      shell.update(render, overlay, 'touch');
+      expect(marker.style.transform).toBe(`translate3d(${cx}px, ${cy}px, 0)`);
+      expect(marker.classList.contains('is-onscreen')).toBe(true);
+
+      for (const side of [-1, 1]) {
+        Object.assign(waypoint, { x: cx + side * 136, y: cy + 40, angleRad: Math.atan2(side * 136, -40) });
+        shell.update(render, overlay, 'touch');
+        expect(marker.classList.contains('is-visible')).toBe(true);
+        expect(marker.classList.contains('is-offscreen')).toBe(true);
+        expect(marker.style.transform).toBe(`translate3d(${cx + side * 68}px, ${cy + 20}px, 0)`);
+        const rotation = Number(arrow.style.transform.match(/rotate\(([-.\d]+)rad\)/)?.[1]);
+        expect(rotation + Math.PI / 2).toBeCloseTo(waypoint.angleRad, 2);
+      }
+    } finally {
+      root.remove();
+      document.body.classList.remove('is-touch', 'touch-active');
+    }
+  });
+
+  it('keeps the Suzzara bearing continuous across the sides of the camera', () => {
+    const gate = PROLOGUE_CONFIG.approachGate;
+    const state = airState(gate.x + 300, 225, gate.z);
+    const camera = cameraLookingAt(state.player.pos, { ...state.player.pos, z: gate.z + 100 });
+    const flow = createPrologueFlowState();
+    const combat = createPrologueCombatState();
+    const waypointAt = (offset: number) => {
+      camera.position.z = gate.z + offset;
+      return buildPrologueHudOverlay(state, combat, flow, camera, 640, 320, 0).waypoint!;
+    };
+    const ahead = waypointAt(-1);
+    const behind = waypointAt(1);
+    expect(ahead.onScreen).toBe(false);
+    expect(behind.onScreen).toBe(false);
+    expect(behind.x).toBeCloseTo(ahead.x);
+    expect(behind.y).toBeCloseTo(ahead.y);
+    expect(behind.angleRad).toBeCloseTo(ahead.angleRad);
+  });
+
   it('marks the nearest gun with a CANHÃO target label and aim lock during SUPPRESS_FLAK', () => {
     const state = airState(-20, 160, 1450);
     state.mission.stateLabel = 'Silenciar Flak';
@@ -157,7 +250,6 @@ describe('Wave 19C Prologue HUD parity (target, aim lock, bomb sight, waypoint)'
     expect(overlay.bombSight!.released).toBe(false);
     expect(bombReleaseReady(overlay.bombSight)).toBe(true);
     expect(overlay.target?.label).toBe('DEPÓSITO DO MEIO');
-    // Bomb sight label near target center suppresses duplicate target label.
     expect(overlay.target?.labelHidden).toBe(true);
 
     flow.phase = 'DISABLE_SUPPORT';
@@ -176,6 +268,21 @@ describe('Wave 19C Prologue HUD parity (target, aim lock, bomb sight, waypoint)'
     expect(released.bombSight?.released).toBe(true);
     expect(bombReleaseReady(released.bombSight)).toBe(false);
     expect(bombSightLabelText(released.bombSight!)).toBe('EM VOO');
+  });
+
+  it.each([-1, 1])('clears the depot facade during a bombing approach from side %i', (side) => {
+    const combat = createPrologueCombatState();
+    const roof = hangarCenter(combat.hangar);
+    const flow = createPrologueFlowState();
+    flow.phase = 'HANGAR_ATTACK';
+    const state = airState(roof.x, 75, roof.z + side * 200, side < 0 ? 180 : 0);
+    state.player.velocity.y = -14;
+    const camera = cameraLookingAt(state.player.pos, roof);
+    const overlay = buildPrologueHudOverlay(state, combat, flow, camera, 1920, 1080, 0);
+
+    expect(overlay.target).toMatchObject({ onScreen: true, label: 'DEPÓSITO DO MEIO', labelHidden: true });
+    expect(overlay.bombSight).toMatchObject({ onScreen: true, showImpactDiamond: true, onTarget: false });
+    expect(overlay.lesson?.text).toBe('Mire no centro do telhado');
   });
 
   it('hides the target/aim/bomb markers once the blast beat removes player control', () => {

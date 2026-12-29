@@ -56,7 +56,7 @@ export class TouchControls implements InputSource {
   private throttlePointer: number | null = null;
   private desiredThrottle = 0.32;
 
-  private fireHeld = false;
+  private fireTap = false;
   private bombTap = false;
 
   private readonly overlay = createFlightInput();
@@ -139,14 +139,28 @@ export class TouchControls implements InputSource {
     });
     this.bind(window, 'blur', () => this.clearHeldActions());
     this.bind(window, 'pointercancel', (event) => this.releasePointer(event.pointerId));
-    this.bind(window, 'pointerup', (event) => this.releasePointer(event.pointerId));
-    this.bind(window, 'touchcancel', () => this.clearHeldActions());
+    this.bind(window, 'pointerup', (event) => this.releasePointer(event.pointerId, true));
+    this.bind(window, 'touchcancel', (event) => {
+      // WebKit can omit other held fingers from touches. Touch IDs also differ from pointer IDs.
+      const changed = Array.from(event.changedTouches);
+      const remaining = Array.from(event.touches);
+      if (!changed.length && !remaining.length) return this.clearHeldActions();
+      const cancelled = (control: HTMLElement) => {
+        const onControl = (touch: Touch) => touch.target instanceof Node && control.contains(touch.target);
+        return changed.some(onControl) && !remaining.some(onControl);
+      };
+      if (this.stickPointer !== null && cancelled(this.stick)) this.releasePointer(this.stickPointer);
+      if (this.throttlePointer !== null && cancelled(this.throttleEl)) this.releasePointer(this.throttlePointer);
+      for (const [id, key] of this.buttonPointerKeys) {
+        if (cancelled(key === FIRE_BUTTON_KEY ? this.fireBtn : this.bombBtn)) this.releasePointer(id);
+      }
+    });
     this.bind(document, 'visibilitychange', () => {
       if (document.visibilityState === 'hidden') this.clearHeldActions();
     });
   }
 
-  private releasePointer(pointerId: number): void {
+  private releasePointer(pointerId: number, completed = false): void {
     if (this.stickPointer === pointerId) {
       this.stickPointer = null;
       this.stickX = 0;
@@ -155,16 +169,16 @@ export class TouchControls implements InputSource {
       this.positionKnob();
     }
     if (this.throttlePointer === pointerId) this.throttlePointer = null;
-    if (this.buttonPointerKeys.has(pointerId)) {
-      const key = this.buttonPointerKeys.get(pointerId);
-      this.buttonPointerKeys.delete(pointerId);
-      const stillHeld = this.hasButtonPointer(key ?? '');
-      if (key === FIRE_BUTTON_KEY && !stillHeld) {
-        this.fireHeld = false;
-        this.fireBtn.classList.remove('is-pressed');
-      } else if (key === BOMB_BUTTON_KEY && !stillHeld) {
-        this.bombBtn.classList.remove('is-pressed');
-      }
+    const key = this.buttonPointerKeys.get(pointerId);
+    if (!key) return;
+    this.buttonPointerKeys.delete(pointerId);
+    if (this.hasButtonPointer(key)) return;
+    if (key === FIRE_BUTTON_KEY) {
+      if (!completed) this.fireTap = false;
+      this.fireBtn.classList.remove('is-pressed');
+    } else {
+      if (!completed) this.bombTap = false;
+      this.bombBtn.classList.remove('is-pressed');
     }
   }
 
@@ -176,7 +190,7 @@ export class TouchControls implements InputSource {
   }
 
   clearHeldActions(): void {
-    this.fireHeld = false;
+    this.fireTap = false;
     this.bombTap = false;
     this.buttonPointerKeys.clear();
     this.stickX = 0;
@@ -310,16 +324,14 @@ export class TouchControls implements InputSource {
       } catch {
         // ignore
       }
-      if (key === FIRE_BUTTON_KEY) this.fireHeld = true;
+      if (key === FIRE_BUTTON_KEY) this.fireTap = true;
       else this.bombTap = true;
       btn.classList.add('is-pressed');
     };
     const release = (event: PointerEvent): void => {
-      if (this.buttonPointerKeys.get(event.pointerId) !== key) return;
-      this.buttonPointerKeys.delete(event.pointerId);
-      if (this.hasButtonPointer(key)) return;
-      if (key === FIRE_BUTTON_KEY) this.fireHeld = false;
-      btn.classList.remove('is-pressed');
+      if (this.buttonPointerKeys.get(event.pointerId) === key) {
+        this.releasePointer(event.pointerId, event.type === 'pointerup');
+      }
     };
     this.bind(btn, 'pointerdown', press);
     this.bind(btn, 'pointerup', release);
@@ -402,7 +414,8 @@ export class TouchControls implements InputSource {
         this.options.getThrottle(),
         this.desiredThrottle,
       );
-      overlay.fire = this.fireHeld;
+      overlay.fire = this.fireTap || this.hasButtonPointer(FIRE_BUTTON_KEY);
+      this.fireTap = false;
       if (this.bombTap) {
         overlay.bomb = true;
         this.bombTap = false;

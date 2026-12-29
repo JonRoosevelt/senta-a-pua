@@ -1,3 +1,4 @@
+import { samplePoValleyGrid, samplePoValleyHeight, sampleTruckPose } from '../world/poValleyHeight.ts';
 import { FIXED_DT } from '../core/clock.ts';
 import {
   distVec3,
@@ -20,7 +21,8 @@ import {
   TRUCKS_CONFIG,
   WEAPONS_CONFIG,
 } from './config.ts';
-import { RAIL_POINTS, railPoseAt, sAtZ } from './railPath.ts';
+import { carAnchor, piaveCarPose, railPose, RAIL_POINTS, railPoseAt, sAtZ } from './railPath.ts';
+import { carContactT, deckContactT } from './piaveContact.ts';
 import { createWingmen } from './wingmen.ts';
 import {
   advanceBomb,
@@ -116,8 +118,8 @@ export interface TrainCarState {
   pos: Vec3;
   prevPos: Vec3;
   s: number;
+  prevS: number;
   headingRad: number;
-  radius: number;
   health: number;
   maxHealth: number;
   destroyed: boolean;
@@ -361,7 +363,7 @@ const GAP_START_S = sAtZ(RAIL_POINTS.bridgeGapStartZ);
 const GAP_STOP_S = sAtZ(RAIL_POINTS.bridgeGapStartZ - TRAIN_CONFIG.gapStopMargin);
 const GAP_CLEARANCE_EPS = 1e-3;
 
-function makeTrainCar(id: string, kind: 'loco' | 'boxcar', index: number, radius: number, health: number): TrainCarState {
+function makeTrainCar(id: string, kind: 'loco' | 'boxcar', index: number, health: number): TrainCarState {
   return {
     id,
     kind,
@@ -369,8 +371,8 @@ function makeTrainCar(id: string, kind: 'loco' | 'boxcar', index: number, radius
     pos: { x: TRAIN_CONFIG.trackX, y: TRAIN_CONFIG.y, z: 0 },
     prevPos: { x: TRAIN_CONFIG.trackX, y: TRAIN_CONFIG.y, z: 0 },
     s: 0,
+    prevS: 0,
     headingRad: 0,
-    radius,
     health,
     maxHealth: health,
     destroyed: false,
@@ -384,7 +386,7 @@ function createTrain(): TrainState {
   const boxcars: TrainCarState[] = [];
   for (let i = 0; i < TRAIN_CONFIG.boxcarCount; i += 1) {
     boxcars.push(
-      makeTrainCar(`boxcar_${i + 1}`, 'boxcar', i, TRAIN_CONFIG.boxcarRadius, TRAIN_CONFIG.boxcarHealth),
+      makeTrainCar(`boxcar_${i + 1}`, 'boxcar', i, TRAIN_CONFIG.boxcarHealth),
     );
   }
   const train: TrainState = {
@@ -396,11 +398,18 @@ function createTrain(): TrainState {
     headS: sAtZ(TRAIN_CONFIG.startLocoZ) + TRAIN_CONFIG.locoCenterOffset,
     speed: TRAIN_CONFIG.speed,
     headZ: TRAIN_CONFIG.startLocoZ,
-    loco: makeTrainCar('loco', 'loco', 0, TRAIN_CONFIG.locoRadius, TRAIN_CONFIG.locoHealth),
+    loco: makeTrainCar('loco', 'loco', 0, TRAIN_CONFIG.locoHealth),
     boxcars,
   };
   layoutTrain(train, true);
   return train;
+}
+
+function snapCarPose(car: TrainCarState) {
+  car.prevS = car.s;
+  car.prevPos.x = car.pos.x;
+  car.prevPos.y = car.pos.y;
+  car.prevPos.z = car.pos.z;
 }
 
 function layoutTrain(train: TrainState, snapPrev = false): void {
@@ -413,11 +422,7 @@ function layoutTrain(train: TrainState, snapPrev = false): void {
     car.pos.y = pose.y;
     car.pos.z = pose.z;
     car.headingRad = pose.headingRad;
-    if (snapPrev) {
-      car.prevPos.x = car.pos.x;
-      car.prevPos.y = car.pos.y;
-      car.prevPos.z = car.pos.z;
-    }
+    if (snapPrev) snapCarPose(car);
   };
   place(train.loco, train.headS - cfg.locoCenterOffset);
   for (let i = 0; i < train.boxcars.length; i += 1) {
@@ -449,17 +454,13 @@ export function syncTrainBridgeGap(combat: CombatState): void {
     const half = trainCarHalfLength(car);
     if (!car.lostInGap && isTrainCarOverBridgeGap(z, half)) {
       car.lostInGap = true;
-      car.prevPos.x = car.pos.x;
-      car.prevPos.y = car.pos.y;
-      car.prevPos.z = car.pos.z;
+      snapCarPose(car);
       if (!car.destroyed) newlyLostLive = true;
       continue;
     }
     if (car.destroyed || car.lostInGap) continue;
     if (isTrainCarOverBridgeGap(car.prevPos.z, half)) {
-      car.prevPos.x = car.pos.x;
-      car.prevPos.y = car.pos.y;
-      car.prevPos.z = car.pos.z;
+      snapCarPose(car);
     }
     anyLiveRemaining = true;
     const frontS = car.s + half;
@@ -616,6 +617,10 @@ export function countKilledFighters(combat: CombatState): number {
   return combat.fighter.active && !combat.fighter.alive ? 1 : 0;
 }
 
+export function trainCarCenter(combat: CombatState, car: TrainCarState, height = 2.4): Vec3 {
+  return carAnchor(piaveCarPose(car, combat, isBridgeDestroyed(combat)), height);
+}
+
 export function trainCars(train: TrainState): TrainCarState[] {
   return [train.loco, ...train.boxcars];
 }
@@ -753,7 +758,7 @@ export function damageTrainCar(
   car.destroyedPos = { x: car.pos.x, y: car.pos.y, z: car.pos.z };
   if (car.kind === 'loco') combat.train.stopRequested = true;
   void source;
-  pushExplosion(combat, 'train', { x: car.pos.x, y: car.pos.y, z: car.pos.z });
+  pushExplosion(combat, 'train', trainCarCenter(combat, car));
   return true;
 }
 
@@ -782,20 +787,12 @@ export function stepTrain(combat: CombatState, dt: number): void {
   const train = combat.train;
   if (train.escaped) return;
   for (const car of trainCars(train)) {
-    if (car.destroyed) {
-      if (car.destroyedPos) {
-        car.pos.x = car.destroyedPos.x;
-        car.pos.y = car.destroyedPos.y;
-        car.pos.z = car.destroyedPos.z;
-      }
-      car.prevPos.x = car.pos.x;
-      car.prevPos.y = car.pos.y;
-      car.prevPos.z = car.pos.z;
-      continue;
+    if (car.destroyed && car.destroyedPos) {
+      car.pos.x = car.destroyedPos.x;
+      car.pos.y = car.destroyedPos.y;
+      car.pos.z = car.destroyedPos.z;
     }
-    car.prevPos.x = car.pos.x;
-    car.prevPos.y = car.pos.y;
-    car.prevPos.z = car.pos.z;
+    snapCarPose(car);
   }
 
   const bridgeDown = isBridgeDestroyed(combat);
@@ -884,6 +881,27 @@ export function flakBarrageInterval(
   return phase < cfg.barrageWindowSec ? cfg.barrageFastIntervalSec : cfg.barrageSlowIntervalSec;
 }
 
+type GroundHeight = (x: number, z: number) => number;
+
+function truckGround(ground?: GroundHeight) {
+  if (!ground) return undefined;
+  if (ground === samplePoValleyHeight) return (x: number, z: number) => sampleTruckPose(x, z).y;
+  return (x: number, z: number) => Math.max(TRUCKS_CONFIG.spawn.y, ground(x, z));
+}
+
+function projectileGround(combat: CombatState, ground?: GroundHeight) {
+  if (ground !== samplePoValleyHeight) return ground;
+  // Cover the last bullet step before contact without changing the rest of the valley.
+  const range = TRUCKS_CONFIG.hitRadius + WEAPONS_CONFIG.bulletRadius + WEAPONS_CONFIG.bulletSpeed * FIXED_DT;
+  return (x: number, z: number) => {
+    for (const truck of combat.trucks) {
+      if (!truck.active || truck.destroyed) continue;
+      if ((truck.pos.x - x) ** 2 + (truck.pos.z - z) ** 2 <= range ** 2) return samplePoValleyGrid(x, z);
+    }
+    return ground(x, z);
+  };
+}
+
 export function startTrucks(
   combat: CombatState,
   groundHeightAt?: (x: number, z: number) => number,
@@ -891,6 +909,7 @@ export function startTrucks(
   if (combat.trucksStarted) return false;
   combat.trucksStarted = true;
   const cfg = TRUCKS_CONFIG;
+  const ground = truckGround(groundHeightAt);
   const dir = normalizeVec3(cfg.fleeDir);
   const perp = { x: -dir.z, y: 0, z: dir.x };
   const headingRad = Math.atan2(-dir.x, -dir.z);
@@ -899,9 +918,7 @@ export function startTrucks(
     const lateral = ((truck.index % 3) - 1) * cfg.lateralJitter;
     truck.pos.x = cfg.spawn.x + dir.x * back + perp.x * lateral;
     truck.pos.z = cfg.spawn.z + dir.z * back + perp.z * lateral;
-    truck.pos.y = groundHeightAt
-      ? Math.max(cfg.spawn.y, groundHeightAt(truck.pos.x, truck.pos.z))
-      : cfg.spawn.y;
+    truck.pos.y = ground?.(truck.pos.x, truck.pos.z) ?? cfg.spawn.y;
     truck.prevPos.x = truck.pos.x;
     truck.prevPos.y = truck.pos.y;
     truck.prevPos.z = truck.pos.z;
@@ -922,6 +939,7 @@ export function stepTrucks(
 ): void {
   if (!combat.trucksStarted) return;
   const cfg = TRUCKS_CONFIG;
+  const ground = truckGround(groundHeightAt);
   const dir = normalizeVec3(cfg.fleeDir);
   for (const truck of combat.trucks) {
     if (!truck.active || truck.destroyed || truck.escaped) continue;
@@ -931,9 +949,7 @@ export function stepTrucks(
     const step = cfg.speed * dt;
     truck.pos.x += dir.x * step;
     truck.pos.z += dir.z * step;
-    if (groundHeightAt) {
-      truck.pos.y = Math.max(cfg.spawn.y, groundHeightAt(truck.pos.x, truck.pos.z));
-    }
+    if (ground) truck.pos.y = ground(truck.pos.x, truck.pos.z);
     truck.travelled += step;
     truck.headingRad = Math.atan2(-dir.x, -dir.z);
     if (truck.travelled >= cfg.escapeDistance) {
@@ -996,7 +1012,7 @@ export function applyBlastDamage(
   if (!combat.train.escaped) {
     for (const car of trainCars(combat.train)) {
       if (!isTrainCarTargetable(combat.train, car)) continue;
-      const dmg = damageAt(car.pos);
+      const dmg = damageAt(trainCarCenter(combat, car));
       if (dmg > 0) {
         if (!apply) return true;
         damageTrainCar(combat, car, dmg, source);
@@ -1026,6 +1042,7 @@ export function applyBlastDamage(
 export function getAimCandidates(
   combat: CombatState,
   out: AimCandidate[],
+  groundHeightAt?: GroundHeight,
 ): AimCandidate[] {
   out.length = 0;
   for (const pillar of combat.pillars) {
@@ -1060,13 +1077,18 @@ export function getAimCandidates(
         : Infinity;
       out.push({
         id: `train:${car.id}`,
-        pos: car.pos,
-        positionAt: (timeSec) => railPoseAt(Math.min(car.s + combat.train.speed * timeSec, maxS)),
+        pos: trainCarCenter(combat, car),
+        positionAt: (timeSec) => {
+          const s = Math.min(car.s + combat.train.speed * timeSec, maxS);
+          const p = railPoseAt(s);
+          return carAnchor(railPose(p, s, p.headingRad, combat, bridgeDown));
+        },
       });
     }
   }
   if (combat.trucksStarted) {
     const vel = truckVelocity();
+    const ground = truckGround(groundHeightAt);
     for (const truck of combat.trucks) {
       if (!truck.active || truck.destroyed) continue;
       const center = {
@@ -1077,11 +1099,11 @@ export function getAimCandidates(
       out.push({
         id: `truck:${truck.id}`,
         pos: center,
-        positionAt: (timeSec) => ({
-          x: center.x + vel.x * timeSec,
-          y: center.y,
-          z: center.z + vel.z * timeSec,
-        }),
+        positionAt: (timeSec) => {
+          const x = center.x + vel.x * timeSec;
+          const z = center.z + vel.z * timeSec;
+          return { x, y: ground ? ground(x, z) + TRUCKS_CONFIG.hitOffsetY : center.y, z };
+        },
       });
     }
   }
@@ -1108,6 +1130,8 @@ export function stepPlayerBullets(
 ): number {
   const cfg = WEAPONS_CONFIG;
   const bulletPad = cfg.bulletRadius;
+  const cars = trainCars(combat.train);
+  let down = isBridgeDestroyed(combat);
   let hits = 0;
 
   advanceBullets(combat.playerBullets, dt, groundY, (b, p0, p1) => {
@@ -1146,23 +1170,13 @@ export function stepPlayerBullets(
       }
     }
     if (!combat.train.escaped) {
-      for (let i = 0; i < combat.train.boxcars.length; i += 1) {
-        const car = combat.train.boxcars[i]!;
+      for (const car of cars) {
         if (!isTrainCarTargetable(combat.train, car)) continue;
-        const h = segmentSphereHit(p0, p1, car.pos, car.radius + bulletPad);
-        if (h.hit && h.t < bestT) {
-          bestT = h.t;
-          kind = 5;
-          index = i;
-        }
-      }
-      const loco = combat.train.loco;
-      if (isTrainCarTargetable(combat.train, loco)) {
-        const h = segmentSphereHit(p0, p1, loco.pos, loco.radius + bulletPad);
-        if (h.hit && h.t < bestT) {
-          bestT = h.t;
-          kind = 4;
-          index = 0;
+        const t = carContactT(combat, down, car, p0, p1);
+        if (t < bestT) {
+          bestT = t;
+          kind = car.kind === 'loco' ? 4 : 5;
+          index = car.index;
         }
       }
     }
@@ -1185,6 +1199,7 @@ export function stepPlayerBullets(
     switch (kind) {
       case 1:
         damagePillar(combat, combat.pillars[index]!, b.damage, 'gun');
+        down = isBridgeDestroyed(combat);
         break;
       case 2:
         damageFlak(combat, combat.flaks[index]!, b.damage);
@@ -1203,7 +1218,7 @@ export function stepPlayerBullets(
         break;
     }
     return true;
-  }, groundHeightAt);
+  }, projectileGround(combat, groundHeightAt));
 
   if (hits > 0) {
     combat.stats.roundsHit += hits;
@@ -1280,29 +1295,6 @@ function detonateBomb(combat: CombatState, pos: Vec3, touchMargin: number, playe
   combat.lastBombImpact = { outcome, timeSec: combat.timeSec, seq: combat.lastBombImpactSeq };
 }
 
-function deckContactT(p0: Vec3, p1: Vec3): number {
-  const { bridgePos, deckHalfWidth, deckHalfLength, deckHitY } = TARGETS_CONFIG;
-  let enter = 0;
-  let exit = 1;
-  for (const [start, end, min, max] of [
-    [p0.x, p1.x, bridgePos.x - deckHalfWidth, bridgePos.x + deckHalfWidth],
-    [p0.z, p1.z, bridgePos.z - deckHalfLength, bridgePos.z + deckHalfLength],
-    [p0.y, p1.y, -Infinity, deckHitY],
-  ] as const) {
-    const delta = end - start;
-    if (delta === 0) {
-      if (start < min || start > max) return Infinity;
-      continue;
-    }
-    const a = (min - start) / delta;
-    const b = (max - start) / delta;
-    enter = Math.max(enter, Math.min(a, b));
-    exit = Math.min(exit, Math.max(a, b));
-    if (enter > exit) return Infinity;
-  }
-  return enter;
-}
-
 function bombContact(
   combat: CombatState,
   bomb: BombState,
@@ -1314,6 +1306,7 @@ function bombContact(
   const p1 = bomb.pos;
   const floorAt = (p: Vec3): number => Math.max(groundY, groundHeightAt?.(p.x, p.z) ?? groundY) + 0.2;
   const groundHere = floorAt(p1);
+  const down = isBridgeDestroyed(combat);
 
   let bestT = 2;
   for (const pillar of combat.pillars) {
@@ -1330,8 +1323,7 @@ function bombContact(
   if (!combat.train.escaped) {
     for (const car of trainCars(combat.train)) {
       if (!isTrainCarTargetable(combat.train, car)) continue;
-      const h = segmentSphereHit(p0, p1, car.pos, car.radius + cfg.radius);
-      if (h.hit && h.t < bestT) bestT = h.t;
+      bestT = Math.min(bestT, carContactT(combat, down, car, p0, p1, true));
     }
   }
   if (combat.trucksStarted) {
@@ -1343,7 +1335,7 @@ function bombContact(
     }
   }
 
-  bestT = Math.min(bestT, deckContactT(p0, p1));
+  bestT = Math.min(bestT, deckContactT(combat, down, p0, p1));
   if (p1.y <= groundHere) {
     const clearance = Math.max(0, p0.y - floorAt(p0));
     const below = groundHere - p1.y;
@@ -1380,12 +1372,13 @@ export function predictPiaveBombImpact(
   };
   // Only moving targets need copies. Prediction assumes no future shots or damage.
   const projected = { ...combat, train: structuredClone(combat.train), trucks: structuredClone(combat.trucks) };
+  const ground = projectileGround(projected, groundHeightAt);
   for (let elapsed = 0; bomb.ttl > 0; elapsed += FIXED_DT) {
     stepTrain(projected, FIXED_DT);
     if (projected.strikeStarted && !projected.trucksStarted) startTrucks(projected, groundHeightAt);
     stepTrucks(projected, FIXED_DT, groundHeightAt);
     advanceBomb(bomb, FIXED_DT);
-    const contact = bombContact(projected, bomb, groundY, groundHeightAt);
+    const contact = bombContact(projected, bomb, groundY, ground);
     if (!contact) continue;
     const cfg = BOMB_CONFIG;
     const margin = touchAssist ? cfg.touchHitMargin : 0;
@@ -1421,12 +1414,13 @@ export function stepBombsAndBlasts(
   playerPos?: Vec3,
   groundHeightAt?: (x: number, z: number) => number,
 ): void {
+  const ground = projectileGround(combat, groundHeightAt);
   stepBombs(combat.bombs, dt, groundY, (bomb) => {
-    const contact = bombContact(combat, bomb, groundY, groundHeightAt);
+    const contact = bombContact(combat, bomb, groundY, ground);
     if (!contact) return false;
     detonateBomb(combat, contact.pos, bomb.touchAssist ? BOMB_CONFIG.touchHitMargin : 0, playerPos);
     return true;
-  }, groundHeightAt);
+  }, ground);
 }
 
 function fireFlakShell(

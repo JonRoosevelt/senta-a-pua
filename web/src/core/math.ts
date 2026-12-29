@@ -292,3 +292,35 @@ export function segmentSphereHit(p0: Vec3, p1: Vec3, center: Vec3, radius: numbe
   if (t1 >= 0 && t1 <= 1) return { hit: true, t: t1 };
   return { hit: false, t: -1 };
 }
+
+export function localPoint(p: Vec3, origin: Vec3, heading: number, pitch = 0): Vec3 {
+  const x = p.x - origin.x, y = p.y - origin.y, z = p.z - origin.z;
+  const c = Math.cos(heading), s = Math.sin(heading);
+  const forward = x * s + z * c;
+  const cp = Math.cos(pitch), sp = Math.sin(pitch);
+  return { x: x * c - z * s, y: y * cp + forward * sp, z: forward * cp - y * sp };
+}
+
+export function segmentBoxT(
+  p0: Vec3, p1: Vec3, minX: number, maxX: number, minY: number, maxY: number, minZ: number, maxZ: number,
+): number {
+  let enter = 0;
+  let exit = 1;
+  for (const [start, end, min, max] of [
+    [p0.x, p1.x, minX, maxX],
+    [p0.y, p1.y, minY, maxY],
+    [p0.z, p1.z, minZ, maxZ],
+  ] as const) {
+    const delta = end - start;
+    if (delta === 0) {
+      if (start < min || start > max) return Infinity;
+      continue;
+    }
+    const a = (min - start) / delta;
+    const b = (max - start) / delta;
+    enter = Math.max(enter, Math.min(a, b));
+    exit = Math.min(exit, Math.max(a, b));
+    if (enter > exit) return Infinity;
+  }
+  return enter;
+}

@@ -19,6 +19,7 @@ import {
   isNonLethalBombImpact,
   isTrainCarTargetable,
   predictPiaveBombImpact,
+  trainCarCenter,
   trainCars,
   type PiavePillarImpact,
   type CombatState,
@@ -296,6 +297,40 @@ export function labelRectsOverlap(
   );
 }
 
+export function clearPiaveBearing<T extends ProjectedPoint>(
+  marker: T,
+  width: number,
+  height: number,
+  radius: number,
+  obstacles: readonly HudLabelRect[],
+  controls: readonly HudLabelRect[] = [],
+): T | null {
+  const dx = width / 2 - marker.x;
+  const dy = height / 2 - marker.y;
+  const chromePad = radius + 4 + 0.25;
+  const controlPad = Math.max(radius + 4, 20) + 0.25;
+  const step = 0.5 / Math.max(Math.abs(dx), Math.abs(dy));
+  let t = 0;
+  let x = marker.x;
+  let y = marker.y;
+  while (t <= 1) {
+    const contains = ({ left, right, top, bottom }: HudLabelRect, pad: number) =>
+      x >= left - pad && x <= right + pad && y >= top - pad && y <= bottom + pad;
+    const chrome = obstacles.find((rect) => contains(rect, chromePad));
+    const obstacle = chrome ?? controls.find((rect) => contains(rect, controlPad));
+    const pad = chrome ? chromePad : controlPad;
+    if (!obstacle) return t === 0 ? marker : { ...marker, x, y, onScreen: false };
+
+    // Exit the padded rectangle along the same bearing, allowing for half-pixel render rounding.
+    const exitX = dx === 0 ? Infinity : ((dx > 0 ? obstacle.right + pad : obstacle.left - pad) - marker.x) / dx;
+    const exitY = dy === 0 ? Infinity : ((dy > 0 ? obstacle.bottom + pad : obstacle.top - pad) - marker.y) / dy;
+    t = Math.min(exitX, exitY) + step;
+    x = marker.x + dx * t;
+    y = marker.y + dy * t;
+  }
+  return null;
+}
+
 export function shouldSuppressTargetLabel(
   target: Parameters<typeof targetLabelRect>[0],
   bombSight: Parameters<typeof bombSightLabelRect>[0],
@@ -358,6 +393,7 @@ export interface HudPilotLost {
 }
 
 export interface HudOverlayData {
+  segundaLowEngines?: readonly HudLabelRect[];
   state: MissionState;
   stateLabel: string;
   speedMph: number;
@@ -372,7 +408,7 @@ export interface HudOverlayData {
   radio: { speaker: string; text: string; remainingSec: number; durationSec: number } | null;
   replaceTaskWithRadio?: boolean;
   compactReturn?: boolean;
-  task: Pick<HudObjectiveRow, 'label' | 'detail'> | null;
+  task: (Pick<HudObjectiveRow, 'label' | 'detail'> & { labelSuffix?: string }) | null;
   objectives: HudObjectiveRow[];
   primaryObjectives: HudObjectiveRow[];
   secondaryGroups: HudSecondaryGroup[];
@@ -621,10 +657,24 @@ export function buildHudOverlay(
         : runwayReturnTask(PIAVE_RETURN.runway, runwayReturn, player);
     }
   }
-  const task = taskLabel ? {
+  let task: HudOverlayData['task'] = taskLabel ? {
     label: taskLabel,
     detail: flow.state === 'ATTACK_TARGET' ? `${Math.min(pillars, cfg.pillarNeeded)}/${cfg.pillarNeeded}` : '',
   } : null;
+  if (bridgeDown && ord >= 3 && ord <= 6 && !player.isDead && !combat.fighter.active) {
+    const destroyedAt = combat.pillars.filter((pillar) => pillar.destroyed)
+      .map((pillar) => pillar.destroyedAtSec).sort((a, b) => a - b)[cfg.pillarNeeded - 1] ?? 0;
+    const age = combat.timeSec - destroyedAt;
+    if (destroyedAt > 0 && age >= 0 && age < ENEMY_CONFIG.spawnDelaySec) {
+      const survivor = combat.pillars.length - pillars === 1
+        ? combat.pillars.find((pillar) => !pillar.destroyed) : undefined;
+      task = {
+        label: 'Ponte destruída',
+        detail: `${cfg.pillarNeeded}/${cfg.pillarNeeded}`,
+        labelSuffix: survivor ? ` · ${survivor.label} de pé` : undefined,
+      };
+    }
+  }
 
   const fighters = countKilledFighters(combat);
   const trainEscaped = combat.train.escaped;
@@ -706,7 +756,8 @@ export function buildHudOverlay(
   const suppressRailLock =
     (flow.state === 'NAVIGATE' || flow.state === 'TARGET_RUN') &&
     Boolean(rawGunSight?.id.startsWith('train:'));
-  const gunSight = suppressRailLock ? null : rawGunSight;
+  const suppressPillarLock = bridgeDown && rawGunSight?.id.startsWith('pillar:');
+  const gunSight = suppressRailLock || suppressPillarLock ? null : rawGunSight;
   const aimLock = gunSight?.aligned ? { ...gunSight, firing: combat.prevFire } : null;
   const activeLockId = aimLock?.id ?? '';
 
@@ -878,7 +929,7 @@ export function buildHudOverlay(
     if (flow.discovered.train && !train.escaped) {
       const car = trainCars(train).find((c) => isTrainCarTargetable(train, c)) ?? null;
       if (car) {
-        const worldPos = { x: car.pos.x, y: car.pos.y + 7, z: car.pos.z };
+        const worldPos = trainCarCenter(combat, car, 7);
         const dist = Math.hypot(
           worldPos.x - player.pos.x,
           worldPos.y - player.pos.y,

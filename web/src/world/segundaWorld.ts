@@ -10,12 +10,13 @@ import { quatFromEulerYXZDeg, quatSlerp } from '../core/math.ts';
 import { computePropSpinRate } from '../flight/flightModel.ts';
 import { createP47Proxy } from './p47Proxy.ts';
 import { winterFlock } from './segundaWinter.ts';
+import { bakeWinterShadows, createWinterMask, winterGroundShadow } from './segundaShadows.ts';
 import { createPisa } from './segundaPisa.ts';
 import { createSegundaLandscape, type UpdateBatch } from './segundaLandscape.ts';
 import { createEmberSparkGeometry, createSmokeBillboardGeometry, createSmokePlumeMaterial, getSoftCloudTexture } from './vfxLook.ts';
 
 const puffs = 28;
-const steam = new THREE.Color(0xf4f2e9);
+const steam = new THREE.Color(0xd3cfc6);
 const hearth = new THREE.Color(0x62584f);
 const smoke = new THREE.Color(0x5c5b5c);
 const forward = new THREE.Vector3(0, 0, 1);
@@ -94,11 +95,25 @@ export class SegundaWorld {
   };
 
   private createCars(trainId: SegundaTrainId) {
+    const footprint = new THREE.PlaneGeometry(1, 1, 4, 4).rotateX(-Math.PI / 2);
+    const colors: number[] = [];
+    const uv = footprint.getAttribute('uv');
+    for (let i = 0; i < uv.count; i++) {
+      const rim = uv.getX(i) % 1 === 0 || uv.getY(i) % 1 === 0;
+      colors.push(0.012, 0.009, 0.008, rim ? 0 : 0.83);
+    }
+    footprint.setAttribute('color', new THREE.Float32BufferAttribute(colors, 4));
+    const shade = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false });
     return SEGUNDA_TRAIN.cars.map(car => {
       const node = new THREE.Group();
       node.name = (trainId === 'west' ? 'segunda_west_' : 'segunda_') + car.id;
       const contact = createContact(car.kind === 'engine');
-      node.add(contact);
+      const shadow = new THREE.Mesh(footprint, shade);
+      shadow.name = 'wheel_shadow';
+      shadow.position.y = 0.025;
+      shadow.scale.set(6, 1, car.halfLength * 2.36);
+      shadow.raycast = () => {};
+      node.add(contact, shadow);
       this.railway.add(node);
       const body = new THREE.Group();
       node.add(body);
@@ -226,15 +241,15 @@ export class SegundaWorld {
   private async loadDefenses(loader: AssetLoader): Promise<DefenseStatus> {
     const manifest = await loader.loadManifest();
     if (!manifest) return 'failed';
-    const { open_wagon, light_gun } = manifest.assets;
-    if (open_wagon === undefined && light_gun === undefined) return 'unconfigured';
-    if (!open_wagon?.url || !light_gun?.url) return 'failed';
+    const { 'segunda-open-wagon': wagonAsset, 'segunda-light-gun': gunAsset } = manifest.assets;
+    if (wagonAsset === undefined && gunAsset === undefined) return 'unconfigured';
+    if (!wagonAsset?.url || !gunAsset?.url) return 'failed';
     const required = async (id: string) => {
       const asset = await loader.loadAssetOrProxy(id, () => new THREE.Group());
       if (asset.source !== 'glb') throw new Error(id);
       return asset.object;
     };
-    const [deck, mount] = await Promise.all([required('open_wagon'), required('light_gun')]);
+    const [deck, mount] = await Promise.all([required('segunda-open-wagon'), required('segunda-light-gun')]);
     const socket = deck.getObjectByName('GunSocket');
     const rear = this.trains.west.find(entry => entry.car.id === 'wagon_3');
     if (!socket || !rear || !deck.getObjectByName('WagonDeckAndRunningGear')?.getObjectByProperty('isMesh', true)) return 'failed';
@@ -249,12 +264,15 @@ export class SegundaWorld {
       rack.add(gun);
       this.loads.opening.push(gun);
     }
+    mount.getObjectByName('TransportChocks')?.removeFromParent();
     const fixed = mount.clone();
     const wagon = bindGun(mount);
     const crossing = bindGun(fixed);
     if (!wagon || !crossing) return 'failed';
+    this.projectTrain(cargo, freight.node);
     freight.node.add(cargo);
     socket.add(mount);
+    this.projectTrain(deck, rear.node);
     this.loads.west.push(mount);
     rear.node.add(deck);
     this.railway.add(fixed);
@@ -271,22 +289,141 @@ export class SegundaWorld {
   }
 
   private readonly plume: THREE.InstancedMesh;
+  private readonly steamFaces = new THREE.InstancedMesh(
+    new THREE.IcosahedronGeometry(1),
+    new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, fog: true,
+      uniforms: THREE.UniformsUtils.clone(THREE.UniformsLib.fog),
+      vertexShader: `
+        #include <fog_pars_vertex>
+        varying vec3 face;
+        varying float opacity;
+        void main() {
+          vec4 mvPosition = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+          face = normalize(mat3(instanceMatrix) * normal);
+          opacity = instanceColor.r;
+          gl_Position = projectionMatrix * mvPosition;
+          #include <fog_vertex>
+        }
+      `,
+      fragmentShader: `
+        #include <fog_pars_fragment>
+        varying vec3 face;
+        varying float opacity;
+        void main() {
+          vec3 tone = mix(vec3(0.32, 0.335, 0.37), vec3(0.73, 0.68, 0.61), smoothstep(-0.65, 0.8, face.y));
+          gl_FragColor = vec4(tone, opacity);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+          #include <fog_fragment>
+        }
+      `,
+    }), 2 * puffs);
   private readonly transform = new THREE.Object3D();
+  private readonly densityColor = new THREE.Color();
   private readonly tint = new THREE.Color();
   private readonly direction = new THREE.Vector3();
   private readonly chimney = new THREE.Vector3(0, 5.95, 5.4);
   private time = 0;
   private readonly escorts: { node: THREE.Group; prop?: THREE.Object3D }[] = [];
 
+  private readonly cast = new THREE.ShaderMaterial({
+    depthTest: false, depthWrite: false, side: THREE.DoubleSide,
+    uniforms: { sun: { value: null } },
+    vertexShader: `
+      uniform vec3 sun;
+      void main() {
+        vec3 p = (modelMatrix * vec4(position, 1.0)).xyz;
+        p.xz -= p.y * sun.xz / max(sun.y, 0.05);
+        gl_Position = projectionMatrix * viewMatrix * vec4(p.x, 0.42, p.z, 1.0);
+      }
+    `,
+    fragmentShader: `void main() { gl_FragColor = vec4(1.0); }`,
+  });
+
+  // One mask covers the nearer train. The two tracks are over 2 km apart.
+  private createCastSurface() {
+    const mask = new THREE.WebGLRenderTarget(512, 512, { depthBuffer: false, samples: 4 });
+    const camera = new THREE.OrthographicCamera(-64, 64, 64, -64, 0.1, 10);
+    camera.rotation.x = -Math.PI / 2;
+    camera.layers.set(30);
+    const surface = new THREE.Mesh(new THREE.PlaneGeometry(128, 128).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: 0x121527, alphaMap: mask.texture, transparent: true, depthWrite: false, fog: false }));
+    surface.name = 'train_shadow_surface';
+    surface.raycast = () => {};
+    surface.renderOrder = -1;
+    const clear = new THREE.Color();
+    surface.onBeforeRender = renderer => {
+      const target = renderer.getRenderTarget();
+      const alpha = renderer.getClearAlpha();
+      const reset = renderer.info.autoReset;
+      renderer.getClearColor(clear);
+      renderer.info.autoReset = false;
+      camera.position.copy(surface.position);
+      camera.position.y += 5;
+      try {
+        renderer.setRenderTarget(mask);
+        renderer.setClearColor(0, 0);
+        renderer.render(this.railway, camera);
+      } finally {
+        renderer.setRenderTarget(target);
+        renderer.setClearColor(clear, alpha);
+        renderer.info.autoReset = reset;
+      }
+    };
+    this.railway.add(surface);
+    return surface;
+  }
+
+  private readonly castSurface = this.createCastSurface();
+
+  private readonly projections: { shade: THREE.Mesh; car: THREE.Object3D }[] = [];
+
+  private projectTrain(model: THREE.Object3D, car: THREE.Object3D) {
+    const parts: THREE.Mesh[] = [];
+    model.traverse(part => { if (part instanceof THREE.Mesh) parts.push(part); });
+    for (const part of parts) {
+      part.castShadow = false;
+      part.receiveShadow = true;
+      const shade = new THREE.Mesh(part.geometry, this.cast);
+      shade.name = 'train_cast';
+      shade.layers.set(30);
+      shade.raycast = () => {};
+      shade.frustumCulled = false;
+      part.add(shade);
+      this.projections.push({ shade, car });
+    }
+  }
+
   constructor(loader: AssetLoader, sunDir: THREE.Vector3) {
+    this.cast.uniforms.sun!.value = sunDir;
+
     this.group.name = 'segunda_world_root';
     this.railway.name = 'segunda_railway';
+    const shade = createWinterMask();
+    const waiting: THREE.InstancedMesh[] = [];
     this.landscape = createSegundaLandscape(loader, (updates, obstacles) => {
+      for (const batch of waiting) batch.castShadow = true;
+      bakeWinterShadows(shade, this.landscape);
       this.indexProps(obstacles);
       this.sceneryBatches.push(...updates);
     });
     this.indexProps();
     this.pisa = createPisa(loader, this.sceneryBatches);
+    bakeWinterShadows(shade, this.pisa);
+    for (const root of [this.landscape, this.pisa]) {
+      for (const mesh of root.children) {
+        if (mesh instanceof THREE.Mesh && mesh.receiveShadow && !mesh.castShadow &&
+            mesh.material instanceof THREE.MeshStandardMaterial) winterGroundShadow(mesh.material, shade);
+      }
+    }
+    // Until the assets settle, a single tree in the light volume would submit the entire valley.
+    for (const mesh of this.landscape.children) {
+      if (mesh instanceof THREE.InstancedMesh && mesh.castShadow) {
+        waiting.push(mesh);
+        mesh.castShadow = false;
+      }
+    }
     this.landscape.add(this.flock.mesh);
     this.group.add(this.landscape, this.railway, this.pisa);
     void loader.loadAssetOrProxy('p47', createP47Proxy).then(({ object }) => {
@@ -301,8 +438,15 @@ export class SegundaWorld {
     });
     const material = createSmokePlumeMaterial(sunDir);
     material.uniforms.uSunDir!.value = sunDir;
+    // Retain the original opacity and radius for cargo occlusion.
+    material.fragmentShader = material.fragmentShader.replace('float alpha = tex.a * vAlpha;',
+      'float alpha = tex.a * vAlpha * mix(1.0, 0.54, smoothstep(0.4, 0.6, vInstColor.r));');
     this.plume = new THREE.InstancedMesh(createSmokeBillboardGeometry(), material, 3 * puffs);
     this.plume.name = 'segunda_plume';
+    this.steamFaces.name = 'segunda_steam_faces';
+    this.steamFaces.frustumCulled = false;
+    this.steamFaces.renderOrder = 1;
+    this.railway.add(this.steamFaces);
     this.tracers.name = 'segunda_tracers';
     this.plume.frustumCulled = this.tracers.frustumCulled = false;
     this.incoming.name = 'segunda_incoming';
@@ -322,30 +466,21 @@ export class SegundaWorld {
       const paint = new THREE.MeshStandardMaterial({ vertexColors: true });
       const proxies = cars.map(({ body }) => {
         const proxy = new THREE.Mesh(geometry, paint);
+        proxy.castShadow = proxy.receiveShadow = true;
         proxy.rotation.y = Math.PI;
         proxy.position.y = engine ? 2.5 : 2.22;
         body.add(proxy);
         return proxy;
       });
-      void loader.loadAssetOrProxy(engine ? 'steam_train' : 'boxcar', () => new THREE.Group()).then(loaded => {
+      void loader.loadAssetOrProxy(engine ? 'segunda-engine' : 'segunda-boxcar', () => new THREE.Group()).then(loaded => {
         if (loaded.source !== 'glb') return;
         const model = loaded.object;
-        model.position.set(0, 0, 0);
-        model.rotation.set(0, engine ? Math.PI / 2 : -Math.PI / 2, 0);
-        model.scale.set(engine ? 0.92 : 1.32, engine ? 1.05 : 1.02, 1.15);
-        if (engine) {
-          this.chimney.set(0, 5.12, 6);
-          model.traverse(mesh => {
-            if (!(mesh instanceof THREE.Mesh && mesh.material instanceof THREE.MeshStandardMaterial)) return;
-            const paint = mesh.material.clone();
-            paint.emissive.setHex(0x2e2b28);
-            paint.emissiveIntensity = 0.48;
-            mesh.material = paint;
-          });
-        }
-        cars.forEach(({ body }, i) => {
+        if (engine) model.getObjectByName('StackLip')?.getWorldPosition(this.chimney);
+        cars.forEach(({ body, node }, i) => {
           body.remove(proxies[i]!);
-          body.add(i === 0 ? model : model.clone());
+          const car = i === cars.length - 1 ? model : model.clone();
+          this.projectTrain(car, node);
+          body.add(car);
         });
         geometry.dispose();
         paint.dispose();
@@ -408,6 +543,17 @@ export class SegundaWorld {
       this.placeTrain(train.id, headS, speed, compression, train.engineHealth === 0, train.departed && !train.identified);
     }
     this.showDefenses?.(session.defenses);
+    const center = this.castSurface.position;
+    const opening = this.trains.opening[1]!.node.position;
+    const west = this.trains.west[1]!.node.position;
+    center.copy(eye.distanceToSquared(opening) < eye.distanceToSquared(west) ? opening : west);
+    center.y = 0.42;
+    const distance = eye.distanceTo(center);
+    this.castSurface.visible = distance < 670;
+    this.castSurface.material.opacity = 0.44 * (1 - THREE.MathUtils.smoothstep(distance, 300, 670));
+    for (const { shade, car } of this.projections) {
+      shade.visible = eye.distanceToSquared(car.position) < 750 ** 2;
+    }
     this.writeTracers(this.tracers, session.bullets, alpha, eye);
     this.writeTracers(this.incoming, session.defenses?.bullets, alpha, eye);
   }
@@ -459,13 +605,14 @@ export class SegundaWorld {
     const idleSteam = searching ? 1 - motion : 0;
     const strength = disabled ? 1 : 0.38 + 0.62 * (motion + idleSteam);
     const trail = id === 'west' ? Math.min(speed * 4.8, headS - SEGUNDA_WEST_TRAIN.startS) : speed * 4.8;
+    if (id === 'opening') this.steamFaces.count = 0;
     this.tint.copy(steam).lerp(smoke, stopped);
     for (let i = 0; i < puffs; i++) {
       const age = i === 0 ? 0 : (this.time / 4.8 + i / (puffs - 1)) % 1;
       const t = age * (0.32 + 0.68 * age);
       const size = strength * (0.78 + (disabled ? 10 : 15) * Math.sqrt(t));
       const opacity = strength * (0.68 + 0.16 * stopped) * (1 - THREE.MathUtils.smoothstep(t, 0.32, 1));
-      tmp.position.set(Math.sin(11 * t + i) * t, 0.65 + 6 * Math.sqrt(t) + t * (17 + 21 * stopped + 14 * idleSteam), -trail * t)
+      tmp.position.set(Math.sin(11 * t + i) * t, 0.65 * strength + 6 * Math.sqrt(t) + t * (17 + 21 * stopped + 14 * idleSteam), -trail * t)
         .add(this.chimney)
         .applyQuaternion(loco.quaternion).add(loco.position);
       tmp.rotation.set(0, 0, i * 1.3 + t);
@@ -473,6 +620,16 @@ export class SegundaWorld {
       tmp.updateMatrix();
       this.plume.setMatrixAt(offset + i, tmp.matrix);
       this.plume.setColorAt(offset + i, this.tint);
+      if (t < 0.4 && stopped < 1) {
+        const radius = size * (0.59 + 0.055 * Math.sin(i * 5));
+        tmp.position.y += Math.sin(i * 2.4) * radius * 0.19;
+        tmp.scale.set(radius, radius * 0.85, radius * 1.16);
+        tmp.updateMatrix();
+        const index = this.steamFaces.count++;
+        this.steamFaces.setMatrixAt(index, tmp.matrix);
+        const density = 0.77 * opacity * (1 - stopped) * (1 - THREE.MathUtils.smoothstep(t, 0.08, 0.4));
+        this.steamFaces.setColorAt(index, this.densityColor.setScalar(density));
+      }
     }
     if (id === 'opening') {
       // Court at (-470, 380), house at (-478, 370), stack 30% of its width left of center.
@@ -487,6 +644,8 @@ export class SegundaWorld {
         this.plume.setColorAt(2 * puffs + i, hearth);
       }
     }
+    this.steamFaces.instanceMatrix.needsUpdate = true;
+    if (this.steamFaces.instanceColor) this.steamFaces.instanceColor.needsUpdate = true;
     this.plume.instanceMatrix.needsUpdate = true;
     this.plume.instanceColor!.needsUpdate = true;
   }

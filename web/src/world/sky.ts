@@ -37,6 +37,30 @@ export function createSkyDome(sunDirection: THREE.Vector3): THREE.Mesh {
       uniform float uSunDisc;
       uniform bool uDecember;
       ${decemberHorizon}
+      float winterWisp(vec2 delta, vec2 size, float slope) {
+        vec2 p = vec2(delta.x, delta.y - slope * delta.x) / size;
+        p.y *= clamp(1.0 - 0.65 * p.x, 0.55, 1.65);
+        return 1.0 - smoothstep(0.0, 1.0, dot(p, p));
+      }
+
+      float winterClouds(vec3 dir) {
+        // Intersect a horizontal layer so long strokes stay straight across a wide field of view.
+        vec2 p = mat2(0.94, 0.34, -0.34, 0.94) * dir.xz / dir.y;
+        float cover = winterWisp(p - vec2(2.4, 4.2), vec2(1.62, 0.22), -0.08);
+        cover = max(cover, winterWisp(p - vec2(-0.55, 3.64), vec2(0.71, 0.085), 0.06));
+        cover = max(cover, winterWisp(p - vec2(-2.7, 5.65), vec2(1.05, 0.15), 0.02));
+        cover = max(cover, winterWisp(p - vec2(2.85, -4.0), vec2(1.26, 0.19), 0.13));
+        cover = max(cover, winterWisp(p - vec2(-0.2, -5.4), vec2(1.8, 0.13), -0.06));
+        cover = max(cover, winterWisp(p.yx - vec2(-0.6, -4.7), vec2(1.37, 0.16), -0.18));
+        cover = max(cover, winterWisp(p - vec2(-3.65, 2.8), vec2(1.92, 0.32), 0.18));
+        cover = max(cover, winterWisp(p - vec2(0.92, 4.53), vec2(2.3, 0.42), -0.07));
+        cover = max(cover, winterWisp(p - vec2(0.35, -3.76), vec2(2.46, 0.35), 0.09));
+        cover = max(cover, winterWisp(p.yx - vec2(1.2, 4.1), vec2(2.1, 0.29), 0.14));
+        if (cover == 0.0) return 0.0;
+        float grain = textureLod(uRidges, vec2(0.5 + dot(p, vec2(0.023, 0.032)), 0.5), 0.0).a;
+        float streak = textureLod(uRidges, vec2(0.5 + dot(p, vec2(-0.012, 0.041)), 0.5), 0.0).a;
+        return smoothstep(0.06, 1.0, cover * (0.25 + 0.62 * grain + 0.55 * streak));
+      }
       uniform float uMistWarmth;
       varying vec3 vWorldDir;
 
@@ -59,6 +83,7 @@ export function createSkyDome(sunDirection: THREE.Vector3): THREE.Mesh {
 
         float sunDot = max(dot(dir, sunDir), 0.0);
         float sunGlow = pow(sunDot, 18.0) * 0.28 + pow(sunDot, 220.0) * 0.45;
+        if (uDecember) sunGlow = 0.17 * pow(sunDot, 28.0) + 0.62 * pow(sunDot, 340.0);
         sky += uSunColor * (sunGlow + uSunDisc * smoothstep(0.99988, 0.99994, sunDot));
 
         gl_FragColor = vec4(sky, 1.0);
@@ -67,7 +92,11 @@ export function createSkyDome(sunDirection: THREE.Vector3): THREE.Mesh {
         // Three applies terrain fog in output space, after tone mapping.
         if (uDecember && dir.y < 0.09) {
           vec3 haze = linearToOutputTexel(vec4(uHorizonColor, 1.0)).rgb;
-          gl_FragColor.rgb = winterHorizon(dir, haze, gl_FragColor.rgb);
+          gl_FragColor.rgb = winterHorizon(dir, haze, gl_FragColor.rgb, sunDir);
+        } else if (uDecember && dir.y > 0.14 && dir.y < 0.34) {
+          float cloud = winterClouds(dir) * smoothstep(0.14, 0.17, h) * (1.0 - smoothstep(0.29, 0.34, h));
+          vec3 ice = mix(vec3(0.85, 0.91, 0.98), vec3(1.0, 0.88, 0.73), sunAzimuth * sunAzimuth);
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, ice, 0.39 * cloud);
         }
       }
     `,
@@ -164,6 +193,7 @@ export function createPaintedSky(): THREE.ShaderMaterial {
         if (piave) longitude += 0.44 * sin(longitude) + 0.21 * sin(2.0 * longitude);
         float u = 0.5 + (azimuth - longitude) / 6.2831853;
         float height = dir.y + (piave ? horizonDrop + 0.019 : 0.0);
+        if (afternoon) height += horizonDrop;
         float v = asin(clamp(height, 0.0, 1.0)) / 1.5707963;
         if (piave) {
           float approach = smoothstep(-0.5, 0.75, dir.z);
@@ -172,7 +202,12 @@ export function createPaintedSky(): THREE.ShaderMaterial {
           float scale = mix(hills, 3.35, approach);
           v = scale * v / (1.0 + (scale - 1.0) * v);
         }
-        if (afternoon) v = 3.2 * v / (1.0 + 2.2 * v);
+        if (afternoon) {
+          u += 0.09 * sin(-longitude) - 0.143;
+          float flank = smoothstep(0.06, 0.5, abs(dir.x));
+          float base = mix(0.084, 0.098, flank);
+          v = base + (1.0 - base) * 2.8 * v / (1.0 + 1.8 * v);
+        }
         // Longitude jumps by a full turn at -Z. Wrap its derivatives before mip selection.
         vec2 uvSky = vec2(u, v);
         vec2 dx = dFdx(uvSky);
@@ -187,10 +222,10 @@ export function createPaintedSky(): THREE.ShaderMaterial {
         if (afternoon) {
           float cloud = smoothstep(0.13, 0.49, color.r);
           float highlight = smoothstep(0.49, 0.93, color.r);
-          vec3 blue = color * vec3(0.2, 0.5, 0.85);
+          vec3 blue = color * vec3(0.11, 0.4, 0.8);
           vec3 shade = color * vec3(0.59, 0.54, 0.84);
           color = mix(blue, mix(shade, color * vec3(1.22, 0.98, 0.78), highlight), cloud);
-          color = mix(haze, color, smoothstep(0.0, 0.045, dir.y));
+          color = mix(haze, color, smoothstep(0.0, 0.013, height));
         }
         color = mix(color, pole, smoothstep(0.97778, 1.0, v));
         gl_FragColor = vec4(mix(haze, color, smoothstep(-0.06, 0.0, height)), 1.0);

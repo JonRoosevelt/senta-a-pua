@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { LIVE_EVENTS_CONFIG, TARGETS_CONFIG } from '../combat/config.ts';
+import { applyGroundDetail } from './groundDetail.ts';
+import { LIVE_EVENTS_CONFIG, TARGETS_CONFIG, TRUCKS_CONFIG } from '../combat/config.ts';
 import { railXAtZ } from '../combat/railPath.ts';
 import { WORLD_CONFIG } from '../core/config.ts';
 import type { InstancedAssetTransform } from '../render/assetLoader.ts';
@@ -10,7 +11,7 @@ import {
   isNearSecondaryWater,
   sampleSecondaryWaterCarve,
 } from './waterways.ts';
-import { getPiaveCenterZ, samplePoValleyHeight } from './poValleyHeight.ts';
+import { getPiaveCenterZ, samplePoValleyGrid, samplePoValleyHeight, terrainX, terrainZ } from './poValleyHeight.ts';
 import {
   applyValleyMist,
   SHARED_VALLEY_MIST,
@@ -20,6 +21,7 @@ import {
 export { getPiaveCenterZ, samplePoValleyHeight } from './poValleyHeight.ts';
 
 export interface WorldPropPlacements {
+  'piave-truck': InstancedAssetTransform[];
   house01: InstancedAssetTransform[];
   village_building: InstancedAssetTransform[];
   farmhouse: InstancedAssetTransform[];
@@ -32,8 +34,37 @@ export interface WorldPropPlacements {
   barricade01: InstancedAssetTransform[];
 }
 
+export const ITALIAN_BUILDINGS = {
+  house01: 'segunda-house',
+  village_building: 'segunda-house',
+  farmhouse: 'winter-farmhouse-lod',
+  church: 'seconda-church',
+  church01: 'seconda-church',
+} as const;
+
+export const PIAVE_BUILDING_FIT = {
+  church01: [11.65 / 9.68, 15 / 17.99, 9.27 / 12.27],
+  village_building: [9.78 / 10, 10.729 / 7, 11 / 7.25],
+} as const;
+
+export function piaveScenery(key: keyof WorldPropPlacements, placements: WorldPropPlacements) {
+  const buildings: Partial<Record<keyof WorldPropPlacements, string>> = ITALIAN_BUILDINGS;
+  const id = buildings[key] ?? key;
+  const sites = placements[key];
+  if (key !== 'church01' && key !== 'village_building') return { id, sites };
+
+  // Match the former XYZ envelopes without changing the yard and foliage footprints.
+  const fit = PIAVE_BUILDING_FIT[key];
+  const fitted = sites.map(({ pos, rotY, scale = 1 }) => {
+    const { x, y, z } = typeof scale === 'number' ? { x: scale, y: scale, z: scale } : scale;
+    return { pos, rotY, scale: { x: x * fit[0], y: y * fit[1], z: z * fit[2] } };
+  });
+  return { id, sites: fitted };
+}
+
 export function createEmptyWorldPropPlacements(): WorldPropPlacements {
   return {
+    'piave-truck': [],
     house01: [],
     village_building: [],
     farmhouse: [],
@@ -47,31 +78,6 @@ export function createEmptyWorldPropPlacements(): WorldPropPlacements {
   };
 }
 
-// A 75 m cell can span both sides of the cutting and bury the curved track.
-function terrainAxis(start: number, bendStart: number, nearStart: number, nearEnd: number) {
-  const values: number[] = [];
-  for (let v = start; v <= start + 9600;) {
-    values.push(v);
-    if (v >= bendStart && v < bendStart + 750) v += 12.5;
-    else v += v < nearStart || v >= nearEnd ? 150 : 75;
-  }
-  return values;
-}
-
-const terrainX = terrainAxis(-4800, -750, -2400, 2400);
-const terrainZ = terrainAxis(-3600, 1125, -1800, 4350);
-
-function cellIndex(axis: number[], value: number): number {
-  let lo = 0;
-  let hi = axis.length - 1;
-  while (hi - lo > 1) {
-    const mid = (lo + hi) >> 1;
-    if (axis[mid]! <= value) lo = mid;
-    else hi = mid;
-  }
-  return lo;
-}
-
 function seededRand(seed: number): () => number {
   let s = seed >>> 0;
   return () => {
@@ -80,11 +86,8 @@ function seededRand(seed: number): () => number {
   };
 }
 
-function terrainGridVertexY(ix: number, iz: number, includeCarve: boolean): number {
-  const vx = terrainX[ix]!;
-  const vz = terrainZ[iz]!;
+function carvedVertexY(vx: number, vz: number): number {
   const h = samplePoValleyHeight(vx, vz);
-  if (!includeCarve) return h;
   const distRiver = Math.abs(vz - getPiaveCenterZ(vx));
   const riverCarve = (1 - THREE.MathUtils.smoothstep(distRiver, 118, 210)) * 1.45;
   const secondaryCarve = sampleSecondaryWaterCarve(vx, vz, getPiaveCenterZ);
@@ -92,23 +95,7 @@ function terrainGridVertexY(ix: number, iz: number, includeCarve: boolean): numb
 }
 
 export function samplePoValleyVisualY(x: number, z: number, includeCarve = false): number {
-  if (x < terrainX[0]! || x > terrainX.at(-1)! || z < terrainZ[0]! || z > terrainZ.at(-1)!) {
-    return samplePoValleyHeight(x, z);
-  }
-  const ix = cellIndex(terrainX, x);
-  const iz = cellIndex(terrainZ, z);
-  const u = (x - terrainX[ix]!) / (terrainX[ix + 1]! - terrainX[ix]!);
-  const v = (z - terrainZ[iz]!) / (terrainZ[iz + 1]! - terrainZ[iz]!);
-
-  const hA = terrainGridVertexY(ix, iz, includeCarve);
-  const hB = terrainGridVertexY(ix, iz + 1, includeCarve);
-  const hC = terrainGridVertexY(ix + 1, iz + 1, includeCarve);
-  const hD = terrainGridVertexY(ix + 1, iz, includeCarve);
-
-  if (u + v <= 1) {
-    return hA + u * (hD - hA) + v * (hB - hA);
-  }
-  return hC + (1 - u) * (hB - hC) + (1 - v) * (hD - hC);
+  return samplePoValleyGrid(x, z, includeCarve ? carvedVertexY : samplePoValleyHeight);
 }
 
 export function sampleGroundedY(
@@ -134,7 +121,7 @@ export function createPoValleyTerrain(): THREE.Mesh {
   for (let i = 0; i < posAttr.count; i += 1) {
     const ix = i % terrainX.length;
     const iz = Math.floor(i / terrainX.length);
-    posAttr.setXYZ(i, terrainX[ix]!, terrainGridVertexY(ix, iz, true), terrainZ[iz]!);
+    posAttr.setXYZ(i, terrainX[ix]!, carvedVertexY(terrainX[ix]!, terrainZ[iz]!), terrainZ[iz]!);
   }
 
   geometry.computeVertexNormals();
@@ -160,7 +147,7 @@ export function createPoValleyTerrain(): THREE.Mesh {
   // Keep depth writes and opaque ordering while distant fog reveals the painted sky.
   material.blending = THREE.CustomBlending;
   material.blendSrcAlpha = THREE.OneFactor;
-  material.customProgramCacheKey = () => 'po-valley-veneto-relief-v20';
+  material.customProgramCacheKey = () => 'po-valley-veneto-relief-v24';
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uWheat = { value: cWheat };
     shader.uniforms.uOchre = { value: cOchre };
@@ -185,6 +172,11 @@ export function createPoValleyTerrain(): THREE.Mesh {
       .replace(
         '#include <common>',
         `#include <common>
+float valleyShadowFade(vec4 coord) {
+  vec3 uv = coord.xyz / coord.w;
+  vec3 edge = min(uv, 1.0 - uv);
+  return smoothstep(0.0, 0.12, min(edge.x, min(edge.y, edge.z)));
+}
 uniform vec3 uWheat;
 uniform vec3 uOchre;
 uniform vec3 uEarth;
@@ -292,32 +284,32 @@ float sward = pvNoise(wxz * 0.0085 + vec2(5.3, 2.3));
 float soilPatch = (sward - 0.5) * 0.21;
 float valleyGrade = smoothstep(300.0, 900.0, wxz.y);
 vec3 crop = pHash < 0.62 ? uValleyFloor : uOlive;
-fieldCol = mix(fieldCol, crop, valleyGrade * mix(0.38, 0.81, parcel.w));
+float stubble = (1.0 - step(0.46, pHash)) * (1.0 - smoothstep(350.0, 1000.0, camDist));
+fieldCol = mix(fieldCol, crop, valleyGrade * mix(0.24, 0.62, parcel.w) * (1.0 - 0.55 * stubble));
 float parcelTone = (parcel.w - 0.5) * (mix(0.06, 0.28, valleyGrade) + outerFarm * 0.32);
 float furrowFade = 1.0 - smoothstep(700.0, 1700.0, camDist);
-float furrowAmp = (pHash < 0.62 ? 0.045 : 0.022) * furrowFade;
+float furrowAmp = (pHash < 0.62 ? 0.048 : 0.0) * furrowFade;
 float furrow = sin(parcel.z * mix(0.51, 0.84, parcel.w)) * furrowAmp
              * (1.0 - smoothstep(1.0, 4.0, fwidth(parcel.z)));
 float microSoil = (pvNoise(wxz * 0.16) - 0.5) * 0.04 * furrowFade;
 fieldCol *= (1.0 + soilPatch + parcelTone + furrow + microSoil);
 
 float hedgeNoise = pvNoise(wxz * 0.045);
-float hedgeHalfW = 1.85 + hedgeNoise * 0.90;
+float hedgeHalfW = 1.65 + hedgeNoise * 0.65;
 float pixelFootprintM = clamp(max(fwidth(wxz.x), fwidth(wxz.y)) * 1.15, 0.35, 6.0);
 float hedgeMask = 1.0 - smoothstep(hedgeHalfW - pixelFootprintM, hedgeHalfW + pixelFootprintM, edgeDistM);
 hedgeMask *= 1.0 - smoothstep(2400.0, 4600.0, camDist) * 0.45;
-fieldCol = mix(fieldCol, uHedgerow, hedgeMask * mix(0.12, 0.77, smoothstep(0.23, 0.72, sward)));
 
 float grove = pvNoise(wxz * vec2(0.0037, 0.0051) + vec2(13.7, 5.2));
 float clearing = smoothstep(0.40, 0.70, grove * 0.63 + sward * 0.28 + hedgeNoise * 0.09);
 vec3 grass = mix(uWoodedHill, uMeadow, sward) * (0.74 + soilPatch + microSoil);
-fieldCol = mix(fieldCol, grass, clearing * 0.94);
+fieldCol = mix(fieldCol, grass, clearing * (0.65 - 0.24 * stubble));
 
-// Keep airfield grass surround coherent around runway and apron.
-float afDx = max(0.0, abs(wxz.x) - 115.0);
+fieldCol = mix(fieldCol, uHedgerow, hedgeMask * mix(0.36, 0.71, sward));
+float afDx = max(0.0, abs(wxz.x) - 48.0);
 float afDz = wxz.y < -775.0 ? -775.0 - wxz.y : (wxz.y > 165.0 ? wxz.y - 165.0 : 0.0);
 float airfieldMask = 1.0 - smoothstep(0.0, 95.0, length(vec2(afDx, afDz)));
-vec3 airfieldGrass = mix(uOlive, uMeadow, 0.28 + soilPatch * 2.0) * (1.0 + microSoil);
+vec3 airfieldGrass = mix(uMeadow, uOchre, 0.48 + soilPatch * 3.0) * (0.92 + parcelTone + furrow);
 fieldCol = mix(fieldCol, airfieldGrass, airfieldMask);
 
 // Veneto late-autumn elevation & slope bands preserving organic field grain underneath.
@@ -329,7 +321,7 @@ float valleyFloorMask =
   (1.0 - smoothstep(0.08, 0.16, slope)) *
   (1.0 - airfieldMask);
 float earthTier = step(0.25, pHash) * (1.0 - step(0.62, pHash));
-fieldCol = mix(fieldCol, uValleyFloor * (1.0 + soilPatch + furrow), valleyFloorMask * earthTier * 0.35);
+fieldCol = mix(fieldCol, uValleyFloor * (1.0 + soilPatch + furrow + microSoil), valleyFloorMask * earthTier * (0.35 - stubble * 0.22));
 
 float ridgeMask =
   smoothstep(18.0, 48.0, vWorldPos.y) *
@@ -348,6 +340,13 @@ fieldCol = mix(fieldCol, uLimestone * (1.0 + microSoil * 1.5), rockElev * rockSl
 
 diffuseColor.rgb = mix(fieldCol, mix(grass, crop, pHash) * (1.0 + parcelTone + soilPatch + furrow),
                        outerFarm * (0.32 + sward * 0.34) * (1.0 - hedgeMask));`,
+      )
+      .replace(
+        '#include <lights_fragment_begin>',
+        THREE.ShaderChunk.lights_fragment_begin.replace(
+          'directionalLightShadow.shadowIntensity,',
+          'directionalLightShadow.shadowIntensity * valleyShadowFade(vDirectionalShadowCoord[ i ]),',
+        ),
       )
       .replace(
         '#include <normal_fragment_begin>',
@@ -370,6 +369,7 @@ gl_FragColor.rgb = mix(gl_FragColor.rgb, uValleyMistColor, clamp(vMist, 0.0, uMi
       );
   };
 
+  applyGroundDetail(material, 'valley');
   const mesh = new THREE.Mesh(geometry, material);
   mesh.renderOrder = -9;
   mesh.name = 'po_valley_terrain';
@@ -383,20 +383,13 @@ const HORIZON_SUN_DIR = new THREE.Vector3(HORIZON_SUN_X, HORIZON_SUN_Y, HORIZON_
 
 export const SHARED_HORIZON_SUN_DIR = { value: HORIZON_SUN_DIR.clone() };
 
-export function createItalianVillages(placements?: WorldPropPlacements): THREE.Group {
-  const group = new THREE.Group();
-  group.name = 'italian_villages';
-  const fallbackGroup = new THREE.Group();
-  fallbackGroup.name = 'villages_procedural_fallback';
+export function createItalianVillages(placements: WorldPropPlacements): void {
   const rand = seededRand(19441108);
 
   type VillageRole = 'church' | 'village_building' | 'house01';
   interface HouseSpec {
     x: number;
     z: number;
-    w: number;
-    h: number;
-    d: number;
     ry: number;
     scale: number;
     role: VillageRole;
@@ -404,10 +397,10 @@ export function createItalianVillages(placements?: WorldPropPlacements): THREE.G
 
   const houses: HouseSpec[] = [];
   const villages = [
-    { cx: -165, cz: 2155, houses: 5, townBuildings: 2, spreadX: 112, spreadZ: 82 },
-    { cx: 270, cz: 2745, houses: 5, townBuildings: 2, spreadX: 128, spreadZ: 92 },
-    { cx: -210, cz: 940, houses: 4, townBuildings: 2, spreadX: 94, spreadZ: 82 },
-    { cx: -360, cz: 2660, houses: 4, townBuildings: 2, spreadX: 98, spreadZ: 80 },
+    { cx: -165, cz: 2155, churchX: -184, churchZ: 2172, houses: 5, townBuildings: 2, spreadX: 112, spreadZ: 82 },
+    { cx: 270, cz: 2745, churchX: 266, churchZ: 2721, houses: 5, townBuildings: 2, spreadX: 128, spreadZ: 92 },
+    { cx: -210, cz: 940, churchX: -230, churchZ: 951, houses: 4, townBuildings: 2, spreadX: 94, spreadZ: 82 },
+    { cx: -360, cz: 2660, churchX: -380, churchZ: 2641, houses: 4, townBuildings: 2, spreadX: 98, spreadZ: 80 },
   ];
 
   const isSpotClear = (hx: number, hz: number, minGap: number): boolean => {
@@ -415,7 +408,8 @@ export function createItalianVillages(placements?: WorldPropPlacements): THREE.G
       return false;
     }
     if (Math.abs(hz - getPiaveCenterZ(hx)) < 172) return false;
-    if (Math.abs(hx - railXAtZ(hz)) < 32) return false;
+    if (Math.hypot(hx + 120, hz - 2135) < 26) return false;
+    if (distanceToSeedRoads(hx, hz) < 8 || Math.abs(hx - railXAtZ(hz)) < 32) return false;
     if (isNearSecondaryWater(hx, hz, getPiaveCenterZ, 10)) return false;
     for (const flak of TARGETS_CONFIG.flakPositions) {
       if (Math.hypot(hx - flak.pos.x, hz - flak.pos.z) < 34) return false;
@@ -430,23 +424,19 @@ export function createItalianVillages(placements?: WorldPropPlacements): THREE.G
     const churchRy = rand() * 0.6 - 0.3;
     const churchScale = 0.96 + rand() * 0.12;
     houses.push({
-      x: v.cx,
-      z: v.cz,
-      w: 5.4,
-      h: 17.5,
-      d: 5.4,
+      x: v.churchX,
+      z: v.churchZ,
       ry: churchRy,
       scale: churchScale,
-      role: 'church',
+      role: v.cz > WORLD_CONFIG.landmarks.piaveBridgePos.z ? 'village_building' : 'church',
     });
 
     const totalRing = v.townBuildings + v.houses;
     for (let i = 0; i < totalRing; i += 1) {
       const isTown = i < v.townBuildings;
-      const role: VillageRole = isTown ? 'village_building' : 'house01';
-      for (let attempt = 0; attempt < 12; attempt += 1) {
-        const angle = (i / totalRing) * Math.PI * 2 + (rand() - 0.5) * 0.72;
-        const dist = isTown ? 5.5 + rand() * 6.5 : 8.5 + Math.sqrt(rand()) * 14;
+      for (let attempt = 0; attempt < 36; attempt += 1) {
+        const angle = attempt < 8 ? (i / totalRing) * Math.PI * 2 + (rand() - 0.5) * 0.72 : rand() * Math.PI * 2;
+        const dist = isTown ? 5.5 + rand() * 6.5 : 7.5 + Math.sqrt(rand()) * 8;
         const hx = v.cx + Math.cos(angle) * dist * (v.spreadX / 24);
         const hz = v.cz + Math.sin(angle) * dist * (v.spreadZ / 24);
         if (!isSpotClear(hx, hz, isTown ? 17.5 : 15.5)) continue;
@@ -454,125 +444,23 @@ export function createItalianVillages(placements?: WorldPropPlacements): THREE.G
         houses.push({
           x: hx,
           z: hz,
-          w: (isTown ? 9.8 : 10.0) * scale,
-          h: (isTown ? 10.2 : 6.6) * scale,
-          d: (isTown ? 10.6 : 7.2) * scale,
           ry: (Math.floor(rand() * 4) * Math.PI) / 2 + (rand() - 0.5) * 0.3,
           scale,
-          role,
+          role: 'house01',
         });
         break;
       }
     }
   }
 
-  if (placements) {
-    for (const h of houses) {
-      const radius = h.role === 'house01' ? 4.5 * h.scale : 5.2 * h.scale;
-      const transform: InstancedAssetTransform = {
-        pos: { x: h.x, y: sampleGroundedY(h.x, h.z, radius, 0.18), z: h.z },
-        rotY: h.ry,
-        scale: h.scale,
-      };
-      placements[h.role].push(transform);
-    }
+  for (const h of houses) {
+    const radius = h.role === 'house01' ? 4.5 * h.scale : 5.2 * h.scale;
+    placements[h.role].push({
+      pos: { x: h.x, y: sampleGroundedY(h.x, h.z, radius, 0.18), z: h.z },
+      rotY: h.ry,
+      scale: h.scale,
+    });
   }
-
-  const wallGeo = new THREE.BoxGeometry(1, 1, 1);
-  wallGeo.translate(0, 0.5, 0);
-  const wallMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    roughness: 0.92,
-    metalness: 0.0,
-    flatShading: true,
-  });
-  const wallsMesh = new THREE.InstancedMesh(wallGeo, wallMat, houses.length);
-  wallsMesh.castShadow = true;
-  wallsMesh.receiveShadow = true;
-
-  const roofGeo = new THREE.ConeGeometry(0.78, 1, 4);
-  roofGeo.rotateY(Math.PI / 4);
-  roofGeo.translate(0, 0.5, 0);
-  const roofMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    roughness: 0.88,
-    metalness: 0.04,
-    flatShading: true,
-  });
-  const roofsMesh = new THREE.InstancedMesh(roofGeo, roofMat, houses.length);
-  roofsMesh.castShadow = true;
-  roofsMesh.receiveShadow = true;
-
-  const trimGeo = new THREE.BoxGeometry(1, 1, 1);
-  const trimMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    roughness: 0.9,
-    metalness: 0.02,
-    flatShading: true,
-  });
-  const trimsMesh = new THREE.InstancedMesh(trimGeo, trimMat, houses.length * 2);
-
-  const plasterColors = [
-    new THREE.Color(PALETTE.villagePlasterA),
-    new THREE.Color(PALETTE.villagePlasterB),
-    new THREE.Color(PALETTE.villagePlasterC),
-  ];
-  const roofColors = [
-    new THREE.Color(PALETTE.villageRoofA),
-    new THREE.Color(PALETTE.villageRoofB),
-  ];
-  const shutterColor = new THREE.Color(PALETTE.villageTrim);
-  const stoneBaseColor = new THREE.Color(PALETTE.villageStoneBase);
-
-  const dummy = new THREE.Object3D();
-  for (let i = 0; i < houses.length; i += 1) {
-    const h = houses[i]!;
-    const gy = samplePoValleyVisualY(h.x, h.z);
-
-    dummy.position.set(h.x, gy - 0.35, h.z);
-    dummy.rotation.set(0, h.ry, 0);
-    dummy.scale.set(h.w, h.h + 0.35, h.d);
-    dummy.updateMatrix();
-    wallsMesh.setMatrixAt(i, dummy.matrix);
-    wallsMesh.setColorAt(i, plasterColors[i % plasterColors.length]!);
-
-    const roofH = h.role === 'church' ? 4.8 : 2.6 + (i % 3) * 0.45;
-    dummy.position.set(h.x, gy + h.h, h.z);
-    dummy.rotation.set(0, h.ry, 0);
-    dummy.scale.set(h.w * 1.14, roofH, h.d * 1.14);
-    dummy.updateMatrix();
-    roofsMesh.setMatrixAt(i, dummy.matrix);
-    roofsMesh.setColorAt(i, roofColors[i % roofColors.length]!);
-
-    dummy.position.set(h.x, gy + h.h * 0.62, h.z);
-    dummy.rotation.set(0, h.ry, 0);
-    dummy.scale.set(h.w * 1.03, Math.min(1.25, h.h * 0.19), h.d * 0.52);
-    dummy.updateMatrix();
-    trimsMesh.setMatrixAt(i * 2, dummy.matrix);
-    trimsMesh.setColorAt(i * 2, shutterColor);
-
-    const baseH = Math.min(1.3, h.h * 0.22) + 0.45;
-    dummy.position.set(h.x, gy + baseH * 0.5 - 0.45, h.z);
-    dummy.rotation.set(0, h.ry, 0);
-    dummy.scale.set(h.w * 1.04, baseH, h.d * 1.04);
-    dummy.updateMatrix();
-    trimsMesh.setMatrixAt(i * 2 + 1, dummy.matrix);
-    trimsMesh.setColorAt(i * 2 + 1, stoneBaseColor);
-  }
-
-  wallsMesh.instanceMatrix.needsUpdate = true;
-  if (wallsMesh.instanceColor) wallsMesh.instanceColor.needsUpdate = true;
-  roofsMesh.instanceMatrix.needsUpdate = true;
-  if (roofsMesh.instanceColor) roofsMesh.instanceColor.needsUpdate = true;
-  trimsMesh.instanceMatrix.needsUpdate = true;
-  if (trimsMesh.instanceColor) trimsMesh.instanceColor.needsUpdate = true;
-
-  applyValleyMist(wallMat);
-  applyValleyMist(roofMat);
-  applyValleyMist(trimMat);
-  fallbackGroup.add(wallsMesh, roofsMesh, trimsMesh);
-  group.add(fallbackGroup);
-  return group;
 }
 
 interface RoadPathSpec {
@@ -580,6 +468,7 @@ interface RoadPathSpec {
   readonly centerHex: number;
   readonly shoulderHex: number;
   readonly isStrip?: boolean;
+  readonly seedPoints?: ReadonlyArray<readonly [number, number]>;
   readonly points: ReadonlyArray<readonly [number, number]>;
 }
 
@@ -587,6 +476,14 @@ const DIRT_PRIMARY_CENTER = 0x8a6e4e;
 const DIRT_PRIMARY_SHOULDER = 0xae9470;
 const DIRT_SECONDARY_CENTER = 0x866b4c;
 const DIRT_SECONDARY_SHOULDER = 0xa08a66;
+
+export const ROGGIA_WEST = [-460, convoyZAtX(-460)] as const;
+export const ROGGIA_EAST = [-262, convoyZAtX(-262)] as const;
+const villageSlope = (-165 + 215) / (2155 - 1740);
+const villageTurn = [-165 - (2155 - 2134) * villageSlope - 6.8 * Math.hypot(1, villageSlope), 2134] as const;
+const farmRoad = [
+  [-84, -600], [-105, -280], [-115, 165], [-115, 360], [-255, 620], [-340, 710], [-390, 1240],
+] as const;
 
 const VENETO_ROAD_PATHS: ReadonlyArray<RoadPathSpec> = [
   // Primary country dirt roads (13.6 m incl. dusty verges)
@@ -614,17 +511,18 @@ const VENETO_ROAD_PATHS: ReadonlyArray<RoadPathSpec> = [
     centerHex: DIRT_PRIMARY_CENTER,
     shoulderHex: DIRT_PRIMARY_SHOULDER,
     points: [
-      [-84, -600],
-      [-105, -280],
-      [-115, 165],
-      [-115, 360],
-      [-255, 620],
-      [-340, 710],
-      [-390, 1240],
-      [-355, 1690],
-      [-455, 2020],
-      [-165, 2155],
+      ...farmRoad,
+      [-360, 1610],
+      [-311, 1710],
+      [-304, 1760],
+      [-268, 1818],
+      [-264, 1840],
+      [-277, 1880],
+      [-277, 1910],
+      [-240, 1980],
+      [-240, ROGGIA_EAST[1] - 6.8],
     ],
+    seedPoints: [...farmRoad, [-355, 1690], [-455, 2020], [-165, 2155]],
   },
   {
     halfWidth: 6.5,
@@ -646,8 +544,21 @@ const VENETO_ROAD_PATHS: ReadonlyArray<RoadPathSpec> = [
     centerHex: DIRT_PRIMARY_CENTER,
     shoulderHex: DIRT_PRIMARY_SHOULDER,
     points: [
-      [-165, 2155],
-      [-440, 2110],
+      ROGGIA_EAST,
+      [-216, ROGGIA_EAST[1]],
+      villageTurn,
+    ],
+    seedPoints: [],
+  },
+  {
+    halfWidth: 6.8,
+    centerHex: DIRT_PRIMARY_CENTER,
+    shoulderHex: DIRT_PRIMARY_SHOULDER,
+    seedPoints: [[-165, 2155], [-440, 2110], [-780, 2065], [-1160, 1980]],
+    points: [
+      ROGGIA_WEST,
+      [-490, ROGGIA_WEST[1]],
+      [-546, 2096],
       [-780, 2065],
       [-1160, 1980],
     ],
@@ -795,10 +706,16 @@ const VENETO_ROAD_PATHS: ReadonlyArray<RoadPathSpec> = [
   },
 ];
 
-export function distanceToDirtRoads(x: number, z: number): number {
-  let best = Infinity;
+// Keep the original rejection sequence for seeded scenery outside the rerouted roads.
+export function distanceToSeedRoads(x: number, z: number): number {
+  return distanceToDirtRoads(x, z, true);
+}
+
+export function distanceToDirtRoads(x: number, z: number, seeded = false): number {
+  let best = !seeded && x >= ROGGIA_WEST[0] && x <= ROGGIA_EAST[0]
+    ? Math.abs(z - convoyZAtX(x)) - 9 : Infinity;
   for (const road of VENETO_ROAD_PATHS) {
-    const pts = road.points;
+    const pts = seeded ? road.seedPoints ?? road.points : road.points;
     for (let i = 0; i < pts.length - 1; i += 1) {
       const [ax, az] = pts[i]!;
       const [bx, bz] = pts[i + 1]!;
@@ -811,6 +728,11 @@ export function distanceToDirtRoads(x: number, z: number): number {
     }
   }
   return best;
+}
+
+export function convoyZAtX(x: number): number {
+  const { spawn, fleeDir } = TRUCKS_CONFIG;
+  return spawn.z + (x - spawn.x) * fleeDir.z / fleeDir.x;
 }
 
 function sampleRoadY(x: number, z: number): number {
@@ -951,9 +873,12 @@ export function createWindingRoads(placements?: WorldPropPlacements): THREE.Mesh
       const dx = next.x - prev.x;
       const dz = next.z - prev.z;
       const len = Math.hypot(dx, dz) || 1;
-      const hw = halfWidthAt(dense[i]!.frac, i);
-      const nx = (-dz / len) * hw;
-      const nz = (dx / len) * hw;
+      // Cut the last row along the receiving shoulder and match the full width of each earthwork.
+      const abutment = i === 0 && (pts[0] === ROGGIA_WEST || pts[0] === ROGGIA_EAST);
+      const junction = i === dense.length - 1 && pts.at(-1) === villageTurn;
+      const hw = abutment ? 9 : halfWidthAt(dense[i]!.frac, i);
+      const nx = junction ? hw * villageSlope : (-dz / len) * hw;
+      const nz = junction ? hw : (dx / len) * hw;
       const p = dense[i]!;
       const rowX: number[] = [];
       const rowZ: number[] = [];
@@ -963,7 +888,12 @@ export function createWindingRoads(placements?: WorldPropPlacements): THREE.Mesh
         const vz = p.z + nz * u;
         rowX.push(vx);
         rowZ.push(vz);
-        rowY.push(sampleRoadY(vx, vz));
+        // Keep the crossing tracks flush with the convoy without lowering nearby farmyards.
+        const crossing = vx > -515 && vx < 0 && Math.abs(vz - convoyZAtX(vx)) < 22;
+        const bank = vx > -650 && vx < -230 && vz > (vx < -285 ? 1600 : 1750) && vz < 2140;
+        if (crossing) rowY.push(samplePoValleyVisualY(vx, vz) + (abutment ? 0.015 : 0.02));
+        else if (bank) rowY.push(samplePoValleyVisualY(vx, vz, true) + 0.08);
+        else rowY.push(sampleRoadY(vx, vz));
       }
       ringX.push(rowX);
       ringZ.push(rowZ);
@@ -1144,7 +1074,7 @@ export function createWindingRoads(placements?: WorldPropPlacements): THREE.Mesh
       const sign0 = rand() < 0.5 ? -1 : 1;
       for (let b = 1; b <= bends; b += 1) {
         const frac = b / (bends + 1);
-        const amp = Math.min(9.0, Math.max(3.5, dist * 0.15)) * (0.75 + rand() * 0.45);
+        const amp = Math.min(5.0, dist * 0.055) * (0.75 + rand() * 0.45);
         const side = b % 2 === 1 ? sign0 : -sign0;
         ctrl.push([
           nearest.x + dx * frac + px * amp * side,
@@ -1175,6 +1105,15 @@ export function createWindingRoads(placements?: WorldPropPlacements): THREE.Mesh
         sampled.push([p.x, p.z]);
       }
       if (!pathClear) continue;
+
+      // Start perpendicular to the shoulder so neither driveway cuts across the road.
+      if (ySpec.x === -455 && ySpec.z === 2020) {
+        sampled[0] = [-473, ROGGIA_WEST[1] - 6.8];
+        sampled[1] = [-473, 2068];
+      } else if (ySpec.x === -355 && ySpec.z === 1690) {
+        sampled[0] = [nearest.x + 6.8 * dx / dist, nearest.z + 6.8 * dz / dist];
+        sampled[1] = [nearest.x + 9 * dx / dist, nearest.z + 9 * dz / dist];
+      }
 
       viottoliCount += 1;
       const baseHw = 2.55 + rand() * 0.55;

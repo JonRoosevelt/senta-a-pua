@@ -57,7 +57,6 @@ export class BrowserInputSource implements InputSource {
   private readonly onKeyUp: (event: KeyboardEvent) => void;
   private readonly onBlur: () => void;
   private readonly onVisibility: () => void;
-  private readonly onPointerCancel: () => void;
   private readonly onGamepadEvent: (event: Event) => void;
   private readonly doc: Document | null;
   private gamepadNeutralRequired = false;
@@ -101,9 +100,6 @@ export class BrowserInputSource implements InputSource {
         if (this.activePad) this.waitForNeutralGamepad();
       }
     };
-    this.onPointerCancel = () => {
-      this.clearHeldActions();
-    };
     this.onGamepadEvent = (event: Event) => {
       const gp = (event as Event & { gamepad?: GamepadWithConnection | null }).gamepad ?? null;
       if (event.type === 'gamepadconnected' && gp && gp.connected !== false) {
@@ -135,8 +131,6 @@ export class BrowserInputSource implements InputSource {
     target.addEventListener('keydown', this.onKeyDown);
     target.addEventListener('keyup', this.onKeyUp);
     target.addEventListener('blur', this.onBlur);
-    target.addEventListener('pointercancel', this.onPointerCancel);
-    target.addEventListener('touchcancel', this.onPointerCancel, { passive: true });
     target.addEventListener('gamepadconnected', this.onGamepadEvent);
     target.addEventListener('gamepaddisconnected', this.onGamepadEvent);
     this.doc?.addEventListener('visibilitychange', this.onVisibility);
@@ -290,8 +284,6 @@ export class BrowserInputSource implements InputSource {
     this.target.removeEventListener('keydown', this.onKeyDown);
     this.target.removeEventListener('keyup', this.onKeyUp);
     this.target.removeEventListener('blur', this.onBlur);
-    this.target.removeEventListener('pointercancel', this.onPointerCancel);
-    this.target.removeEventListener('touchcancel', this.onPointerCancel);
     this.target.removeEventListener('gamepadconnected', this.onGamepadEvent);
     this.target.removeEventListener('gamepaddisconnected', this.onGamepadEvent);
     this.doc?.removeEventListener('visibilitychange', this.onVisibility);

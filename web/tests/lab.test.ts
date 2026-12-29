@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { expect, it, vi } from 'vitest';
+import { TRAIN_CONFIG } from '../src/combat/config.ts';
 import { FIXED_DT } from '../src/core/clock.ts';
 import { createFlightInput } from '../src/core/input.ts';
 import { controls } from '../src/debug/labControls.ts';
@@ -53,6 +54,11 @@ it('brakes, destroys and resets a convoy without restarting nearby AI', () => {
   const speed = convoy.state.speed;
   run(2);
   expect(convoy.state.speed).toBeGreaterThan(speed);
+  const { loco, boxcars } = convoy.state.combat.train;
+  expect(loco.headingRad).toBe(Math.PI / 2);
+  expect(loco.pos.x - loco.prevPos.x).toBeCloseTo(TRAIN_CONFIG.speed * FIXED_DT);
+  expect(loco.pos.x - boxcars[0]!.pos.x).toBeCloseTo(TRAIN_CONFIG.firstBoxcarOffset - TRAIN_CONFIG.locoCenterOffset);
+  expect(boxcars[0]!.pos.x - boxcars[1]!.pos.x).toBeCloseTo(TRAIN_CONFIG.boxcarSpacing);
   expect(ai.state.combat.fighter.aiState).toBe('EXTEND');
   run(5.8);
   expect(convoy.state.speed).toBe(0);

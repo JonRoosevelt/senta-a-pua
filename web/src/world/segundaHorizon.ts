@@ -1,5 +1,7 @@
 import * as THREE from 'three';
+import { SHARED_HORIZON_SUN_DIR } from './poValley.ts';
 import { applyValleyMist } from './valleyMist.ts';
+import { winterSceneryShadow } from './segundaShadows.ts';
 
 function decemberSkyline() {
   const data = new Uint8Array(1536 * 4);
@@ -47,26 +49,27 @@ export const decemberRidges = { value: decemberSkyline() };
 // Both sides of the far clip plane must resolve to the same output-space color.
 export const decemberHorizon = /* glsl */ `
   uniform sampler2D uRidges;
-  vec3 winterHorizon(vec3 dir, vec3 haze, vec3 sky) {
-    float y = degrees(asin(dir.y)) + 2.0;
+  vec3 winterHorizon(vec3 dir, vec3 haze, vec3 sky, vec3 sun) {
+    float y = degrees(asin(clamp(dir.y, -1.0, 1.0))) + 2.0;
     if (y <= 0.0) return haze;
     float x = degrees(atan(dir.x, -dir.z));
     vec4 profile = textureLod(uRidges, vec2((x + 96.0625) / 192.0, 0.5), 0.0);
-    vec3 depth = profile.rgb * (255.0 / 48.0) - y;
+    vec3 depth = profile.rgb * (255.0 / 48.0) - y / 1.38;
     vec3 cover = smoothstep(vec3(-0.09), vec3(0.09), depth);
     float left = textureLod(uRidges, vec2((x + 1.65 * y + 96.0) / 192.0, 0.5), 0.0).a;
     float right = textureLod(uRidges, vec2((x - 2.2 * y + 96.0) / 192.0, 0.5), 0.0).a;
     float face = mix(left, right, smoothstep(0.25, 0.75, profile.a));
     float snow = smoothstep(0.65, 0.81, face) * smoothstep(2.15, 2.8, y)
                * (1.0 - smoothstep(0.08, 0.85, depth.x));
-    vec3 peak = vec3(0.53, 0.58, 0.68) + 0.055 * face;
+    float facing = pow(max(0.0, dot(dir.xz, normalize(sun.xz + vec2(0.00001)))), 4.0);
+    vec3 peak = vec3(0.38, 0.49, 0.625) + vec3(0.14, 0.12, 0.10) * face;
     peak = mix(peak, vec3(0.91, 0.89, 0.86), 0.72 * snow);
-    vec3 warm = haze + vec3(0.075, 0.06, 0.05);
+    vec3 warm = haze + vec3(0.05, 0.025, 0.0) + vec3(0.13, 0.061, 0.008) * facing;
     vec3 color = mix(warm, sky, smoothstep(2.2, 7.0, y));
     color = mix(color, mix(peak, warm, 0.45 * smoothstep(0.0, 2.0, depth.x)), cover.x);
-    color = mix(color, vec3(0.565, 0.60, 0.68) + 0.028 * face, cover.y);
-    color = mix(color, vec3(0.635, 0.65, 0.705), cover.z);
-    return mix(haze, color, smoothstep(0.0, 1.36, y));
+    color = mix(color, vec3(0.34, 0.45, 0.565) + 0.055 * face, cover.y);
+    color = mix(color, vec3(0.29, 0.405, 0.51), cover.z);
+    return mix(haze, color, smoothstep(0.0, 1.22, y) * mix(0.66, 1.0, smoothstep(1.0, 5.2, y)));
   }
 `;
 
@@ -74,18 +77,24 @@ export function applyDecemberMist(material: THREE.MeshStandardMaterial) {
   applyValleyMist(material);
   const compile = material.onBeforeCompile;
   const key = material.customProgramCacheKey();
-  material.customProgramCacheKey = () => key + '|december-horizon-v1';
+  material.customProgramCacheKey = () => key + '|december-horizon-v3';
   material.onBeforeCompile = (shader, renderer) => {
     compile.call(material, shader, renderer);
     shader.uniforms.uRidges = decemberRidges;
+    shader.uniforms.uDecemberSun = SHARED_HORIZON_SUN_DIR;
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', '#include <common>\n' + decemberHorizon)
+      .replace('#include <common>', '#include <common>\nuniform vec3 uDecemberSun;\n' + decemberHorizon)
       .replace('#include <fog_fragment>', `
+        #ifdef USE_FOG
+          float plainMist = smoothstep(220.0, 1450.0, vMistDist) * uMistStrength
+            * exp(-max(vMistWorldPos.y, 0.0) * uMistHeightFalloff);
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, uValleyMistColor, 0.24 * plainMist);
+        #endif
         #include <fog_fragment>
         #ifdef USE_FOG
           if (fogFactor > 0.6) {
             vec3 ray = normalize(vMistWorldPos - cameraPosition);
-            vec3 distant = winterHorizon(ray, fogColor, fogColor);
+            vec3 distant = winterHorizon(ray, fogColor, fogColor, uDecemberSun);
             gl_FragColor.rgb += (distant - fogColor) * smoothstep(0.6, 1.0, fogFactor);
           }
         #endif
@@ -98,9 +107,28 @@ export function shadeDecemberAsset(mesh: THREE.InstancedMesh) {
   const local = mesh.material.clone();
   // Cloning preserves flags but drops the other chapter's shader hook.
   delete local.userData.valleyMistPatched;
-  if (mesh.name.startsWith('winter_')) local.color.multiplyScalar(0.78);
+  if (mesh.name.startsWith('winter_')) local.color.multiplyScalar(0.81);
   local.roughness = Math.max(0.82, local.roughness);
   local.metalness = Math.min(0.08, local.metalness);
   applyDecemberMist(local);
+  const distant = mesh.name === 'winter_farmhouse-lod';
+  const compile = local.onBeforeCompile;
+  const key = local.customProgramCacheKey();
+  local.customProgramCacheKey = () => key + '|winter-masonry-v4-' + distant;
+  local.onBeforeCompile = (shader, renderer) => {
+    compile.call(local, shader, renderer);
+    shader.fragmentShader = shader.fragmentShader.replace('#include <metalnessmap_fragment>', `
+      #include <metalnessmap_fragment>
+      metalnessFactor = min(metalnessFactor, 0.08);
+      roughnessFactor = max(roughnessFactor, 0.82);
+      diffuseColor.rgb *= mix(vec3(0.50, 0.51, 0.54), vec3(1.0), smoothstep(0.15, 2.1, vMistWorldPos.y));
+    `);
+    if (distant) shader.fragmentShader = shader.fragmentShader.replace('#include <color_fragment>', `
+      #include <color_fragment>
+      float plaster = smoothstep(0.10, 0.19, diffuseColor.g);
+      diffuseColor.rgb *= mix(vec3(0.84, 0.69, 0.68), vec3(1.11, 1.22, 1.36), plaster);
+    `);
+  };
   mesh.material = local;
+  return winterSceneryShadow(local, mesh.name === 'winter_poplar' ? undefined : mesh);
 }

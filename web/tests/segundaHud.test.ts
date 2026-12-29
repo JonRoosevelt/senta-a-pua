@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { flyPisaDeparture } from './segundaFlightFixture.ts';
 import { PerspectiveCamera } from 'three';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { SEGUNDA_RADIO } from '../src/audio/segundaAudio.ts';
 import { WEAPONS_CONFIG } from '../src/combat/config.ts';
 import { spawnEnemyBullet } from '../src/combat/weapons.ts';
@@ -459,4 +459,125 @@ it.each(['keyboard', 'gamepad', 'touch'] as const)('shows fixed sight without a 
   state.mission.paused = false;
   session.start(state, true, null, 'final');
   expect(visible()).toBe(false);
+});
+
+it('holds the wagon badge side until blocked and masks only the nearby pitch area', () => {
+  const { innerWidth: width, innerHeight: height } = window;
+  const x = width / 2;
+  const y = height / 2;
+  const state = createInitialGameState();
+  const session = new SegundaSession();
+  session.start(state);
+  const camera = new PerspectiveCamera(60, width / height, 0.1, 12000);
+  const overlay = buildSegundaHudOverlay(state, session, camera, width, height, true, 'keyboard', 'generic');
+  overlay.gunMode = true;
+  overlay.gunSight = {
+    id: 'wagon_1', label: 'VAGÃO', pos: { x: 0, y: 0, z: 0 }, timeSec: 1,
+    errorDeg: 0, aligned: true, x, y, angleRad: 0, onScreen: true,
+  };
+  const root = document.createElement('div');
+  root.classList.add('hud-segunda');
+  const hud = new HudShell(root);
+  const pitch = root.querySelector<HTMLElement>('.hud-pitch-container')!;
+  const sight = root.querySelector<HTMLElement>('.hud-gun-sight')!;
+  const badge = root.querySelector<HTMLElement>('.hud-gun-sight-label')!;
+  pitch.getBoundingClientRect = () => new DOMRect(x - 160, y - 90, 320, 180);
+  let aboveY = y - 36;
+  badge.getBoundingClientRect = () => new DOMRect(
+    x - 20, sight.classList.contains('is-label-above') ? aboveY : y + 24, 40, 14,
+  );
+
+  const render = () => hud.update(buildWorldRenderState(state, 1), overlay, 'keyboard');
+  render();
+  expect(sight.classList.contains('is-label-above')).toBe(true);
+  expect(pitch.style.mask).toContain('137px 51px / 46px 20px');
+  overlay.gunSight.x += 100;
+  render();
+  expect(sight.classList.contains('is-label-above')).toBe(true);
+  aboveY = -20;
+  render();
+  expect(sight.classList.contains('is-label-above')).toBe(false);
+
+  overlay.gunSight = null;
+  overlay.segundaLowEngines = [{ left: x + 80, right: x + 104, top: y - 22, bottom: y - 9 }];
+  render();
+  expect(pitch.style.mask).toContain('237px 65px / 30px 19px');
+  overlay.segundaLowEngines = [{ left: 0, right: 10, top: 0, bottom: 10 }];
+  render();
+  expect(pitch.style.mask).toBe('');
+});
+
+it('keeps the compact keyboard arrow, locomotive badge and caption clear of the flight panel', () => {
+  const width = 844;
+  const height = 390;
+  vi.stubGlobal('innerWidth', width);
+  vi.stubGlobal('innerHeight', height);
+  try {
+    const state = createInitialGameState();
+    const session = new SegundaSession();
+    session.start(state);
+    const root = document.createElement('div');
+    root.classList.add('hud-segunda');
+    const hud = new HudShell(root);
+    const camera = new PerspectiveCamera(60, width / height, 0.1, 12000);
+    const overlay = buildSegundaHudOverlay(state, session, camera, width, height, true, 'keyboard', 'generic');
+    overlay.waypoint = { ...overlay.waypoint!, x: 176, y: 306, onScreen: false };
+    overlay.gunMode = true;
+    overlay.gunSight = {
+      id: 'west_loco', label: 'LOCOMOTIVA', pos: { x: 0, y: 0, z: 0 }, timeSec: 1,
+      errorDeg: 0, aligned: true, x: 308, y: 244, angleRad: 0, onScreen: true,
+    };
+    overlay.radio = { speaker: 'Controle', text: 'Reduza a potência.', remainingSec: 2, durationSec: 2 };
+    const flight = root.querySelector<HTMLElement>('.hud-flight')!;
+    const waypoint = root.querySelector<HTMLElement>('.hud-waypoint')!;
+    const sight = root.querySelector<HTMLElement>('.hud-gun-sight')!;
+    const badge = root.querySelector<HTMLElement>('.hud-gun-sight-label')!;
+    const caption = root.querySelector<HTMLElement>('.hud-radio')!;
+    flight.getBoundingClientRect = () => new DOMRect(98, 266, 211, 100);
+    badge.getBoundingClientRect = () => new DOMRect(
+      271, sight.classList.contains('is-label-above') ? 217 : 258, 74, 15,
+    );
+
+    hud.update(buildWorldRenderState(state, 1), overlay, 'keyboard');
+    expect(waypoint.matches('.is-visible.is-offscreen')).toBe(true);
+    const [, arrowY] = waypoint.style.transform.match(/, ([\d.]+)px,/) ?? [];
+    expect(Number(arrowY) + 12).toBeLessThan(266);
+    expect(sight.matches('.is-visible.is-label-above')).toBe(true);
+    expect(badge.style.visibility).toBe('');
+    expect(caption.style.getPropertyValue('--segunda-radio-left')).toBe('317px');
+
+    overlay.radio = null;
+    hud.update(buildWorldRenderState(state, 1), overlay, 'keyboard');
+    expect(caption.style.getPropertyValue('--segunda-radio-left')).toBe('');
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it('lifts the compact touch bearing clear of the locomotive only when crowded', () => {
+  const width = 844;
+  const height = 390;
+  const state = createInitialGameState();
+  const session = new SegundaSession();
+  session.start(state);
+  state.player.pos = { x: -165.94, y: 66.40, z: 108.85 };
+  state.player.rotationDeg.y = 31;
+  state.player.altitudeAgl = 64;
+  session.train.headS = 494.47;
+  const camera = new PerspectiveCamera(49.6, width / height, 0.1, 12000);
+  camera.position.set(-155.47, 71.34, 126.27);
+  camera.quaternion.set(-0.031258, 0.267098, 0.008669, 0.963123).normalize();
+
+  const bearing = (mode: 'keyboard' | 'touch') =>
+    buildSegundaHudOverlay(state, session, camera, width, height, false, mode, 'generic').waypoint!;
+  const original = bearing('keyboard');
+  const cleared = bearing('touch');
+  expect(original.onScreen).toBe(false);
+  expect(cleared).toEqual({ ...original, y: expect.any(Number) });
+  expect(cleared.y).toBeLessThan(original.y - 5);
+
+  camera.position.set(-179.53, 70.27, 86.22);
+  camera.quaternion.set(-0.002674, 0.267237, 0.000742, 0.963626).normalize();
+  session.train.headS = 505.20;
+  expect(bearing('touch')).toEqual(bearing('keyboard'));
 });

@@ -12,6 +12,7 @@ import {
   countKilledFighters,
   isBridgeDestroyed,
   isTrainCarTargetable,
+  trainCarCenter,
   trainCars,
   type CombatState,
 } from '../combat/targets.ts';
@@ -643,7 +644,7 @@ export function stepMissionFlow(
     !flow.discovered.train &&
     !combat.train.escaped &&
     trainCars(combat.train).some(
-      (c) => isTrainCarTargetable(combat.train, c) && dist3(player.pos, c.pos) <= DISCOVERY_PROXIMITY_CONFIG.trainM,
+      (c) => isTrainCarTargetable(combat.train, c) && dist3(player.pos, trainCarCenter(combat, c)) <= DISCOVERY_PROXIMITY_CONFIG.trainM,
     )
   ) {
     discoverGroup(flow, 'train');

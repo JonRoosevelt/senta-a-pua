@@ -17,7 +17,7 @@ import {
   type BombPool,
   type BulletPool,
 } from '../combat/weapons.ts';
-import { distVec3, segmentSphereHit } from '../core/math.ts';
+import { distVec3, localPoint, segmentBoxT, segmentSphereHit } from '../core/math.ts';
 import type { Rng } from '../core/rng.ts';
 import type { GameState, PlayerState, Vec3 } from '../core/state.ts';
 import { PROLOGUE_LAYOUT as LAYOUT, samplePrologueHeight } from '../world/theatreHeights.ts';
@@ -36,6 +36,7 @@ export interface PrologueFlakNode {
 }
 
 export interface PrologueTruckNode {
+  yaw: number;
   id: string;
   pos: Vec3;
   health: number;
@@ -116,8 +117,9 @@ function createFlaks(): PrologueFlakNode[] {
 
 function createTrucks(): PrologueTruckNode[] {
   return LAYOUT.truckPositions.map((def) => ({
+    yaw: def.yaw,
     id: def.id,
-    pos: { x: def.x, y: 0, z: def.z },
+    pos: { x: def.x, y: samplePrologueHeight(def.x, def.z), z: def.z },
     health: PROLOGUE_CONFIG.truckHealth,
     maxHealth: PROLOGUE_CONFIG.truckHealth,
     destroyed: false,
@@ -444,6 +446,9 @@ export function stepPrologueCombat(
 function stepPrologueBullets(combat: PrologueCombatState, dt: number, playerPos: Vec3): void {
   const cfg = WEAPONS_CONFIG;
   const pad = cfg.bulletRadius;
+  const { truckScale, truckWidth, truckLength, truckHeight } = PROLOGUE_CONFIG;
+  const width = truckWidth * truckScale / 2 + pad;
+  const length = truckLength * truckScale / 2 + pad;
   let hits = 0;
   advanceBullets(
     combat.playerBullets,
@@ -466,9 +471,10 @@ function stepPrologueBullets(combat: PrologueCombatState, dt: number, playerPos:
       for (let i = 0; i < combat.trucks.length; i += 1) {
         const truck = combat.trucks[i]!;
         if (truck.destroyed) continue;
-        const h = segmentSphereHit(p0, p1, truckCenter(truck), PROLOGUE_CONFIG.truckHitRadius + pad);
-        if (h.hit && h.t < bestT) {
-          bestT = h.t;
+        const t = segmentBoxT(localPoint(p0, truck.pos, truck.yaw), localPoint(p1, truck.pos, truck.yaw),
+          -width, width, -pad, truckHeight * truckScale + pad, -length, length);
+        if (t < bestT) {
+          bestT = t;
           kind = 2;
           index = i;
         }

@@ -1,9 +1,16 @@
 {
   "schema": 1,
   "assets": {
-    "winter-church-lod": { "url": "./assets/winter-church-lod.glb" },
+    "piave-truck": { "url": "./assets/piave-truck.glb" },
+    "seconda-church": { "url": "./assets/seconda-church.glb" },
+    "segunda-boxcar": { "url": "./assets/segunda-boxcar.glb" },
+    "segunda-house-lod": { "url": "./assets/segunda-house-lod.glb" },
+    "segunda-house": { "url": "./assets/segunda-house.glb" },
+    "segunda-engine": { "url": "./assets/segunda-engine.glb" },
+    "segunda-light-gun": { "url": "./assets/segunda-light-gun.glb" },
+    "segunda-open-wagon": { "url": "./assets/segunda-open-wagon.glb" },
     "winter-farmhouse-lod": { "url": "./assets/winter-farmhouse-lod.glb" },
-    "winter-house-lod": { "url": "./assets/winter-house-lod.glb" },
+    "suffolk-house": { "url": "./assets/suffolk-house.glb" },
     "winter-outbuilding": { "url": "./assets/winter-outbuilding.glb" },
     "winter-poplar": { "url": "./assets/winter-poplar.glb" },
     "winter-smoking-farmhouse": { "url": "./assets/winter-smoking-farmhouse.glb" },
@@ -46,60 +53,8 @@
         0
       ]
     },
-    "railway_bridge": {
-      "url": "./assets/railway_bridge.glb",
-      "scale": [
-        1,
-        1,
-        1
-      ],
-      "rotationDeg": [
-        0,
-        0,
-        0
-      ]
-    },
-    "steam_train": {
-      "url": "./assets/steam_train.glb",
-      "scale": [
-        1,
-        1,
-        1
-      ],
-      "rotationDeg": [
-        0,
-        0,
-        0
-      ]
-    },
-    "boxcar": {
-      "url": "./assets/boxcar.glb",
-      "scale": [
-        1,
-        1,
-        1
-      ],
-      "rotationDeg": [
-        0,
-        0,
-        0
-      ]
-    },
-    "open_wagon": {
-      "url": "./assets/open_wagon.glb",
-      "scale": [
-        1,
-        1,
-        1
-      ],
-      "rotationDeg": [
-        0,
-        0,
-        0
-      ]
-    },
-    "light_gun": {
-      "url": "./assets/light_gun.glb",
+    "piave-railway-bridge": {
+      "url": "./assets/piave-railway-bridge.glb",
       "scale": [
         1,
         1,
@@ -113,6 +68,19 @@
     },
     "flak88": {
       "url": "./assets/flak88.glb",
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "rotationDeg": [
+        0,
+        0,
+        0
+      ]
+    },
+    "suzzara-flak-wreck": {
+      "url": "./assets/suzzara-flak-wreck.glb",
       "scale": [
         1,
         1,
@@ -139,71 +107,6 @@
     },
     "tower": {
       "url": "./assets/tower.glb",
-      "scale": [
-        1,
-        1,
-        1
-      ],
-      "rotationDeg": [
-        0,
-        0,
-        0
-      ]
-    },
-    "house01": {
-      "url": "./assets/house01.glb",
-      "scale": [
-        1,
-        1,
-        1
-      ],
-      "rotationDeg": [
-        0,
-        0,
-        0
-      ]
-    },
-    "village_building": {
-      "url": "./assets/village_building.glb",
-      "scale": [
-        1,
-        1,
-        1
-      ],
-      "rotationDeg": [
-        0,
-        0,
-        0
-      ]
-    },
-    "farmhouse": {
-      "url": "./assets/farmhouse.glb",
-      "scale": [
-        1,
-        1,
-        1
-      ],
-      "rotationDeg": [
-        0,
-        0,
-        0
-      ]
-    },
-    "church": {
-      "url": "./assets/church.glb",
-      "scale": [
-        1,
-        1,
-        1
-      ],
-      "rotationDeg": [
-        0,
-        0,
-        0
-      ]
-    },
-    "church01": {
-      "url": "./assets/church01.glb",
       "scale": [
         1,
         1,

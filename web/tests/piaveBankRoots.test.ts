@@ -56,7 +56,7 @@ it('lowers measured Piave berm floaters and their crowns while preserving ground
     expect(oldMatrix.elements[13] - matrix.elements[13]).toBeCloseTo(drop, 5);
   }
 
-  for (const [x, z] of [[176.420, 2290.291], [34, -656]] as const) {
+  for (const [x, z] of [[176.420, 2290.291], [45, -672]] as const) {
     const trunk = findInstance(oldTrunks, x, z);
     oldTrunks.getMatrixAt(trunk, oldMatrix);
     trunks.getMatrixAt(trunk, matrix);

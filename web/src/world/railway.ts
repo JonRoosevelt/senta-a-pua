@@ -1,47 +1,31 @@
 import * as THREE from 'three';
-import { RAIL_PATH, RAIL_POINTS, railLength, railPoseAt, sAtZ } from '../combat/railPath.ts';
+import { SOUTH_END, NORTH_END, HINGE_Y, tippedSpan, railSurfaceYAtZ, railPitchAtS, RAIL_PATH, RAIL_POINTS, railLength, railPoseAt, sAtZ } from '../combat/railPath.ts';
+import type { CombatState } from '../combat/targets.ts';
 import { WORLD_CONFIG } from '../core/config.ts';
 import { PALETTE } from '../render/palette.ts';
 import { samplePoValleyHeight, samplePoValleyVisualY } from './poValley.ts';
 import { applyValleyMistToObject } from './valleyMist.ts';
 
-const BRIDGE_DECK_RAIL_Y = 15.16;
-const RAIL_DECK_OFFSET = 16.4 - BRIDGE_DECK_RAIL_Y;
-const ABUTMENT_SOUTH_Z = 2282;
-const ABUTMENT_NORTH_Z = 2618;
+const ABUTMENT_SOUTH_Z = SOUTH_END.z;
+const ABUTMENT_NORTH_Z = NORTH_END.z;
 const HERO_SLEEPER_HALF_Z = 950;
 const BRIDGE_CENTER_Z = 2450;
 
-function smoothstep01(t: number): number {
-  if (t <= 0) return 0;
-  if (t >= 1) return 1;
-  return t * t * (3 - 2 * t);
+function tipFromBank({ z, pitch }: typeof SOUTH_END) {
+  return new THREE.Matrix4().makeTranslation(0, HINGE_Y, z)
+    .multiply(new THREE.Matrix4().makeRotationX(pitch))
+    .multiply(new THREE.Matrix4().makeTranslation(0, -HINGE_Y, -z));
 }
 
-// Reconciles physics car.pos.y (16.4 on bridge/causeways vs terrain+0.8 on plain) with
-// the visual rail-top elevation (15.16 m flush on railway_bridge.glb deck; ground+0.8..1.1 off-bridge).
-export function railSurfaceYAtZ(z: number, sampleY: number): number {
-  let deckWeight = 0;
-  if (z >= RAIL_POINTS.straightSouthZ && z <= RAIL_POINTS.straightNorthZ) {
-    deckWeight = 1;
-  } else if (z > 1900 && z < RAIL_POINTS.straightSouthZ) {
-    deckWeight = smoothstep01((z - 1900) / (RAIL_POINTS.straightSouthZ - 1900));
-  } else if (z > RAIL_POINTS.straightNorthZ && z < 3250) {
-    deckWeight = 1 - smoothstep01((z - RAIL_POINTS.straightNorthZ) / (3250 - RAIL_POINTS.straightNorthZ));
-  }
-  return sampleY - deckWeight * RAIL_DECK_OFFSET;
+const southTilt = tipFromBank(SOUTH_END);
+const northTilt = tipFromBank(NORTH_END);
+
+export function bridgeEndTilt(z: number, combat: CombatState, down: boolean) {
+  const span = tippedSpan(z, combat, down);
+  if (span) return span === SOUTH_END ? southTilt : northTilt;
 }
 
-export function railPitchAtS(s: number): number {
-  const halfSpan = 4.0;
-  const p0 = railPoseAt(Math.max(0, s - halfSpan));
-  const p1 = railPoseAt(Math.min(railLength, s + halfSpan));
-  const y0 = railSurfaceYAtZ(p0.z, p0.y);
-  const y1 = railSurfaceYAtZ(p1.z, p1.y);
-  const ds = Math.hypot(p1.x - p0.x, p1.z - p0.z);
-  if (ds < 0.1) return 0;
-  return -Math.atan2(y1 - y0, ds);
-}
+export { railPitchAtS, railSurfaceYAtZ };
 
 interface TrackNode {
   x: number;
@@ -116,10 +100,17 @@ function appendColoredBox(
   cz: number,
   yawRad: number,
   col: THREE.Color,
+  baseWidth = w,
 ): void {
   const box = new THREE.BoxGeometry(w, h, d);
   const nonIdx = box.toNonIndexed();
   box.dispose();
+  if (baseWidth !== w) {
+    const vertices = nonIdx.getAttribute('position');
+    for (let i = 0; i < vertices.count; i++) {
+      if (vertices.getY(i) < 0) vertices.setX(i, vertices.getX(i) * baseWidth / w);
+    }
+  }
   const mat = new THREE.Matrix4().compose(
     new THREE.Vector3(cx, cy, cz),
     new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yawRad),
@@ -213,10 +204,11 @@ function buildEmbankmentAndPolesMesh(): THREE.Mesh {
   // Merge both stone Piave river abutments into railway_embankment (-1 DC).
   const abutmentCol = new THREE.Color(PALETTE.bridgePier);
   const bridgeX = WORLD_CONFIG.landmarks.piaveBridgePos.x;
-  const abutmentH = BRIDGE_DECK_RAIL_Y - 0.15;
   for (const z of [ABUTMENT_SOUTH_Z, ABUTMENT_NORTH_Z]) {
-    appendColoredBox(positions, colors, 19, abutmentH - 1, 18, bridgeX, (abutmentH - 1) / 2, z, 0, abutmentCol);
-    appendColoredBox(positions, colors, 20, 1, 19, bridgeX, abutmentH - 0.5, z, 0, abutmentCol);
+    const towardBank = Math.sign(z - BRIDGE_CENTER_Z);
+    appendColoredBox(positions, colors, 13, 13.6, 12, bridgeX, 5.8, z + towardBank * 2, 0, abutmentCol, 18);
+    appendColoredBox(positions, colors, 14, 1, 13, bridgeX, 13.1, z + towardBank * 2, 0, abutmentCol);
+    appendColoredBox(positions, colors, 5, 1.48, 2, bridgeX, 14.34, z + towardBank, 0, ballastCol, 10);
   }
 
   const geo = new THREE.BufferGeometry();
@@ -252,7 +244,7 @@ function buildSteelRailsMesh() {
   const unusedCol = new THREE.Color(0xffffff);
   const nodes = sampleTrackNodes(0, railLength);
   const { bridgeGapStartZ, bridgeGapEndZ } = RAIL_POINTS;
-  for (const z of [bridgeGapStartZ, bridgeGapEndZ]) {
+  for (const z of [ABUTMENT_SOUTH_Z, bridgeGapStartZ, bridgeGapEndZ, ABUTMENT_NORTH_Z]) {
     const i = nodes.findIndex(node => node.z >= z);
     const s = sAtZ(z);
     if (nodes[i]!.z !== z) nodes.splice(i, 0, ...sampleTrackNodes(s, s));
@@ -291,6 +283,10 @@ function buildSteelRailsMesh() {
     color: 0x3a3d40,
     roughness: 0.48,
     metalness: 0.52,
+    // The rail strips sit flush with the sleeper tops.
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
     flatShading: true,
   });
   const mesh = new THREE.Mesh(geo, mat);
@@ -299,24 +295,27 @@ function buildSteelRailsMesh() {
   return { mesh, outsideCount };
 }
 
-function buildHeroSleepersMesh(): THREE.InstancedMesh {
+function buildHeroSleepersMesh() {
   const sMin = sAtZ(BRIDGE_CENTER_Z - HERO_SLEEPER_HALF_Z);
   const sMax = sAtZ(BRIDGE_CENTER_Z + HERO_SLEEPER_HALF_Z);
   const poses: Array<{ x: number; y: number; z: number; yaw: number; pitch: number }> = [];
 
+  const middle: typeof poses = [];
   for (let s = sMin; s <= sMax; s += 2.5) {
     const p = railPoseAt(s);
-    if (p.z > ABUTMENT_SOUTH_Z && p.z < ABUTMENT_NORTH_Z) continue;
-    poses.push({
+    const inGap = p.z > RAIL_POINTS.bridgeGapStartZ && p.z < RAIL_POINTS.bridgeGapEndZ;
+    (inGap ? middle : poses).push({
       x: p.x,
-      y: railSurfaceYAtZ(p.z, p.y) - 0.02,
+      y: railSurfaceYAtZ(p.z, p.y) + 0.025,
       z: p.z,
       yaw: p.headingRad,
       pitch: railPitchAtS(s),
     });
   }
 
-  const geo = new THREE.BoxGeometry(3.2, 0.16, 0.36);
+  const outsideCount = poses.length;
+  poses.push(...middle);
+  const geo = new THREE.BoxGeometry(3.2, 0.21, 0.36);
   const mat = new THREE.MeshStandardMaterial({
     color: 0x5c4332,
     roughness: 0.94,
@@ -338,7 +337,7 @@ function buildHeroSleepersMesh(): THREE.InstancedMesh {
     mesh.setMatrixAt(i, dummy.matrix);
   }
   mesh.instanceMatrix.needsUpdate = true;
-  return mesh;
+  return { mesh, outsideCount };
 }
 
 export function createEndlessRailway() {
@@ -348,10 +347,35 @@ export function createEndlessRailway() {
   group.add(buildEmbankmentAndPolesMesh());
   const { mesh, outsideCount } = buildSteelRailsMesh();
   group.add(mesh);
-  group.add(buildHeroSleepersMesh());
+  const sleepers = buildHeroSleepersMesh();
+  group.add(sleepers.mesh);
   applyValleyMistToObject(group);
+  const position = mesh.geometry.getAttribute('position');
+  const level = position.clone();
+  const ties = sleepers.mesh.instanceMatrix.array.slice();
+  const point = new THREE.Vector3();
+  const matrix = new THREE.Matrix4();
   return Object.assign(group, {
-    setBridgeDown(down: boolean) {
+    setBridgeDown(down: boolean, combat: CombatState) {
+      for (let i = 0; i < outsideCount; i++) {
+        const z = level.getZ(i);
+        if (z < ABUTMENT_SOUTH_Z || z > ABUTMENT_NORTH_Z) continue;
+        point.fromBufferAttribute(level, i);
+        const tilt = bridgeEndTilt(z, combat, down);
+        if (tilt) point.applyMatrix4(tilt);
+        position.setXYZ(i, point.x, point.y, point.z);
+      }
+      position.needsUpdate = true;
+      for (let i = 0; i < sleepers.outsideCount; i++) {
+        const z = ties[i * 16 + 14]!;
+        if (z < ABUTMENT_SOUTH_Z || z > ABUTMENT_NORTH_Z) continue;
+        matrix.fromArray(ties, i * 16);
+        const tilt = bridgeEndTilt(z, combat, down);
+        if (tilt) matrix.premultiply(tilt);
+        sleepers.mesh.setMatrixAt(i, matrix);
+      }
+      sleepers.mesh.instanceMatrix.needsUpdate = true;
+      sleepers.mesh.count = down ? sleepers.outsideCount : sleepers.mesh.instanceMatrix.count;
       mesh.geometry.setDrawRange(0, down ? outsideCount : Infinity);
     },
   });

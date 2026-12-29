@@ -10,6 +10,7 @@ import {
   WINGMEN_CONFIG,
 } from '../combat/config.ts';
 import { isTrainCarRenderedLive, isTrainWreckVisible, trainCars, type CombatState, type ExplosionEvent } from '../combat/targets.ts';
+import type { BulletPool } from '../combat/weapons.ts';
 import { clamp, lerp, quatFromEulerYXZDeg, quatSlerp, smoothstep } from '../core/math.ts';
 import { createRng, randomInSphere } from '../core/rng.ts';
 import type { WorldRenderState } from '../core/state.ts';
@@ -19,7 +20,8 @@ import type { AssetLoader } from '../render/assetLoader.ts';
 import { PALETTE } from '../render/palette.ts';
 import { createP47Proxy } from './p47Proxy.ts';
 import { samplePoValleyVisualY } from './poValley.ts';
-import { railPitchAtS, railSurfaceYAtZ } from './railway.ts';
+import { sampleTruckPose } from './poValleyHeight.ts';
+import { carAnchor, piaveCarPose } from '../combat/railPath.ts';
 import {
   EMBER_COLORS,
   EMBER_STOPS,
@@ -223,7 +225,7 @@ function createBf109ProxyGeometry(): THREE.BufferGeometry {
   return mergeColored(parts);
 }
 
-export function createFlakGunGeometry(): THREE.BufferGeometry {
+export function createFlakGunGeometry(wrecked = false): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
   const steel = 0x565c50;
   const dark = 0x3c4139;
@@ -237,8 +239,14 @@ export function createFlakGunGeometry(): THREE.BufferGeometry {
   parts.push(coloredPart(pedestal, steel));
 
   const barrel = new THREE.CylinderGeometry(0.22, 0.34, 8.0, 6);
-  barrel.rotateX(-0.95);
-  barrel.translate(0, 4.6, -2.6);
+  if (wrecked) {
+    barrel.rotateX(-1.32);
+    barrel.translate(0, 1.3, -3.2);
+    barrel.rotateY(-0.32);
+  } else {
+    barrel.rotateX(-0.95);
+    barrel.translate(0, 4.6, -2.6);
+  }
   parts.push(coloredPart(barrel, steel));
 
   for (const side of [-1, 1]) {
@@ -524,7 +532,8 @@ export class CombatVisuals {
   private readonly flakBunkers: THREE.InstancedMesh;
   private readonly trainLoco: THREE.InstancedMesh;
   private readonly trainBoxcars: THREE.InstancedMesh;
-  private readonly trucks: THREE.InstancedMesh;
+  private readonly trucks: THREE.InstancedMesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
+  private vehicleLoader?: AssetLoader;
   private readonly bf109: THREE.Group;
   private readonly bf109ProxyMesh: THREE.Mesh;
   private bf109PropNode: THREE.Object3D | null = null;
@@ -538,6 +547,8 @@ export class CombatVisuals {
   private readonly contrailSegs: ContrailSeg[] = [];
   private readonly prevWingTips = new Map<string, { lx: number; ly: number; lz: number; rx: number; ry: number; rz: number; valid: boolean }>();
   private flakGlbNodes: THREE.Object3D[] | null = null;
+  private stack: THREE.Object3D | null = null;
+  private readonly chimney = new THREE.Vector3();
   private locoGlbNode: THREE.Group | null = null;
   private boxcarModelMatrix: THREE.Matrix4 | null = null;
   private readonly piers: THREE.InstancedMesh | null;
@@ -662,7 +673,7 @@ export class CombatVisuals {
     this.addPool('ember_sparks', this.emberSparks);
 
     this.piaveEntitiesGroup.name = 'piave_combat_entities';
-    scene.add(this.piaveEntitiesGroup, this.explosionPuffs, this.smokePuffs, this.emberSparks);
+    scene.add(this.piaveEntitiesGroup, this.playerTracers, this.explosionPuffs, this.smokePuffs, this.emberSparks);
 
     const gunMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
@@ -728,8 +739,17 @@ export class CombatVisuals {
     );
     this.addPool('train_boxcars', this.trainBoxcars, true);
 
-    this.trucks = new THREE.InstancedMesh(createTruckGeometry(), gunMat, TRUCKS_CONFIG.count);
-    this.addPool('trucks', this.trucks);
+    this.vehicleLoader = assetLoader;
+    this.trucks = new THREE.InstancedMesh(
+      mergeColored([
+        coloredPart(new THREE.BoxGeometry(2.4, 1.3, 7.6).translate(0, 0.65, -0.6), 0x58564d),
+        coloredPart(new THREE.BoxGeometry(2.4, 1, 1.6).translate(0, 1.8, -2.35), 0x41494b),
+        coloredPart(new THREE.BoxGeometry(2.6, 1.5, 4.6).translate(0, 2.05, 0.9), 0xb89868),
+      ]),
+      new THREE.MeshStandardMaterial({ vertexColors: true }),
+      TRUCKS_CONFIG.count,
+    );
+    this.addPool('trucks', this.trucks, true);
 
     // Wingmen (Ala 2 & Ala 3) reuse the cached p47.glb template (zero extra texture VRAM).
     for (let i = 0; i < WINGMEN_CONFIG.defs.length; i += 1) {
@@ -849,19 +869,19 @@ export class CombatVisuals {
         this.piaveEntitiesGroup.remove(this.flakGuns);
         this.flakGuns.geometry.dispose();
       });
+  }
 
+  private loadTrain(assetLoader: AssetLoader): void {
     void assetLoader
-      .loadAssetOrProxy('steam_train', () => new THREE.Group())
+      .loadAssetOrProxy('segunda-engine', () => new THREE.Group())
       .then((loaded) => {
         if (loaded.source !== 'glb') return;
         const wrapper = new THREE.Group();
         wrapper.visible = false;
         wrapper.rotation.order = 'YXZ';
-        // steam_train.glb bottom is Y = 0 and nose is -X; rotate +90 deg around Y inside wrapper
-        // so wrapper +Z faces forward, then wrapper.rotation.y = headingRad aligns nose along +heading.
-        loaded.object.position.set(0, 0, 0);
-        loaded.object.rotation.set(0, Math.PI / 2, 0);
-        loaded.object.scale.set(0.92, 1.05, 1.15);
+        const stack = loaded.object.getObjectByName('StackLip');
+        if (!stack || !loaded.object.getObjectByProperty('isMesh', true)) return;
+        this.stack = stack;
         wrapper.add(loaded.object);
         this.piaveEntitiesGroup.add(wrapper);
         this.locoGlbNode = wrapper;
@@ -870,7 +890,7 @@ export class CombatVisuals {
       });
 
     void assetLoader
-      .loadAssetOrProxy('boxcar', () => new THREE.Group())
+      .loadAssetOrProxy('segunda-boxcar', () => new THREE.Group())
       .then((loaded) => {
         if (loaded.source !== 'glb') return;
         const model = loaded.object;
@@ -878,9 +898,6 @@ export class CombatVisuals {
         const mesh = meshes[0];
         if (meshes.length !== 1 || !(mesh instanceof THREE.Mesh)) return;
 
-        model.position.set(0, 0, 0);
-        model.rotation.set(0, -Math.PI / 2, 0);
-        model.scale.set(1.32, 1.02, 1.15);
         model.updateMatrixWorld(true);
         this.boxcarModelMatrix = mesh.matrixWorld;
 
@@ -896,6 +913,7 @@ export class CombatVisuals {
 
   setPiaveEntitiesVisible(visible: boolean): void {
     if (this.piaveEntitiesGroup.visible !== visible) this.resetTransientVfx();
+    else this.submitPool(this.playerTracers, 0);
     this.piaveEntitiesGroup.visible = visible;
   }
 
@@ -942,12 +960,18 @@ export class CombatVisuals {
     const propDt =
       this.lastSimTimeSec >= 0 ? Math.min(0.1, Math.max(0, simTimeSec - this.lastSimTimeSec)) : 0;
     this.lastSimTimeSec = simTimeSec;
-    this.syncTracers(combat);
+    this.syncPlayerTracers(combat.playerBullets, renderState);
+    this.writeTracerPool(this.enemyTracers, combat.enemyBullets.items);
     this.syncBombs(combat);
     this.syncExplosions(combat, simTimeSec);
     this.syncFlakFx(combat, simTimeSec, camera);
-    this.syncSmoke(combat, simTimeSec, bridgeDown);
-    this.syncTrain(combat, alpha);
+    const steaming = this.syncTrain(combat, alpha, bridgeDown);
+    this.syncSmoke(combat, simTimeSec, bridgeDown, steaming);
+    if (this.vehicleLoader && renderState.screen === 'mission') {
+      this.loadTrain(this.vehicleLoader);
+      void this.loadTruck(this.vehicleLoader);
+      this.vehicleLoader = undefined;
+    }
     this.syncTrucks(combat, alpha);
     this.syncFighter(combat, alpha, propDt);
     this.syncWingmen(combat, alpha, propDt);
@@ -955,28 +979,24 @@ export class CombatVisuals {
     this.syncDestroyedTargets(combat);
   }
 
-  private syncTrain(combat: CombatState, alpha: number): void {
+  private syncTrain(combat: CombatState, alpha: number, bridgeDown: boolean): boolean {
     const train = combat.train;
     const loco = train.loco;
-    const locoX = lerp(loco.prevPos.x, loco.pos.x, alpha);
-    const locoY = lerp(loco.prevPos.y, loco.pos.y, alpha);
-    const locoZ = lerp(loco.prevPos.z, loco.pos.z, alpha);
-    const locoSurfaceY = railSurfaceYAtZ(locoZ, locoY);
-    const locoPitch = railPitchAtS(loco.s);
-    const locoVisible = isTrainCarRenderedLive(train, loco) && locoZ < TRAIN_HIDE_Z;
+    const pose = piaveCarPose(loco, combat, bridgeDown, alpha);
+    const locoVisible = isTrainCarRenderedLive(train, loco) && pose.z < TRAIN_HIDE_Z;
     if (this.locoGlbNode) {
       this.locoGlbNode.visible = locoVisible;
       if (locoVisible) {
-        this.locoGlbNode.position.set(locoX, locoSurfaceY, locoZ);
-        this.locoGlbNode.rotation.set(locoPitch, loco.headingRad, 0);
+        this.locoGlbNode.position.copy(pose);
+        this.locoGlbNode.rotation.set(pose.pitchRad, pose.headingRad, 0, 'YXZ');
       }
     } else {
       if (locoVisible) {
-        tmpObj.rotation.order = 'YXZ';
-        tmpObj.position.set(locoX, locoSurfaceY + 1.3, locoZ);
-        tmpObj.rotation.set(-locoPitch, loco.headingRad + Math.PI, 0);
+        tmpObj.position.copy(carAnchor(pose, 1.3));
+        tmpObj.rotation.set(-pose.pitchRad, pose.headingRad + Math.PI, 0, 'YXZ');
         tmpObj.scale.set(1, 1, 1);
         tmpObj.updateMatrix();
+        this.chimney.set(0, 3.45, -5.4).applyMatrix4(tmpObj.matrix);
         this.trainLoco.setMatrixAt(0, tmpObj.matrix);
         tmpObj.rotation.order = 'XYZ';
       } else {
@@ -990,12 +1010,10 @@ export class CombatVisuals {
     for (let i = 0; i < this.trainBoxcars.instanceMatrix.count; i += 1) {
       const car = train.boxcars[i];
       if (!car || !isTrainCarRenderedLive(train, car)) continue;
-      const cz = lerp(car.prevPos.z, car.pos.z, alpha);
-      if ((model ? cz : car.pos.z) >= TRAIN_HIDE_Z) continue;
-      const cx = lerp(car.prevPos.x, car.pos.x, alpha);
-      const cy = lerp(car.prevPos.y, car.pos.y, alpha);
-      tmpObj.position.set(cx, railSurfaceYAtZ(cz, cy) + (model ? 0 : 1.3), cz);
-      tmpObj.rotation.set(railPitchAtS(car.s), car.headingRad, 0, 'YXZ');
+      const carPose = piaveCarPose(car, combat, bridgeDown, alpha);
+      if (carPose.z >= TRAIN_HIDE_Z) continue;
+      tmpObj.position.copy(model ? carPose : carAnchor(carPose, 1.3));
+      tmpObj.rotation.set(carPose.pitchRad, carPose.headingRad, 0, 'YXZ');
       tmpObj.scale.set(1, 1, 1);
       tmpObj.updateMatrix();
       if (model) tmpObj.matrix.multiply(model);
@@ -1003,6 +1021,22 @@ export class CombatVisuals {
     }
     tmpObj.rotation.order = 'XYZ';
     this.submitPool(this.trainBoxcars, count);
+    return locoVisible;
+  }
+
+  private async loadTruck(loader: AssetLoader): Promise<void> {
+    const loaded = await loader.loadAssetOrProxy('piave-truck', () => new THREE.Group());
+    if (loaded.source !== 'glb') return;
+    const mesh = loaded.object.getObjectByProperty('isMesh', true);
+    if (!(mesh instanceof THREE.Mesh) || !(mesh.material instanceof THREE.MeshStandardMaterial)) return;
+    const batch = this.trucks;
+    batch.geometry.dispose();
+    batch.material.dispose();
+    batch.geometry = mesh.geometry;
+    batch.material = mesh.material;
+    batch.castShadow = mesh.castShadow;
+    batch.receiveShadow = mesh.receiveShadow;
+    if (batch.count) batch.computeBoundingSphere();
   }
 
   private syncTrucks(combat: CombatState, alpha: number): void {
@@ -1012,18 +1046,25 @@ export class CombatVisuals {
       if (!combat.trucksStarted || !truck || !truck.active || truck.destroyed) continue;
       const tx = lerp(truck.prevPos.x, truck.pos.x, alpha);
       const tz = lerp(truck.prevPos.z, truck.pos.z, alpha);
-      tmpObj.position.set(tx, samplePoValleyVisualY(tx, tz), tz);
-      tmpObj.rotation.set(0, truck.headingRad, 0);
+      const { y, pitch, roll } = sampleTruckPose(tx, tz);
+      tmpObj.position.set(tx, y, tz);
+      tmpObj.rotation.set(pitch, truck.headingRad, roll, 'YXZ');
+      // The GLB spans local Z −4.4 to +3.2 m. Center the footprint on the hit sphere.
+      tmpObj.translateZ(0.6);
       tmpObj.scale.set(1, 1, 1);
       tmpObj.updateMatrix();
       this.trucks.setMatrixAt(cursor++, tmpObj.matrix);
     }
+    tmpObj.rotation.order = 'XYZ';
     this.submitPool(this.trucks, cursor);
   }
 
-  private syncTracers(combat: CombatState): void {
-    this.writeTracerPool(this.playerTracers, combat.playerBullets.items);
-    this.writeTracerPool(this.enemyTracers, combat.enemyBullets.items);
+  syncPlayerTracers(pool: BulletPool, frame: WorldRenderState): void {
+    if (frame.screen !== 'mission' || frame.player.isDead) {
+      this.submitPool(this.playerTracers, 0);
+      return;
+    }
+    this.writeTracerPool(this.playerTracers, pool.items);
   }
 
   private writeTracerPool(
@@ -1073,6 +1114,7 @@ export class CombatVisuals {
   }
 
   resetTransientVfx(): void {
+    this.submitPool(this.playerTracers, 0);
     this.submitPool(this.explosionPuffs, 0);
     this.submitPool(this.smokePuffs, 0);
     this.submitPool(this.emberSparks, 0);
@@ -1455,7 +1497,7 @@ export class CombatVisuals {
     this.submitPool(this.flakFx, puffCursor);
   }
 
-  private syncSmoke(combat: CombatState, simTimeSec: number, bridgeDown: boolean): void {
+  private syncSmoke(combat: CombatState, simTimeSec: number, bridgeDown: boolean, steaming: boolean): void {
     let cursor = 0;
     const capacity = this.smokePuffs.instanceMatrix.count;
     let fireCursor = 0;
@@ -1550,18 +1592,20 @@ export class CombatVisuals {
 
     for (const pillar of combat.pillars) {
       if (!pillar.destroyed || (bridgeDown && pillar.index === 1)) continue;
-      const x = pillar.pos.x + (bridgeDown ? 9 : 0);
-      writeFireCore(x, bridgeDown ? 1.2 : pillar.pos.y + 6.5, pillar.pos.z, 5.4, pillar.index * 2.1);
+      const side = pillar.index - 1;
+      const x = pillar.pos.x + (bridgeDown ? side * 6 : 0);
+      const z = pillar.pos.z - (bridgeDown ? side * 24 : 0);
+      writeFireCore(x, bridgeDown ? 1.2 : pillar.pos.y + 6.5, z, 5.4, pillar.index * 2.1);
       writeColumn(
         x,
         bridgeDown ? 2 : pillar.pos.y + 8,
-        pillar.pos.z,
+        z,
         pillar.destroyedAtSec,
-        PILLAR_SMOKE_PUFFS,
+        bridgeDown ? PILLAR_SMOKE_PUFFS * 2 : PILLAR_SMOKE_PUFFS,
         PILLAR_SMOKE_PERIOD_SEC,
-        215,
-        6.0,
-        38.0,
+        bridgeDown ? 105 : 215,
+        bridgeDown ? 10 : 6,
+        bridgeDown ? 29 : 38,
       );
       if (bridgeDown) break;
     }
@@ -1583,10 +1627,9 @@ export class CombatVisuals {
     if (combat.trucksStarted) {
       for (const truck of combat.trucks) {
         if (!truck.destroyed) continue;
-        const truckBaseY = samplePoValleyVisualY(truck.pos.x, truck.pos.z);
         writeColumn(
           truck.pos.x,
-          truckBaseY + 1.5,
+          truck.pos.y + 1.5,
           truck.pos.z,
           truck.destroyedAtSec,
           5,
@@ -1633,15 +1676,14 @@ export class CombatVisuals {
     );
 
     // Live steam/coal locomotive plume emitted at chimney and trailing behind along -heading.
-    if (isTrainCarRenderedLive(combat.train, combat.train.loco) && combat.train.loco.pos.z < TRAIN_HIDE_Z) {
+    if (steaming) {
       const loco = combat.train.loco;
       const fwdX = Math.sin(loco.headingRad);
       const fwdZ = Math.cos(loco.headingRad);
       const rightX = Math.cos(loco.headingRad);
       const rightZ = -Math.sin(loco.headingRad);
-      const baseY = railSurfaceYAtZ(loco.pos.z, loco.pos.y) + 4.4;
-      const chimX = loco.pos.x + fwdX * 4.2;
-      const chimZ = loco.pos.z + fwdZ * 4.2;
+      this.stack?.getWorldPosition(this.chimney);
+      const { x: chimX, y: baseY, z: chimZ } = this.chimney;
       const locoPuffs = 14;
       const periodSec = 4.8;
       const trailSpeed = combat.train.stopped ? 0 : combat.train.speed;
@@ -1680,12 +1722,12 @@ export class CombatVisuals {
     if (combat.train.started) {
       for (const car of trainCars(combat.train)) {
         if (!isTrainWreckVisible(combat.train, car) || !car.destroyedPos) continue;
-        const wreckY = railSurfaceYAtZ(car.destroyedPos.z, car.destroyedPos.y);
-        writeFireCore(car.destroyedPos.x, wreckY + 2.2, car.destroyedPos.z, 3.6, car.index * 2.7);
+        const { x, y, z } = carAnchor(piaveCarPose(car, combat, bridgeDown));
+        writeFireCore(x, y - 0.2, z, 3.6, car.index * 2.7);
         writeColumn(
-          car.destroyedPos.x,
-          wreckY + 2.4,
-          car.destroyedPos.z,
+          x,
+          y,
+          z,
           car.destroyedAtSec,
           6,
           4.0,

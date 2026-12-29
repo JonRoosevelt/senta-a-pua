@@ -6,6 +6,8 @@ import { railXAtZ } from '../combat/railPath.ts';
 import type { AssetLoader } from '../render/assetLoader.ts';
 import { PALETTE } from '../render/palette.ts';
 import {
+  convoyZAtX,
+  distanceToSeedRoads,
   distanceToDirtRoads,
   getPiaveCenterZ,
   samplePoValleyHeight,
@@ -20,6 +22,7 @@ import {
   isNearSecondaryWater,
   sampleTributarySpline,
 } from './waterways.ts';
+import { landscapeBatch } from './landscape.ts';
 import { buildFlagpoleParts, createWavingFlagMesh } from './airfieldFlags.ts';
 import { applyValleyMist, applyValleyMistToObject } from './valleyMist.ts';
 
@@ -172,49 +175,12 @@ export function createRedWhiteWindsockMesh(): THREE.Mesh {
   return new THREE.Mesh(merged, mat);
 }
 
-function createAirfieldChurchAndPropsFallback(): THREE.Mesh {
+function createAirfieldPropsFallback(): THREE.Mesh {
   const parts: THREE.BufferGeometry[] = [];
-  const stucco = PALETTE.villagePlasterA;
-  const stuccoWarm = PALETTE.villagePlasterB;
-  const stoneBase = PALETTE.villageStoneBase;
-  const roofTerracotta = PALETTE.villageRoofA;
-  const roofDark = 0x5c4738;
-  const shutterGreen = PALETTE.villageTrim;
   const crateWood = 0x9b7448;
   const barrierYellow = 0xd19e2b;
   const barrierBlack = 0x2a2826;
   const drumDark = PALETTE.hangarDark;
-
-  const cx = 82;
-  const cz = -608;
-  addColoredBox(parts, 12.5, 1.4, 15.5, cx, 0.7, cz, stoneBase);
-  addColoredBox(parts, 12.0, 8.6, 15.0, cx, 5.7, cz, stucco);
-  const churchRoof = new THREE.ConeGeometry(10.8, 4.4, 4);
-  churchRoof.rotateY(Math.PI / 4);
-  churchRoof.scale(0.95, 1, 1.18);
-  churchRoof.translate(cx, 12.2, cz);
-  parts.push(colorGeometry(churchRoof, roofTerracotta));
-  addColoredBox(parts, 0.5, 3.2, 2.4, cx - 6.0, 2.2, cz, 0x3b342e);
-  addColoredBox(parts, 12.3, 1.5, 7.2, cx, 6.2, cz, shutterGreen);
-  addColoredBox(parts, 3.6, 8.5, 3.6, cx - 2.6, 14.5, cz - 3.6, stuccoWarm);
-  addColoredBox(parts, 3.9, 1.2, 3.9, cx - 2.6, 18.8, cz - 3.6, roofDark);
-  const spire = new THREE.ConeGeometry(2.1, 7.2, 6);
-  spire.translate(cx - 2.6, 22.8, cz - 3.6);
-  parts.push(colorGeometry(spire, roofDark));
-
-  const cottages = [
-    { x: 84, z: -584, w: 10.5, h: 6.0, d: 8.5, ry: 0.08 },
-    { x: 80, z: -562, w: 9.2, h: 5.4, d: 7.8, ry: -0.06 },
-  ];
-  for (const cot of cottages) {
-    addColoredBox(parts, cot.w + 0.4, 1.1, cot.d + 0.4, cot.x, 0.55, cot.z, stoneBase, cot.ry);
-    addColoredBox(parts, cot.w, cot.h, cot.d, cot.x, 1.1 + cot.h * 0.5, cot.z, stuccoWarm, cot.ry);
-    addColoredBox(parts, cot.w + 0.25, 1.3, cot.d * 0.55, cot.x, 1.1 + cot.h * 0.58, cot.z, shutterGreen, cot.ry);
-    const cRoof = new THREE.ConeGeometry(Math.max(cot.w, cot.d) * 0.78, 3.2, 4);
-    cRoof.rotateY(Math.PI / 4 + cot.ry);
-    cRoof.translate(cot.x, 1.1 + cot.h + 1.6, cot.z);
-    parts.push(colorGeometry(cRoof, roofTerracotta));
-  }
 
   const crateStacks: Array<[number, number, number]> = [
     [35, -618, 0.2],
@@ -256,7 +222,7 @@ function createAirfieldChurchAndPropsFallback(): THREE.Mesh {
   const merged = mergeGeometries(parts, false);
   for (const p of parts) p.dispose();
   if (!merged) {
-    throw new Error('Failed to merge airfield church and props');
+    throw new Error('Failed to merge airfield props');
   }
   const mat = new THREE.MeshStandardMaterial({
     vertexColors: true,
@@ -322,41 +288,27 @@ export function createAirfieldStructures(
     flatShading: true,
   });
 
-  // Merge canvas tents, parked trucks, sandbags, windsock pole, and runway boulders into 1 DC.
   const staticParts: THREE.BufferGeometry[] = [];
   const tentGeos: THREE.BufferGeometry[] = [];
   const darkGeos: THREE.BufferGeometry[] = [];
   const tents = [
-    { x: 34, z: -644, w: 7.5, h: 2.2, d: 9.5 },
-    { x: 46, z: -640, w: 6.5, h: 2.0, d: 8.0 },
+    { x: 38, z: -651, w: 7.5, h: 2.2, d: 9.5 },
+    { x: 53, z: -641, w: 6.5, h: 2.0, d: 8.0 },
     { x: 44, z: -504, w: 6.0, h: 1.9, d: 7.5 },
   ];
   for (const t of tents) {
     addTransformedBox(tentGeos, t.w, t.h, t.d, t.x, t.h * 0.5, t.z);
     addGableRoof(tentGeos, t.w, 1.8, t.d, t.x, t.h, t.z);
   }
-  const trucks = [
-    { x: 30, z: -612, ry: 0.28 },
-    { x: 34, z: -603, ry: 0.12 },
-  ];
-  for (const tr of trucks) {
-    const cos = Math.cos(tr.ry);
-    const sin = Math.sin(tr.ry);
-    addTransformedBox(tentGeos, 2.3, 1.8, 4.4, tr.x, 1.5, tr.z, 0, tr.ry, 0);
-    addTransformedBox(
-      tentGeos,
-      2.1,
-      1.3,
-      1.7,
-      tr.x + sin * 2.5,
-      1.25,
-      tr.z + cos * 2.5,
-      0,
-      tr.ry,
-      0,
-    );
-    addTransformedBox(darkGeos, 2.5, 0.8, 0.8, tr.x - sin * 1.4, 0.45, tr.z - cos * 1.4, 0, tr.ry, 0);
-    addTransformedBox(darkGeos, 2.5, 0.8, 0.8, tr.x + sin * 1.9, 0.45, tr.z + cos * 1.9, 0, tr.ry, 0);
+  if (placements) {
+    for (const [x, z, yaw] of [[30, -612, 0.28], [34, -603, 0.12]] as const) {
+      // The cab faces -Z. Keep the nose behind the crate stack on the apron.
+      placements['piave-truck'].push({
+        pos: { x, y: WORLD_CONFIG.runway.y - 0.015, z },
+        rotY: yaw + Math.PI,
+        scale: 0.76,
+      });
+    }
   }
 
   addSandbagArc(tentGeos, 27, -631, 4.2, 7);
@@ -390,7 +342,7 @@ export function createAirfieldStructures(
   }
 
   // Merge single Brazilian National Flag pole beside the Piave control tower (+0 DC for pole).
-  staticParts.push(...buildFlagpoleParts(31.5, 0, -626));
+  staticParts.push(...buildFlagpoleParts(27.5, 0, -626));
 
   const staticMerged = mergeGeometries(staticParts, false);
   for (const p of staticParts) p.dispose();
@@ -418,7 +370,7 @@ export function createAirfieldStructures(
 
   group.add(
     createWavingFlagMesh({
-      x: 31.5,
+      x: 27.5,
       groundY: 0,
       z: -626,
       flag: 'brazil_1944',
@@ -427,7 +379,7 @@ export function createAirfieldStructures(
     }),
   );
 
-  group.add(createAirfieldChurchAndPropsFallback());
+  group.add(createAirfieldPropsFallback());
 
   if (placements) {
     placements.church01.push({
@@ -476,13 +428,13 @@ export function createAirfieldStructures(
     }
   }
 
-  const hangar1Spec = { x: 50, z: -590, w: 22, h: 7.5, d: 34 };
+  const hangar1Spec = { x: 61, z: -590, w: 22, h: 7.5, d: 34 };
   const hangar2Spec = { x: 54, z: -535, w: 20, h: 7.0, d: 30 };
   const hangar1Proxy = buildHangarProxyGroup(hangar1Spec, woodMat, roofMat, darkMat);
   const hangar2Proxy = buildHangarProxyGroup(hangar2Spec, woodMat, roofMat, darkMat);
   group.add(hangar1Proxy, hangar2Proxy);
 
-  const tx = 36;
+  const tx = 32;
   const tz = -626;
   const towerProxyGroup = new THREE.Group();
   const tWoodGeos: THREE.BufferGeometry[] = [];
@@ -566,6 +518,7 @@ function seededRand(seed: number): () => number {
 export function createAutumnFoliage(
   placements?: WorldPropPlacements,
   groundOverlays?: THREE.Object3D[],
+  register?: (mesh: THREE.InstancedMesh) => void,
 ): THREE.Group {
   const group = new THREE.Group();
   const rand = seededRand(19441106);
@@ -618,7 +571,7 @@ export function createAutumnFoliage(
       if (Math.hypot(tx - flak.pos.x, tz - flak.pos.z) < 40) return false;
     }
     if (isNearSecondaryWater(tx, tz, getPiaveCenterZ, allowRiparianEdge ? 2.5 : 5)) return false;
-    if (!allowAirfieldHero && distanceToDirtRoads(tx, tz) < 4.5) return false;
+    if (!allowAirfieldHero && distanceToSeedRoads(tx, tz) < 4.5) return false;
     if (!allowAirfieldHero) {
       for (const [bx, bz, br] of buildingCenters) {
         if (Math.hypot(tx - bx, tz - bz) < br) return false;
@@ -634,10 +587,10 @@ export function createAutumnFoliage(
   const randFruitScale = () => 0.46 + rand() * 0.12;
 
   const heroAirfield: Array<[number, number, number, TreeKind]> = [
-    [34, -656, 0.72, 'poplar'],
-    [40, -662, 0.76, 'oak'],
-    [30, -640, 0.74, 'cypress'],
-    [44, -616, 0.74, 'poplar'],
+    [45, -672, 0.68, 'poplar'],
+    [51, -676, 0.69, 'oak'],
+    [76, -637, 0.74, 'cypress'],
+    [71, -621, 0.74, 'poplar'],
     [62, -610, 0.8, 'oak'],
     [94, -612, 0.82, 'cypress'],
     [92, -601, 0.76, 'cypress'],
@@ -729,7 +682,7 @@ export function createAutumnFoliage(
           if (Math.abs(tz - getPiaveCenterZ(tx)) < 124) continue;
           if (Math.abs(tx - 585) < 58 && Math.abs(tz - 3015) < 185) continue;
           if (distanceToCreeks(tx, tz, getPiaveCenterZ) < s.halfWidth + 1.8) continue;
-          if (distanceToDirtRoads(tx, tz) < 3.8) continue;
+          if (distanceToSeedRoads(tx, tz) < 3.8) continue;
           const kind: TreeKind = rand() < 0.78 ? 'poplar' : 'oak';
           spots.push({
             x: tx,
@@ -823,7 +776,7 @@ export function createAutumnFoliage(
         if (Math.abs(tx - railXAtZ(tz)) < 26) continue;
         if (Math.abs(tz - getPiaveCenterZ(tx)) < 152) continue;
         if (isNearSecondaryWater(tx, tz, getPiaveCenterZ, 4)) continue;
-        if (distanceToDirtRoads(tx, tz) < 3.0) continue;
+        if (distanceToSeedRoads(tx, tz) < 3.0) continue;
         spots.push({ x: tx, z: tz, scale: randFruitScale(), kind: 'fruit' });
       }
     }
@@ -924,21 +877,55 @@ export function createAutumnFoliage(
     const outer = Math.abs(ax) > 900;
     const draw = outer ? outerRand : avenueRand;
     const length = Math.hypot(bx - ax, bz - az);
-    for (let d = 0; d < length; d += outer ? 6 + draw() * 10 : 10 + draw() * 4) {
+    for (let d = 0; d < length; d += outer ? 6 + draw() * 10 : 8 + draw() * 10) {
       if (outer && draw() < 0.18) continue;
       const x = ax + (bx - ax) * d / length + draw() * (outer ? 6 : 2);
       const z = az + (bz - az) * d / length + draw() * (outer ? 6 : 2);
       if (!isTreeClear(x, z) || spots.some(s => (x - s.x) ** 2 + (z - s.z) ** 2 < 25)) continue;
-      const scale = outer ? 0.48 + draw() * 0.5 : 0.74 + draw() * 0.16;
+      const scale = outer ? 0.48 + draw() * 0.5 : 0.67 + draw() * 0.29;
       spots.push({ x, z, avenueRand: draw, scale, kind: 'poplar' });
     }
   }
 
   // Filter after placement so the approach clearance does not reseed distant groves.
   const { centerX, width, startZ, endZ } = WORLD_CONFIG.runway;
-  spots = spots.filter(({ x, z }) =>
-    Math.abs(x - centerX) >= width / 2 + 12 || z < startZ - 250 || z > endZ + 300,
-  );
+  spots = spots.filter(({ x, z }) => {
+    if (x > -780 && x < -170 && z > 1600 && z < 2150 && distanceToDirtRoads(x, z) < 3) return false;
+    if (x < 0 && x > -1600 && Math.abs(z - convoyZAtX(x)) < 12) return false;
+    return Math.abs(x - centerX) >= width / 2 + 12 || z < startZ - 250 || z > endZ + 300;
+  });
+
+  const shape = seededRand(19441123);
+  const avenue = landscapeBatch(group, (x, z) => samplePoValleyVisualY(x, z, true), mesh => {
+    const tint = new THREE.Color();
+    for (let i = 0; i < mesh.count; i++) {
+      const amber = shape();
+      tint.setRGB(0.82 + 1.45 * amber, 0.81 + 0.31 * amber, 0.74 - 0.29 * amber);
+      mesh.setColorAt(i, tint);
+    }
+    register?.(mesh);
+  });
+  spots = spots.filter(s => {
+    if (s.kind !== 'poplar') return true;
+    // Keep the deeper cuts on the overlay-aware root placement below.
+    const bank = s.berm && Math.abs(s.x) < 500
+      && samplePoValleyVisualY(s.x, s.z) - samplePoValleyVisualY(s.x, s.z, true) < 0.25;
+    if (s.avenueRand !== avenueRand && !bank) return true;
+    const roll = shape();
+    const villageApproach = s.avenueRand === avenueRand && s.z <= avenues[0][3];
+    if (villageApproach ? s.z < avenues[0][3] - 110 : roll > (bank ? 0.31 : 0.49)) return true;
+    avenue.plant('poplar', s.x, s.z, s.scale * 1.12, shape() * Math.PI * 2, 1.05 + shape() * 0.86);
+    return false;
+  });
+  for (const [x, z, scale] of [
+    [-263, 985, 0.81], [-269, 978, 0.95], [-278, 977, 0.72],
+    [-151, 922, 0.94], [-159, 917, 0.78],
+    [52, -663, 0.87], [58, -659, 0.75], [65, -667, 0.93],
+    [-62, -595, 0.81], [-68, -591, 0.95], [-71, -582, 0.74],
+  ] as const) {
+    avenue.plant('poplar', x, z, scale, shape() * Math.PI * 2, 1.45);
+  }
+  avenue.load();
 
   const poplars = spots.filter((s) => s.kind === 'poplar');
   const oaks = spots.filter((s) => s.kind === 'oak');
@@ -1045,8 +1032,9 @@ export function createAutumnFoliage(
     const colB = poplarPalette[Math.floor(draw() * poplarPalette.length)]!;
 
     dummy.position.set(p.x, groundY + 6.4 * p.scale, p.z);
-    dummy.rotation.set(draw() * 0.25, draw() * Math.PI * 2, draw() * 0.25);
-    dummy.scale.set(p.scale * 0.82, p.scale * 1.5, p.scale * 0.82);
+    const spread = draw();
+    dummy.rotation.set((spread - 0.5) * 0.4, draw() * Math.PI * 2, draw() * 0.25);
+    dummy.scale.set(p.scale * (0.66 + spread * 0.51), p.scale * (1.66 - spread * 0.34), p.scale * 0.82);
     dummy.updateMatrix();
     broadleafCrowns.setMatrixAt(crownIdx, dummy.matrix);
     broadleafCrowns.setColorAt(crownIdx, colA);
@@ -1054,7 +1042,7 @@ export function createAutumnFoliage(
 
     dummy.position.set(
       p.x + (draw() - 0.5) * 1.3 * p.scale,
-      groundY + 9.2 * p.scale,
+      groundY + (9.85 - spread * 1.65) * p.scale,
       p.z + (draw() - 0.5) * 1.3 * p.scale,
     );
     dummy.rotation.set(draw() * 0.3, draw() * Math.PI * 2, draw() * 0.3);

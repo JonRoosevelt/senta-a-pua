@@ -49,7 +49,9 @@ const releaseAssets: Plugin = {
 
     const path = join(dir, 'assets/manifest.json');
     const manifest = JSON.parse(readFileSync(path, 'utf8'));
-    delete manifest.assets['winter-church-lod'];
+    for (const [id, { url }] of Object.entries<{ url: string }>(manifest.assets)) {
+      if (retired.has(url.replace(/^\.\//, ''))) delete manifest.assets[id];
+    }
     for (const { url } of Object.values<{ url: string }>(manifest.assets)) {
       if (!statSync(join(dir, url)).isFile()) throw new Error(`Invalid asset URL: ${url}`);
     }

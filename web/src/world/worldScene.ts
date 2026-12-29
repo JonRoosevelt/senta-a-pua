@@ -1,9 +1,9 @@
 import * as THREE from 'three';
-import type { CombatState } from '../combat/targets.ts';
 import type { WorldRenderState } from '../core/state.ts';
 import { computePropSpinRate } from '../flight/flightModel.ts';
 import type { SegundaTrainId } from '../combat/segundaTrain.ts';
 import type { SegundaSession } from '../mission/segundaSession.ts';
+import type { MissionSession } from '../mission/session.ts';
 import type { AssetLoader } from '../render/assetLoader.ts';
 import { computeSunDirectionTuple, LIGHTING_CONFIG, PALETTE } from '../render/palette.ts';
 import { DEFAULT_LIVE_TUNING, type LiveTuning } from '../tuning/tuningSchema.ts';
@@ -19,6 +19,7 @@ import {
   createEmptyWorldPropPlacements,
   createGermanScrambleStrip,
   createItalianVillages,
+  piaveScenery,
   createPoValleyTerrain,
   createWindingRoads,
   SHARED_HORIZON_SUN_DIR,
@@ -61,6 +62,7 @@ function retireFallbackObject(target: THREE.Object3D | null): void {
 }
 
 const INSTANCED_SCENERY_KEYS: ReadonlyArray<keyof WorldPropPlacements> = [
+  'piave-truck',
   'church01',
   'house01',
   'village_building',
@@ -92,6 +94,8 @@ export class PoValleyWorldScene {
   private readonly hemiLight: THREE.HemisphereLight;
   private readonly rimLight: THREE.DirectionalLight;
   private readonly sunDir = new THREE.Vector3();
+  private readonly shadowRight = new THREE.Vector3();
+  private readonly shadowUp = new THREE.Vector3();
   private readonly sunOffset = new THREE.Vector3();
   private readonly skyDome: THREE.Mesh;
   private readonly paintedSky = createPaintedSky();
@@ -133,22 +137,12 @@ export class PoValleyWorldScene {
     );
     this.sunDir.set(sx, sy, sz).normalize();
     const sunDir = this.sunDir;
-    this.sunOffset.copy(sunDir).multiplyScalar(180);
 
     const shadowMapSize = options?.shadowMapSize ?? LIGHTING_CONFIG.shadowMapSize;
     this.sunLight = new THREE.DirectionalLight(PALETTE.sunColor, LIGHTING_CONFIG.sunIntensity);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(shadowMapSize, shadowMapSize);
-    const half = LIGHTING_CONFIG.shadowFrustumHalf;
-    this.sunLight.shadow.camera.left = -half;
-    this.sunLight.shadow.camera.right = half;
-    this.sunLight.shadow.camera.top = half;
-    this.sunLight.shadow.camera.bottom = -half;
-    this.sunLight.shadow.camera.near = 10;
-    this.sunLight.shadow.camera.far = 420;
-    this.sunLight.shadow.camera.updateProjectionMatrix();
-    this.sunLight.shadow.bias = -0.0005;
-    this.sunLight.shadow.normalBias = 0.04;
+    this.configureSunShadow();
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
@@ -206,8 +200,7 @@ export class PoValleyWorldScene {
     const propPlacements = createEmptyWorldPropPlacements();
     const terrain = createPoValleyTerrain();
     this.piaveRoot.add(terrain);
-    const villagesGroup = createItalianVillages(propPlacements);
-    this.piaveRoot.add(villagesGroup);
+    createItalianVillages(propPlacements);
     const scrambleFallback = createGermanScrambleStrip(propPlacements);
     this.piaveRoot.add(scrambleFallback);
     this.piaveRoot.add(createRunwayGroup());
@@ -225,10 +218,11 @@ export class PoValleyWorldScene {
     };
     this.piaveGroup = createPiaveRiverAndBridge(assetLoader, sunDir, register);
     const ribbon = this.piaveGroup.getObjectByName('piave_river_ribbon')!;
-    const foliage = createAutumnFoliage(propPlacements, [roads, ribbon]);
+    const registerFoliage = (mesh: THREE.InstancedMesh) => batches.push(preparePiaveBatch(mesh, 160));
+    const foliage = createAutumnFoliage(propPlacements, [roads, ribbon], registerFoliage);
     this.piaveRoot.add(foliage, this.piaveGroup);
     for (const mesh of foliage.children) {
-      if (mesh instanceof THREE.InstancedMesh) batches.push(preparePiaveBatch(mesh, 160));
+      if (mesh instanceof THREE.InstancedMesh) registerFoliage(mesh);
     }
 
     const eye = new THREE.Vector3();
@@ -246,6 +240,11 @@ export class PoValleyWorldScene {
       if (casts) shadow.updateMatrices(this.sunLight);
       const light = casts ? shadow.getFrustum() : null;
       eye.setFromMatrixPosition(camera.matrixWorld);
+      if ((this.piaveRoot.visible || this.activeTheatre === 'segunda') && this.scene.fog instanceof THREE.Fog) {
+        // Three r174 stores the far plane at index 4. Fog depth is measured along the camera axis.
+        const far = view.planes[4]!;
+        far.constant = Math.min(far.constant, this.scene.fog.far - far.normal.dot(eye));
+      }
       for (const update of active) update(view, light, eye);
     };
 
@@ -255,17 +254,19 @@ export class PoValleyWorldScene {
 
     const sceneryLoads = new Map<keyof WorldPropPlacements, Promise<THREE.InstancedMesh | null>>();
     for (const key of INSTANCED_SCENERY_KEYS) {
+      const { id, sites } = piaveScenery(key, propPlacements);
       sceneryLoads.set(
         key,
-        assetLoader.loadInstancedAsset(key, propPlacements[key], instancedScenery, undefined, {
+        assetLoader.loadInstancedAsset(id, sites, instancedScenery, undefined, {
           name: `scenery_${key}`,
           castShadow: true,
           receiveShadow: true,
           frustumCulled: true,
-          matteClamp: true,
+          matteClamp: key !== 'piave-truck',
+          localMaterial: id !== key || key === 'piave-truck',
           onLoaded: (mesh) => {
             applyValleyMist(mesh.material);
-            register(mesh);
+            batches.push(preparePiaveBatch(mesh, undefined, undefined, sunDir));
           },
         }),
       );
@@ -283,17 +284,9 @@ export class PoValleyWorldScene {
       });
     };
 
-    retireWhenLoaded(
-      ['house01', 'village_building', 'church'],
-      villagesGroup.getObjectByName('villages_procedural_fallback') ?? null,
-    );
-    retireWhenLoaded(
-      ['farmhouse'],
-      countrysideGroup.getObjectByName('countryside_farmhouses') ?? null,
-    );
     retireWhenLoaded(['ammo_depot', 'boxes01'], scrambleFallback);
     retireWhenLoaded(
-      ['church01', 'house01', 'boxes01', 'barrel01', 'barricade01'],
+      ['boxes01', 'barrel01', 'barricade01'],
       airfieldGroup.getObjectByName('airfield_arch_props_fallback') ?? null,
     );
 
@@ -413,6 +406,28 @@ export class PoValleyWorldScene {
     });
   }
 
+  private configureSunShadow(): void {
+    const piave = this.activeTheatre === 'piave';
+    const plain = this.activeTheatre === 'prologue';
+    const winter = this.activeTheatre === 'segunda';
+    const shadow = this.sunLight.shadow;
+    const camera = shadow.camera;
+    const half = LIGHTING_CONFIG.shadowFrustumHalf;
+    camera.right = piave ? 360 : winter ? 230 : half;
+    camera.left = -camera.right;
+    camera.top = piave ? 165 : winter ? 140 : half;
+    camera.bottom = -camera.top;
+    camera.zoom = plain ? 0.4 : 1;
+    camera.near = 10;
+    camera.far = winter ? 1240 : piave ? 1000 : plain ? 800 : 420;
+    camera.updateProjectionMatrix();
+    shadow.bias = winter ? -0.000055 : piave ? -0.0002 : -0.0005;
+    shadow.normalBias = winter ? 0.055 : 0.04;
+    this.sunOffset.copy(this.sunDir).multiplyScalar(piave || winter ? 500 : plain ? 380 : 180);
+    this.shadowRight.crossVectors(camera.up, this.sunDir).normalize();
+    this.shadowUp.crossVectors(this.sunDir, this.shadowRight);
+  }
+
   private applyActiveTheatreAtmosphere(): void {
     this.skyDome.material = this.gradientSky;
     const preset = THEATRE_ATMOSPHERE[this.activeTheatre];
@@ -424,12 +439,7 @@ export class PoValleyWorldScene {
 
     const [sx, sy, sz] = computeSunDirectionTuple(sunElev, sunAzim);
     this.sunDir.set(sx, sy, sz).normalize();
-    const overPlain = this.activeTheatre === 'prologue';
-    const shadowCamera = this.sunLight.shadow.camera;
-    shadowCamera.zoom = overPlain ? 0.4 : 1;
-    shadowCamera.far = overPlain ? 800 : 420;
-    shadowCamera.updateProjectionMatrix();
-    this.sunOffset.copy(this.sunDir).multiplyScalar(overPlain ? 380 : 180);
+    this.configureSunShadow();
 
     this.sunLight.color.setHex(preset.sunColor);
     this.sunLight.intensity = sunIntensity;
@@ -518,7 +528,20 @@ export class PoValleyWorldScene {
 
     const target = this.sunLight.target.position;
     target.set(p.pos.x, p.pos.y, p.pos.z);
-    if (this.activeTheatre === 'prologue') {
+    const winter = this.activeTheatre === 'segunda';
+    if (this.activeTheatre === 'piave' || winter) {
+      const ahead = winter ? 112 : 230;
+      target.y = winter ? Math.min(60, target.y * 0.42) : Math.min(48, target.y * 0.32);
+      target.x -= Math.sin(this.euler.y) * ahead;
+      target.z -= Math.cos(this.euler.y) * ahead;
+      // Snap in the light plane so static silhouettes stay on the same texels through a bank.
+      const { camera, mapSize } = this.sunLight.shadow;
+      for (const axis of [this.shadowRight, this.shadowUp]) {
+        const pitch = axis === this.shadowRight ? 2 * camera.right / mapSize.x : 2 * camera.top / mapSize.y;
+        const distance = target.dot(axis);
+        target.addScaledVector(axis, Math.round(distance / pitch) * pitch - distance);
+      }
+    } else if (this.activeTheatre === 'prologue') {
       // Keep the aircraft and the ground ahead in the same shadow map.
       target.y *= 0.5;
       target.x -= Math.sin(this.euler.y) * 165;
@@ -533,11 +556,10 @@ export class PoValleyWorldScene {
     }
     this.skyDome.position.copy(camera.position);
 
+    if ((this.activeTheatre === 'piave' || this.activeTheatre === 'prologue') && this.scene.fog instanceof THREE.Fog) {
+      this.paintedSky.uniforms.horizonDrop!.value = Math.max(0, camera.position.y) / this.scene.fog.far;
+    }
     if (this.activeTheatre === 'piave') {
-      // Place the painted foothills where the plain disappears into fog.
-      if (this.scene.fog instanceof THREE.Fog) {
-        this.paintedSky.uniforms.horizonDrop!.value = Math.max(0, camera.position.y) / this.scene.fog.far;
-      }
       updatePiaveWater(this.piaveGroup, t);
     } else if (this.activeTheatre === 'prologue') {
       this.prologueWorld?.update(dtSec, t);
@@ -622,7 +644,12 @@ export class PoValleyWorldScene {
       }
       const [sx, sy, sz] = computeSunDirectionTuple(tuning.sunElevationDeg, tuning.sunAzimuthDeg);
       this.sunDir.set(sx, sy, sz).normalize();
-      this.sunOffset.copy(this.sunDir).multiplyScalar(180);
+      if (this.activeTheatre === 'segunda') {
+        this.configureSunShadow();
+        SHARED_HORIZON_SUN_DIR.value.copy(this.sunDir);
+      } else {
+        this.sunOffset.copy(this.sunDir).multiplyScalar(180);
+      }
       this.sunLight.intensity = tuning.sunIntensity;
       this.hemiLight.intensity = tuning.hemiIntensity;
       updateSkySunDirection(this.skyDome, this.sunDir);
@@ -661,19 +688,20 @@ export class PoValleyWorldScene {
     if (this.activeTheatre === 'segunda') this.segundaWorld?.step(session, dt);
   }
 
-  syncSegunda(session: SegundaSession, combat: CombatState, simTimeSec: number, alpha: number): void {
-    if (this.activeTheatre !== 'segunda') return;
-    this.segundaWorld?.sync(session, alpha, this.skyDome.position);
-    if (session.fatalImpact) this.combatVisuals.syncFatalImpact(combat, simTimeSec, session.fatalImpact);
-  }
-
   syncCombat(
-    combat: CombatState,
+    session: MissionSession,
     renderState: WorldRenderState,
     alpha: number,
     camera: THREE.PerspectiveCamera,
   ): void {
-    const down = this.activeTheatre === 'piave' && this.piaveGroup.syncBridge(combat);
-    this.combatVisuals.sync(combat, renderState, alpha, camera, down);
+    const { combat, segunda } = session;
+    if (this.activeTheatre === 'segunda') {
+      this.segundaWorld?.sync(segunda, alpha, this.skyDome.position);
+      if (segunda.fatalImpact) this.combatVisuals.syncFatalImpact(combat, renderState.simTimeSec, segunda.fatalImpact);
+    } else if (this.activeTheatre === 'piave') {
+      this.combatVisuals.sync(combat, renderState, alpha, camera, this.piaveGroup.syncBridge(combat));
+    } else {
+      this.combatVisuals.syncPlayerTracers(session[this.activeTheatre].combat.playerBullets, renderState);
+    }
   }
 }

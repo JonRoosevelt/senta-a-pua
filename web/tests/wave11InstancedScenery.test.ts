@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { PoValleyWorldScene } from '../src/world/worldScene.ts';
 import { TARGETS_CONFIG } from '../src/combat/config.ts';
 import { railXAtZ } from '../src/combat/railPath.ts';
 import { AssetLoader, type AssetManifest } from '../src/render/assetLoader.ts';
@@ -10,6 +11,7 @@ import {
   createGermanScrambleStrip,
   createItalianVillages,
   getPiaveCenterZ,
+  piaveScenery,
   samplePoValleyVisualY,
   type WorldPropPlacements,
 } from '../src/world/poValley.ts';
@@ -40,6 +42,7 @@ interface GlbInspection {
 }
 
 const INSTANCED_KEYS: ReadonlyArray<keyof WorldPropPlacements> = [
+  'piave-truck',
   'house01',
   'village_building',
   'farmhouse',
@@ -51,8 +54,6 @@ const INSTANCED_KEYS: ReadonlyArray<keyof WorldPropPlacements> = [
   'boxes01',
   'barricade01',
 ];
-
-const WAVE11_GLB_KEYS: ReadonlyArray<string> = [...INSTANCED_KEYS, 'hangar02'];
 
 function inspectGlbBytes(bytes: Uint8Array): GlbInspection {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -95,7 +96,7 @@ async function loadNodeFs(): Promise<NodeFsSubset> {
 }
 
 describe('Wave 11 instanced Godot buildings & props', () => {
-  it('populates all 10 shared instanced keys with slope-grounded, clear transforms within real GLB tri budget', async () => {
+  it('populates all Piave batches with slope-grounded, clear transforms within real GLB tri budget', async () => {
     const fsMod = await loadNodeFs();
     const placements = createEmptyWorldPropPlacements();
     createItalianVillages(placements);
@@ -104,7 +105,15 @@ describe('Wave 11 instanced Godot buildings & props', () => {
     createCountryside(placements);
 
     const glbStats = new Map<string, GlbInspection>();
-    for (const key of WAVE11_GLB_KEYS) {
+    expect(INSTANCED_KEYS.slice(0, 6).map(key => {
+      const { id, sites } = piaveScenery(key, placements);
+      return [id, sites.length];
+    })).toEqual([
+      ['piave-truck', 8], ['segunda-house', 28], ['segunda-house', 2],
+      ['winter-farmhouse-lod', 10], ['seconda-church', 2], ['seconda-church', 3],
+    ]);
+    const ids = INSTANCED_KEYS.map(key => piaveScenery(key, placements).id);
+    for (const key of new Set([...ids, 'hangar02'])) {
       const url = new URL(`../public/assets/${key}.glb`, import.meta.url);
       const info = inspectGlbBytes(fsMod.readFileSync(url));
       expect(info.meshCount, `${key} meshCount`).toBe(1);
@@ -117,9 +126,9 @@ describe('Wave 11 instanced Godot buildings & props', () => {
 
     let totalInstancedTris = 0;
     for (const key of INSTANCED_KEYS) {
-      const list = placements[key];
+      const { id, sites: list } = piaveScenery(key, placements);
       expect(list.length, `${key} should have >= 1 instance`).toBeGreaterThan(0);
-      totalInstancedTris += list.length * glbStats.get(key)!.triangles;
+      totalInstancedTris += list.length * glbStats.get(id)!.triangles;
 
       for (const t of list) {
         const { x, y, z } = t.pos;
@@ -134,6 +143,16 @@ describe('Wave 11 instanced Godot buildings & props', () => {
           ).toBeGreaterThanOrEqual(16);
         }
 
+        if (key === 'piave-truck') {
+          if (z < 0) {
+            expect(y).toBeCloseTo(0.085);
+            expect(Math.cos(t.rotY)).toBeLessThan(0);
+            expect(placements.boxes01.every(crate => Math.hypot(x - crate.pos.x, z - crate.pos.z) > 5)).toBe(true);
+          } else {
+            expect(y).toBeCloseTo(samplePoValleyVisualY(x, z), 0);
+          }
+          continue;
+        }
         const centerY = samplePoValleyVisualY(x, z);
         expect(y, `${key} at (${x}, ${z}) floats above terrain`).toBeLessThanOrEqual(centerY + 0.06);
         if (centerY > 1.5) {
@@ -152,12 +171,34 @@ describe('Wave 11 instanced Godot buildings & props', () => {
     expect(totalInstancedTris).toBeLessThanOrEqual(1_000_000);
   });
 
+  it('keeps Piave farms independent of failed house and church batches', async () => {
+    const loader = new AssetLoader();
+    const id = 'winter-farmhouse-lod';
+    const farm = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial());
+    Object.assign(loader, { templateCache: new Map([[id, Promise.resolve(farm)]]) });
+    vi.spyOn(loader, 'loadManifest').mockResolvedValue({ schema: 1, assets: { [id]: { url: './assets/' + id + '.glb' } } });
+    const requests = vi.spyOn(loader, 'loadInstancedAsset');
+    const world = new PoValleyWorldScene(loader);
+    await Promise.all(requests.mock.results.map(result => result.value));
+    const ids = requests.mock.calls.map(([key]) => key);
+    expect(ids).toEqual(expect.arrayContaining(['segunda-house', 'seconda-church', id]));
+    for (const retired of ['house01', 'farmhouse', 'church', 'church01', 'village_building']) {
+      expect(ids).not.toContain(retired);
+    }
+    const batch = world.scene.getObjectByName('scenery_farmhouse') as THREE.InstancedMesh;
+    expect(batch.count).toBe(10);
+    expect(batch.material).not.toBe(farm.material);
+    expect((batch.material as THREE.Material).customProgramCacheKey()).not.toContain('winter');
+    expect(world.scene.getObjectByName('scenery_house01')).toBeUndefined();
+    loader.dispose();
+  });
+
   it('builds one matte-clamped InstancedMesh per key and hides fallback only on load success', async () => {
     const loader = new AssetLoader();
     const manifest: AssetManifest = {
       schema: 1,
       assets: {
-        house01: { url: './assets/house01.glb' },
+        'segunda-house': { url: './assets/segunda-house.glb' },
       },
     };
     const stubMat = new THREE.MeshStandardMaterial({ roughness: 0.25, metalness: 0.8 });
@@ -170,12 +211,12 @@ describe('Wave 11 instanced Godot buildings & props', () => {
       templateCache: Map<string, Promise<THREE.Object3D>>;
     };
     internal.manifestPromise = Promise.resolve(manifest);
-    internal.templateCache.set('house01', Promise.resolve(stubTemplate));
+    internal.templateCache.set('segunda-house', Promise.resolve(stubTemplate));
 
     const parent = new THREE.Group();
     const fallback = new THREE.Group();
     const result = await loader.loadInstancedAsset(
-      'house01',
+      'segunda-house',
       [
         { pos: { x: 10, y: 0, z: 20 }, rotY: 0.5, scale: 1.1 },
         { pos: { x: -15, y: 2, z: 40 }, rotY: -0.25, scale: { x: 1, y: 1.2, z: 1 } },
@@ -196,7 +237,7 @@ describe('Wave 11 instanced Godot buildings & props', () => {
     expect(stubMat.metalness).toBeLessThanOrEqual(0.1);
 
     const fixed = await loader.loadInstancedAsset(
-      'house01',
+      'segunda-house',
       [
         { pos: { x: 0, y: 0, z: -100 }, rotY: 0 },
         { pos: { x: 0, y: 0, z: 100 }, rotY: Math.PI / 2, scale: { x: 2, y: 1, z: 1 } },

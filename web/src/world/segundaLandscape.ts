@@ -4,32 +4,11 @@ import { segundaCanalX as wetX, SEGUNDA_POLES, SEGUNDA_RAIL, SEGUNDA_WEST_RAIL, 
 import { SEGUNDA_TRAIN } from '../combat/segundaTrain.ts';
 import { createRng } from '../core/rng.ts';
 import type { AssetLoader, InstancedAssetTransform } from '../render/assetLoader.ts';
+import { applyGroundDetail, treeFloor } from './groundDetail.ts';
 import { rushClump, winterCrown, winterWater } from './segundaWinter.ts';
 import { preparePiaveBatch } from './piaveStatic.ts';
 import { applyDecemberMist, shadeDecemberAsset } from './segundaHorizon.ts';
-
-function fieldTexture() {
-  const rng = createRng(1944);
-  const size = 128;
-  const data = new Uint8Array(size * size * 4);
-  for (let x = 0; x < size; x++) {
-    const row = rng.int(198, 250) - (x % 6 === 0 ? 41 : 0);
-    for (let z = 0; z < size; z++) {
-      const i = (z * size + x) * 4;
-      const furrow = Math.sin(x * 0.26 + Math.sin(z * 0.1)) * 7;
-      const soil = Math.cos(z * 0.19 + x * 0.08) * Math.sin(x * 0.13) * 24 + Math.cos(z * 0.06 - x * 0.09) * 14;
-      data.fill(Math.min(255, row + furrow + soil + rng.int(-13, 9)), i, i + 3);
-      data[i + 3] = 255;
-    }
-  }
-  const map = new THREE.DataTexture(data, size, size);
-  map.generateMipmaps = true;
-  map.anisotropy = 4;
-  map.minFilter = THREE.LinearMipmapLinearFilter;
-  map.magFilter = THREE.LinearFilter;
-  map.needsUpdate = true;
-  return map;
-}
+import { winterSceneryShadow } from './segundaShadows.ts';
 
 export function batch(group: THREE.Group, name: string, geometry: THREE.BufferGeometry) {
   const matrices: THREE.Matrix4[] = [];
@@ -44,11 +23,13 @@ export function batch(group: THREE.Group, name: string, geometry: THREE.BufferGe
       matrices.push(tmp.matrix.clone());
       colors.push(color);
     },
-    finish() {
+    finish(castShadow = true) {
       const material = new THREE.MeshStandardMaterial({ roughness: 1, vertexColors: geometry.hasAttribute('color') });
       applyDecemberMist(material);
+      if (castShadow) winterSceneryShadow(material);
       const mesh = new THREE.InstancedMesh(geometry, material, matrices.length);
       mesh.name = name;
+      mesh.castShadow = castShadow;
       mesh.receiveShadow = true;
       const tint = new THREE.Color();
       matrices.forEach((matrix, i) => {
@@ -57,6 +38,29 @@ export function batch(group: THREE.Group, name: string, geometry: THREE.BufferGe
       });
       group.add(mesh);
       return mesh;
+    },
+  };
+}
+
+export function winterRoots(group: THREE.Group) {
+  const shape = new THREE.CircleGeometry(1, 9).rotateX(-Math.PI / 2);
+  const position = shape.getAttribute('position');
+  const tones = [1, 1, 1, 0.72];
+  for (let i = 1; i < position.count; i++) {
+    const radius = 0.89 + 0.21 * Math.sin((i % 9) * 2.7);
+    position.setXYZ(i, position.getX(i) * radius, 0, position.getZ(i) * radius);
+    tones.push(1, 1, 1, 0);
+  }
+  shape.setAttribute('color', new THREE.Float32BufferAttribute(tones, 4));
+  const roots = batch(group, 'winter_roots', shape);
+  return {
+    add(x: number, y: number, z: number, w: number, h: number, yaw: number) {
+      roots.add(x, y, z, w * 0.17, 1, h * 0.13, 0x392c1f, yaw);
+    },
+    finish() {
+      const mesh = roots.finish(false);
+      mesh.material.transparent = true;
+      mesh.material.depthWrite = false;
     },
   };
 }
@@ -79,7 +83,7 @@ export function createSegundaLandscape(loader?: AssetLoader, onReady?: (updates:
     return { fallback: batch(group, name, new THREE.BoxGeometry()), sites: [] as InstancedAssetTransform[] };
   }
   const trees = scenery('winter_branches');
-  const treeYaw = createRng(231244);
+  const treeShape = createRng(231244);
   const ground: number[] = [];
   const colors: number[] = [];
   const tint = new THREE.Color();
@@ -93,10 +97,28 @@ export function createSegundaLandscape(loader?: AssetLoader, onReady?: (updates:
     quad([x, y, z], [x, y, z + d], [x + w, y, z + d], [x + w, y, z], color);
   }
 
+  const wear = createRng(1224);
+  function wornPatch(x: number, z: number, w: number, d: number, y: number, color: number, maxInset = Infinity) {
+    const n = Math.max(2, Math.ceil(w / 8));
+    const edge = (i: number, side: number): Point => {
+      const trim = (i === 0 || i === n ? 0.29 : 0) + wear.range(-0.09, 0.09);
+      return [x + w * i / n, y, z + d * (0.5 + side * (0.5 - Math.min(trim, maxInset / d)))];
+    };
+    let a = edge(0, -1), b = edge(0, 1);
+    for (let i = 1; i <= n; i++) {
+      const c = edge(i, 1), e = edge(i, -1);
+      quad(a, b, c, e, color);
+      a = e;
+      b = c;
+    }
+  }
+
   const westEnd = segundaWestRailPoseAt(SEGUNDA_WEST_RAIL.endS);
   function poplar(x: number, z: number, h = rng.range(12, 21)) {
     if (z < westEnd.z && Math.abs(x - westEnd.x - (z - westEnd.z) * Math.tan(westEnd.headingRad)) < 12) return;
-    trees.sites.push({ pos: { x, y: 0, z }, rotY: treeYaw.range(0, Math.PI * 2), scale: h / 14 });
+    const width = (h / 14) * treeShape.range(0.84, 1.64);
+    trees.sites.push({ pos: { x, y: -0.09, z }, rotY: treeShape.range(0, Math.PI * 2),
+      scale: { x: width, y: h / 14, z: width * treeShape.range(0.74, 1.1) } });
     const box = trees.fallback.add;
     box(x, h / 2, z, 0.62, h, 0.62, 0x443938);
     for (let i = 0; i < 8; i++) {
@@ -107,7 +129,6 @@ export function createSegundaLandscape(loader?: AssetLoader, onReady?: (updates:
       box(x + r * Math.cos(angle), y + length * 0.46, z - r * Math.sin(angle),
         0.32, length, 0.32, 0x50443e, angle, -0.46);
     }
-    patch(x - 0.6, z - 0.4, 1.4, 6, 0.07, 0x594e39);
   }
 
   const crossing = segundaRailPoseAt(1150);
@@ -132,12 +153,29 @@ export function createSegundaLandscape(loader?: AssetLoader, onReady?: (updates:
     }
   }
 
-  const crops = [0xb29a64, 0x737947, 0x946d50, 0x858153, 0xc2a575, 0x684d40, 0x8c8a58, 0x675f3f, 0xa57c58];
+  const crops = [0xb39c6a, 0x77835b, 0x926f54, 0x928958, 0xbba376, 0x795e50, 0x92a06e, 0x756f48, 0xa28665];
   const planting = createRng(31244);
+  const roots = winterRoots(group);
   const pollards = batch(group, 'winter_pollards', winterCrown(true));
   const slender = batch(group, 'winter_alders', winterCrown(false));
   const hedges = batch(group, 'winter_hedges', new THREE.IcosahedronGeometry(0.5));
-  const rushes = batch(group, 'winter_rushes', rushClump());
+  const blades = rushClump();
+  const stems = blades.getAttribute('position');
+  const straw: number[] = [];
+  for (let i = 0; i < stems.count; i += 3) {
+    const dx = stems.getX(i + 1) - stems.getX(i);
+    const dz = stems.getZ(i + 1) - stems.getZ(i);
+    stems.setX(i, stems.getX(i) + dx * 0.3);
+    stems.setZ(i, stems.getZ(i) + dz * 0.3);
+    stems.setX(i + 1, stems.getX(i + 1) - dx * 0.3);
+    stems.setZ(i + 1, stems.getZ(i + 1) - dz * 0.3);
+    stems.setX(i + 2, stems.getX(i + 2) + dx * 0.86);
+    stems.setZ(i + 2, stems.getZ(i + 2) + dz * 0.86);
+    straw.push(0.27, 0.32, 0.31, 0.27, 0.32, 0.31, 1.16, 1.12, 1.04);
+  }
+  blades.setAttribute('color', new THREE.Float32BufferAttribute(straw, 3));
+  blades.computeVertexNormals();
+  const rushes = batch(group, 'winter_rushes', blades);
   const pools: number[] = [];
   const poolColors: number[] = [];
   function thicket(x: number, z: number, h: number, w: number) {
@@ -146,7 +184,9 @@ export function createSegundaLandscape(loader?: AssetLoader, onReady?: (updates:
   function willow(x: number, z: number, h: number) {
     const w = h * planting.range(0.65, 1.17);
     (w < h * 0.83 ? slender : pollards).add(x, 0, z, w, h, w, planting.next() < 0.6 ? 0x493a31 : 0x664d39, planting.range(0, 6));
-    thicket(x, z, h * 0.18, h * 0.55);
+    const bank = Math.abs(x - wetX(z)) < 32;
+    if (bank) roots.add(x, 0.105, z, w * planting.range(0.85, 1.2), h, planting.range(0, 6));
+    else thicket(x, z, h * 0.18, h * 0.55);
   }
   const lockZ = -690;
   const lockX = wetX(lockZ);
@@ -167,50 +207,121 @@ export function createSegundaLandscape(loader?: AssetLoader, onReady?: (updates:
   const rails: Point[] = [];
   for (let s = -3000; s <= SEGUNDA_RAIL.length; s += 20) rails.push(track(s)(0, 0));
   for (let s = -3000; s <= 2700; s += 20) rails.push(track(s, true)(0, 0));
+  function nearRail(x: number, z: number, radius: number) {
+    return rails.some(([rx, , rz]) => (x - rx) ** 2 + (z - rz) ** 2 < radius ** 2);
+  }
   function cuts(count: number) {
     return Array.from({ length: count + 1 }, (_, i) =>
       i === 0 || i === count ? i / count : (i + farms.range(-0.26, 0.26)) / count);
   }
   const borders = createRng(885);
+  const tillage = createRng(1205);
+  const margins = createRng(4012);
+  const boundaries: [THREE.Vector2, THREE.Vector2][] = [];
   function parcel(a: THREE.Vector2, b: THREE.Vector2, c: THREE.Vector2, d: THREE.Vector2) {
     const length = a.distanceTo(b);
     const wet = length > 95 && farms.next() < 0.24;
     const margin = wet ? 9 : farms.range(0.5, 2.8);
     const startDir = d.clone().sub(a).normalize();
     const endDir = c.clone().sub(b).normalize();
-    const at = (t: number, offset: number): Point => {
+    const at = (t: number, offset: number, height = 0): Point => {
       const p = a.clone().lerp(b, t);
       const dir = startDir.clone().lerp(endDir, t);
-      return [p.x + dir.x * offset, 0, p.y + dir.y * offset];
+      return [p.x + dir.x * offset, height, p.y + dir.y * offset];
     };
-    quad(at(0, margin), at(1, margin), [c.x, 0, c.y], [d.x, 0, d.y],
-      crops[farms.int(0, crops.length)]!, fields, fieldColors);
-    if (farms.next() < 0.45) uv.push(0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1);
-    else uv.push(0, 0, 0, 1, 1, 1, 0, 0, 1, 1, 1, 0);
+    const crop = crops[farms.int(0, crops.length)]!;
+    quad(at(0, margin), at(1, margin), [c.x, 0, c.y], [d.x, 0, d.y], crop, fields, fieldColors);
+    const axis = farms.next() < 0.45 ? b.clone().sub(a).normalize() : startDir;
+    const contrast = tillage.range(0.018, 0.072);
+    for (let i = fields.length - 18; i < fields.length; i += 3) {
+      uv.push((fields[i]! - a.x) * axis.x + (fields[i + 2]! - a.y) * axis.y, contrast);
+    }
     const [x, , z] = at(0.5, 0);
     const near = Math.abs(x) < 3100 && Math.abs(z) < 2550;
     const clear = near && Math.abs(x - wetX(z)) > 50 &&
-      !rails.some(([rx, , rz]) => (x - rx) ** 2 + (z - rz) ** 2 < 45 ** 2);
+      !nearRail(x, z, 45);
+    if (Math.abs(x) < 950 && Math.abs(z) < 1500) {
+      const width = a.distanceTo(d);
+      const steps = Math.ceil(width / 13);
+      let left = at(0, margin), crest = at(0.35 / length, margin), right = at(0.65 / length, margin);
+      for (let k = 1; k <= steps; k++) {
+        const offset = margin + (width - margin) * k / steps;
+        const span = (1.3 + 0.52 * Math.sin(offset * 0.16 + z)) / length;
+        const l = at(0, offset), r = at(span, offset), top = at(span * 0.54, offset, k === steps ? 0 : 0.11);
+        quad(left, crest, top, l, 0x746e48);
+        quad(crest, right, r, top, 0x655f40);
+        left = l;
+        crest = top;
+        right = r;
+      }
+    }
     if (wet) {
-      let prev = 0;
-      let lo = 2.8, hi = 3.2;
-      for (const t of [farms.range(0.12, 0.34), 0.5, farms.range(0.62, 0.88), 1]) {
-        const l = t === 1 ? 2.8 : farms.range(1.3, 2.7);
-        const r = t === 1 ? 3.2 : farms.range(3.5, 4.9);
-        quad(at(prev, 0), at(t, 0), at(t, l), at(prev, lo), 0x676441);
-        if (clear) {
-          quad(at(prev, lo), at(t, l), at(t, r + 2), at(prev, hi + 2), 0x566967, pools, poolColors);
-        } else {
-          quad(at(prev, lo), at(t, l), at(t, r + 2), at(prev, hi + 2), t === 1 || prev === 0 ? 0x5e543e : 0x777960);
+      const cap = 9 / length;
+      const crossesLane = x > -565 && x < -170 && a.y < -1339 && b.y > -1360;
+      const laneCuts = crossesLane ? [-1360, -1357, -1342, -1339].map(z => (z - a.y) / (b.y - a.y)) : [];
+      function section(t: number, left: number, right: number) {
+        const underLane = crossesLane && t >= laneCuts[1]! && t <= laneCuts[2]!;
+        const height = t === 0 || t === 1 || underLane ? 0 : 0.39;
+        const nearLane = laneCuts.some(cut => Math.abs(cut - t) * length < 3);
+        const inset = nearLane ? 0 : t === cap ? 0.6 / length : t === 1 - cap ? -0.6 / length : 0;
+        return [at(t, 0), at(t + inset * 2.4, left * 0.44, height), at(t + inset * 0.6, left),
+          at(t + inset * 2.1, right), at(t - inset * 0.8, right + (margin - right) * 0.56, height), at(t, margin)] as const;
+      }
+      let previous = section(0, 4, 5);
+      let start = 0, lastLeft = 4, lastRight = 5;
+      const bends = [farms.range(0.12, 0.34), 0.5, farms.range(0.62, 0.88)];
+      for (const t of [cap, ...bends, 1 - cap, 1]) {
+        const end = t === cap || t >= 1 - cap;
+        const left = end ? 3.45 : farms.range(1.6, 2.7);
+        const right = end ? 4.65 : farms.range(5.5, 6.7);
+        const closed = t === cap || t === 1;
+        const bed = closed ? 0x645c3c : clear ? 0x64777a : 0x777960;
+        const tones = [0x80794c, 0x514f32, bed, 0x898052, 0x655f40];
+        for (const u of [...laneCuts.filter(cut => cut > start && cut < t), t]) {
+          const f = (u - start) / (t - start);
+          const next = section(u, lastLeft + f * (left - lastLeft), lastRight + f * (right - lastRight));
+          for (const [i, tone] of tones.entries()) {
+            quad(previous[i]!, next[i]!, next[i + 1]!, previous[i + 1]!, tone);
+            if (closed) {
+              tint.setHex(crop).multiplyScalar(0.85);
+              for (const vertex of (t === 1 ? [1, 2, 4] : [0, 3, 5])) tint.toArray(colors, colors.length - 18 + vertex * 3);
+            }
+          }
+          previous = next;
         }
-        quad(at(prev, hi + 2), at(t, r + 2), at(t, margin), at(prev, margin), 0x817447);
-        prev = t;
-        lo = l;
-        hi = r;
+        start = t;
+        lastLeft = left;
+        lastRight = right;
+        const [bx, , bz] = at(t === 1 ? 1 - cap : t, 4);
+        const plant = clear && !nearRail(bx, bz, 21);
+        if (plant && closed) {
+          for (const i of [-6, -5, -4, -1, 0, 3, 5, 6]) {
+            const [rx, , rz] = at((t === cap ? cap : 1 - cap) + i * 0.58 / length, 4 + Math.sin(i) * 0.55);
+            rushes.add(rx, 0, rz, 0.85, 0.84 + Math.cos(i * 3) * 0.41, 0.72, 0x977846, i);
+          }
+        }
+        if (clear && !end) {
+          const u = t + 0.85 / length;
+          quad(at(t, left + 0.2, 0.025), at(u, left + 0.45, 0.025),
+            at(u, right - 0.6, 0.025), at(t, right - 0.3, 0.025), 0x94a2a0);
+        }
+        if (plant && !end) {
+          for (let i = 0; i < 5; i++) {
+            const [rx, , rz] = at(t - i * 0.64 / length, left + 0.14);
+            rushes.add(rx, 0, rz, 0.83, 0.6 + (i % 3) * 0.19, 0.86, 0x977846, i);
+          }
+        }
       }
       if (clear && farms.next() < 0.52) reeds(x + 1, z, 0, (b.x - a.x) / (b.y - a.y));
     } else {
-      quad(at(0, 0), at(1, 0), at(1, margin), at(0, margin), 0x6a6244);
+      const ridge = Math.min(0.15, margin * 0.14);
+      quad(at(0, 0), at(1, 0), at(1, margin / 2, ridge), at(0, margin / 2, ridge), 0x756f47);
+      quad(at(0, margin / 2, ridge), at(1, margin / 2, ridge), at(1, margin), at(0, margin), 0x625e3d);
+    }
+    const east = x > -950 && x < 820 && z > -1240 && z < 320;
+    const inbound = x > 2680 && x < 4310 && z > -690 && z < 430;
+    if ((east || inbound) && margins.next() < 0.76) {
+      boundaries.push([a, wet || margins.next() < 0.44 ? d : b]);
     }
     if (clear && x > -2530 && x < -1500 && z > -1450 && z < 320) {
       for (const end of [b, d]) {
@@ -229,7 +340,7 @@ export function createSegundaLandscape(loader?: AssetLoader, onReady?: (updates:
           left = l;
           right = r;
           const [tx, , tz] = l;
-          if (rails.some(([rx, , rz]) => (tx - rx) ** 2 + (tz - rz) ** 2 < 135 ** 2)) continue;
+          if (nearRail(tx, tz, 135)) continue;
           if (borders.next() < 0.44) thicket(tx, tz, borders.range(1, 4), borders.range(4, 10));
           if (borders.next() < 0.075) willow(tx, tz, borders.range(7, 18));
           for (let j = 0; j < 3; j++) {
@@ -244,7 +355,7 @@ export function createSegundaLandscape(loader?: AssetLoader, onReady?: (updates:
       const count = planting.int(6, 15);
       for (let k = 0; k < count; k++) {
         const [tx, , tz] = at(0.5 + (k - count / 2) * 5 / length, planting.range(-3, 0));
-        if (rails.some(([rx, , rz]) => (tx - rx) ** 2 + (tz - rz) ** 2 < 125 ** 2) ||
+        if (nearRail(tx, tz, 125) ||
             Math.abs(tx - wetX(tz)) < 170 || (Math.abs(tx) < 710 && Math.abs(tz) < 1520)) continue;
         if (wooded && k % 3 === 0) willow(tx, tz, planting.range(10, 23));
         else thicket(tx, tz, planting.range(2, 5), planting.range(5, 10));
@@ -298,13 +409,17 @@ export function createSegundaLandscape(loader?: AssetLoader, onReady?: (updates:
     for (const sign of [-1, 1]) {
       const crest = 1.16 + 0.18 * Math.sin(z / 66);
       const endCrest = 1.16 + 0.18 * Math.sin((z + 15) / 66);
-      const strip = (l: number, r: number, y: number, h: number, ny: number, nh: number, color: number) => {
-        if (sign > 0) quad(bank(l, y), next(l, ny), next(r, nh), bank(r, h), color);
-        else quad(bank(-r, h), next(-r, nh), next(-l, ny), bank(-l, y), color);
+      const strip = (l: number, r: number, y: number, h: number, ny: number, nh: number, color: number, end = r) => {
+        if (sign > 0) quad(bank(l, y), next(l, ny), next(end, nh), bank(r, h), color);
+        else quad(bank(-r, h), next(-end, nh), next(-l, ny), bank(-l, y), color);
       };
       strip(11, 15, 0.24, crest, 0.24, endCrest, 0x535335);
       strip(15, 19, crest, crest, endCrest, endCrest, sign > 0 ? 0xbba071 : 0x97864f);
       strip(19, 25, crest, 0, endCrest, 0, 0x787442);
+      if (Math.abs(z) < 1900) {
+        const verge = (z: number) => 32 + 2.2 * Math.sin(z / 17) + 1.4 * Math.cos(z / 6);
+        strip(23, verge(z), 0.09, 0.04, 0.09, 0.04, 0x645d3b, verge(z + 15));
+      }
       if (Math.abs(z) < 2100 && planting.next() < 0.54) {
         for (let i = 0; i < 10; i++) {
           const t = planting.next();
@@ -316,35 +431,47 @@ export function createSegundaLandscape(loader?: AssetLoader, onReady?: (updates:
     }
   }
 
+  const silt = new THREE.Color(0x756242);
   for (const [start, side, length, width] of [
     [60, -1, 330, 98], [505, 1, 150, 52], [-1050, -1, 230, 72], [-420, 1, 240, 85],
   ] as const) {
-    const shore = (t: number, outer: boolean): Point => {
-      const z = start + length * t;
-      const span = Math.sin(Math.PI * t) * (0.78 + 0.16 * Math.sin(17 * t) + 0.06 * Math.sin(43 * t));
-      return [wetX(z) + side * (42 + (outer ? 2 + width * span : -12 * span)), 0.12, z];
+    const shore = (t: number, outer: boolean, mud = 0): Point => {
+      const z = start - mud + (length + 2 * mud) * t;
+      const arc = Math.sqrt(4 * t * (1 - t));
+      const bend = 0.16 * Math.sin(17 * t) + 0.06 * Math.sin(43 * t);
+      const center = 42 + width * 0.19;
+      const span = outer ? 2 + width * (0.59 + bend * arc) : -12 - width * 0.19;
+      return [wetX(z) + side * (center + arc * span + (outer ? 1 : -1) * (1 + mud)), mud ? 0.075 : 0.12, z];
     };
+    const station = (i: number) => (1 - Math.cos(Math.PI * i / 24)) / 2;
     for (let i = 0; i < 24; i++) {
-      const t = i / 24;
-      const u = (i + 1) / 24;
+      const t = station(i), u = station(i + 1);
       const a = shore(t, side < 0), b = shore(u, side < 0);
       const c = shore(u, side > 0), d = shore(t, side > 0);
+      quad(shore(t, side < 0, 4), shore(u, side < 0, 4), shore(u, side > 0, 4), shore(t, side > 0, 4), 0x746343);
       const inner = (p: Point, q: Point): Point => [p[0] + (q[0] - p[0]) * Math.min(0.35, 14 / Math.abs(q[0] - p[0])), p[1], p[2]];
       const l = inner(a, d), r = inner(d, a), nl = inner(b, c), nr = inner(c, b);
       function waterBand(p: Point, q: Point, r: Point, s: Point, left: number, right: number) {
         quad(p, q, r, s, null, pools);
-        for (const color of [left, left, right, left, right, right]) {
-          tint.setHex(color);
+        for (const [v, color] of [[t, left], [u, left], [u, right], [t, left], [u, right], [t, right]] as const) {
+          tint.setHex(color).lerp(silt, Math.max(0, 1 - Math.min(v, 1 - v) * length / 12));
           poolColors.push(tint.r, tint.g, tint.b);
         }
       }
-      waterBand(a, b, nl, l, 0x253523, 0x607e88);
+      waterBand(a, b, nl, l, 0x675e41, 0x607e88);
       waterBand(l, nl, nr, r, 0x607e88, 0x607e88);
-      waterBand(r, nr, c, d, 0x607e88, 0x253523);
-      for (const [x, , z] of [a, d]) {
+      waterBand(r, nr, c, d, 0x607e88, 0x675e41);
+      for (const [p, q] of [[a, b], [d, c]] as const) {
+        const density = Math.sin(i * 1.71 + p[0] * 0.08);
         for (let j = 0; j < 13; j++) {
-          rushes.add(x + planting.range(-5, 5), 0.1, z + planting.range(-7, 7), 5, planting.range(1.6, 3.6), 5,
-            j % 3 ? 0xb68a4b : 0x91713d, j);
+          // Keep the downstream tree placements stable when a reed cluster is skipped.
+          const offset = planting.range(-1.7, 1.7);
+          const f = planting.next();
+          const height = planting.range(0.7, 2.35);
+          if (density < -0.44 || j > 7 + density * 5 || i === 0 || i === 23) continue;
+          const x = p[0] + (q[0] - p[0]) * f;
+          const z = p[2] + (q[2] - p[2]) * f;
+          rushes.add(x + offset, 0.08, z, 1.2 + height, height, 2.2, j % 3 ? 0xb68a4b : 0x91713d, f * 6.28);
         }
       }
     }
@@ -397,10 +524,14 @@ export function createSegundaLandscape(loader?: AssetLoader, onReady?: (updates:
     box(x - w * 0.3, h + 1, z, 0.95, 4, 1.1, 0x996c56);
     box(x, 1.4, z + d / 2, 2, 2.8, 0.22, 0x604738);
     const [width, depth] = turn ? [d, w] : [w, d];
-    patch(x - width / 2, z - depth / 2, width + 4, depth + 5, 0.19, 0x796346);
+    // The raised yard must reach the plinth even at its most worn corners.
+    wornPatch(x - width / 2 - 2, z - depth / 2 - 2, width + 4, depth + 5, 0.19, 0x796346,
+      asset === 'house01' || asset === 'farmhouse' ? 2 : undefined);
   }
   function court(x: number, z: number, cottages: 'house01' | 'shed' = 'shed') {
-    patch(x - 26, z - 20, 52, 41, 0.14, 0xb3986d);
+    wornPatch(x - 26, z - 20, 52, 41, 0.14, 0xb3986d);
+    wornPatch(x - 19, z - 4, 35, 7, 0.16, 0x9a7f57);
+    patch(x - 11, z - 7, 4, 18, 0.17, 0xa48960);
     house(x - 8, z - 10, 21, 7, 10, 0xbaa282, x === -470 ? 'smoke' : 'farmhouse');
     const sideCourt = cottages === 'house01';
     house(x + (sideCourt ? 10 : 16), z + 1, 12, 4, 9, 0xb98466, cottages, sideCourt);
@@ -414,18 +545,28 @@ export function createSegundaLandscape(loader?: AssetLoader, onReady?: (updates:
   patch(-495, 400, 695, 4, 0.13, 0xaf956d);
   patch(-570, -440, 4, 844, 0.13, 0xaf956d);
   patch(-566, 400, 71, 4, 0.13, 0xaf956d);
-  for (const [x, turn] of [
-    [-540], [-519, true], [-482], [-456, true], [-431], [-395], [-345, true],
-    [-324], [-310, true], [-274], [-246], [-225, true], [-192],
+  wornPatch(-553, -1355, 377, 11, 0.14, 0xa98d66);
+  for (const [x, setback, width, height, turn] of [
+    [-539, -1377, 18, 6], [-519, -1420, 23, 8, true], [-478, -1381, 22, 7],
+    [-446, -1394, 16, 5, true], [-436, -1326, 21, 7], [-409, -1370, 14, 4, true],
+    [-342, -1371, 15, 5, true], [-320, -1325, 20, 7], [-321, -1411, 23, 8],
+    [-276, -1378, 17, 5, true], [-254, -1401, 23, 8], [-228, -1374, 16, 5], [-198, -1387, 17, 6, true],
   ] as const) {
-    house(x, rng.range(-1430, -1360), 19, rng.range(5, 9), 12, 0xc4a783, 'house01', turn);
+    const z = setback + rng.range(-1, 1);
+    house(x, z, width, height + rng.range(-0.5, 0.5), 12, 0xc4a783, 'house01', turn);
+    const dx = wear.range(-4, 4);
+    const side = z < -1349 ? 1 : -1;
+    quad([x - 1.6 * side, 0.16, z], [x + dx - 2.6 * side, 0.16, -1349],
+      [x + dx + 2.6 * side, 0.16, -1349], [x + 1.6 * side, 0.16, z], 0x997d57);
   }
   const towers = batch(group, 'winter_towers', new THREE.BoxGeometry());
   towers.add(-380, 15, -1370, 8, 30, 8, 0xc69e76);
   towers.add(-380, 26, -1370, 4, 5, 8.2, 0x56473d);
   towers.add(-380, 30, -1370, 9, 1, 9, 0xdfc79c);
   const spire = new THREE.Mesh(new THREE.ConeGeometry(6.5, 10, 4), new THREE.MeshStandardMaterial({ color: 0x935b43 }));
+  spire.castShadow = spire.receiveShadow = true;
   applyDecemberMist(spire.material);
+  winterSceneryShadow(spire.material);
   spire.position.set(-380, 35, -1370);
   spire.rotation.y = Math.PI / 4;
   group.add(spire);
@@ -433,7 +574,7 @@ export function createSegundaLandscape(loader?: AssetLoader, onReady?: (updates:
   for (const z of [190, 670, 1040]) {
     for (let k = 0; k < 5; k++) {
       const along = z + k * 7 + scatter.range(-2, 2);
-      poplar(wetX(along) + scatter.range(22, 31), along);
+      poplar(wetX(along) + scatter.range(25.5, 32), along);
     }
   }
 
@@ -453,9 +594,11 @@ export function createSegundaLandscape(loader?: AssetLoader, onReady?: (updates:
     for (let s = start - 4200; s < end + (west ? 2300 : 4200); s += 10) {
       const a = track(s, west);
       const b = track(s + 10, west);
-      quad(a(-6, -0.89), b(-6, -0.89), b(-2.2, -0.25), a(-2.2, -0.25), 0x574b42);
+      quad(a(-6, -0.89), b(-6, -0.89), b(-3, -0.4), a(-3, -0.4), 0x787047);
+      quad(a(-3, -0.4), b(-3, -0.4), b(-2.2, -0.25), a(-2.2, -0.25), 0x92816a);
       quad(a(-2.2, -0.25), b(-2.2, -0.25), b(2.2, -0.25), a(2.2, -0.25), 0xbfb39d);
-      quad(a(2.2, -0.25), b(2.2, -0.25), b(6, -0.89), a(6, -0.89), 0x493f3b);
+      quad(a(2.2, -0.25), b(2.2, -0.25), b(3, -0.4), a(3, -0.4), 0x84735e);
+      quad(a(3, -0.4), b(3, -0.4), b(6, -0.89), a(6, -0.89), 0x625c3f);
       for (const u of [-0.86, 0.86]) {
         quad(a(u - 0.12, 0), b(u - 0.12, 0), b(u + 0.12, 0), a(u + 0.12, 0), 0x423e39);
       }
@@ -480,10 +623,29 @@ export function createSegundaLandscape(loader?: AssetLoader, onReady?: (updates:
   box(pad.x, pad.y - padHeight / 2, pad.z, 11, padHeight, 10, 0x8e7451, laneYaw);
   const boardY = crossing.y - 0.03;
   const laneY = SEGUNDA_RAIL.groundY + 0.28;
+  const gravelEnd = new THREE.Vector2(crossing.x + 332 * laneCos, crossing.z - 332 * laneSin);
   for (const side of [-1, 1]) {
     const at = (distance: number, y: number): Point =>
       [crossing.x + side * distance * laneCos, y, crossing.z - side * distance * laneSin];
-    box(...at(186, laneY / 2), 348, laneY, 6, 0xc6ad82, laneYaw);
+    box(...at(186, laneY / 2), 348, laneY, 6, 0xa48d69, laneYaw);
+    if (side > 0) {
+      const edge = (distance: number, offset: number, y: number): Point => {
+        const [x, , z] = at(distance, y);
+        return [x + offset * laneSin, y, z + offset * laneCos];
+      };
+      const bend: Point = [447, 0.2, -704];
+      const inside: Point = [445, 0.2, -698];
+      const left = edge(360, -3, laneY + 0.03), right = edge(360, 3, laneY + 0.03);
+      quad(edge(332, -3, laneY + 0.02), edge(332, 3, laneY + 0.02), right, left, 0xa48d69);
+      quad(edge(332, -3.3, 0.02), edge(332, -3, laneY + 0.02), left, edge(360, -3.22, 0.02), 0x857150);
+      quad(edge(332, 3, laneY + 0.02), edge(332, 3.3, 0.02), edge(360, 3.22, 0.02), right, 0x857150);
+      for (const [s, offset, size] of [[331, -1.8, 0.2], [330.5, 1, 0.13], [329.4, -0.5, 0.16], [328, 2, 0.1]] as const) {
+        quad(edge(s, offset, laneY + 0.015), edge(s, offset + size, laneY + 0.015),
+          edge(s + size, offset + size, laneY + 0.015), edge(s + 2 * size, offset, laneY + 0.015), 0x8e795b);
+      }
+      quad(left, right, inside, bend, 0xa48d69);
+      quad(bend, inside, [473, 0.15, -672], [479, 0.15, -672], 0xa48d69);
+    }
     const slope = Math.atan2(laneY - boardY, 9.94);
     const center = at(7.03 + 0.45 * Math.sin(slope), (boardY + laneY) / 2 - 0.45 * Math.cos(slope));
     box(...center, 9.94 / Math.cos(slope), 0.9, 6, 0xb69b71, laneYaw, side * slope);
@@ -550,6 +712,8 @@ export function createSegundaLandscape(loader?: AssetLoader, onReady?: (updates:
     box(x + 40, 34, z + 68, 8, 3, 8, 0x89563f);
   }
   court(475, -655, 'house01');
+  wornPatch(486, -657, 112, 16, 0.15, 0xa98d66);
+  wornPatch(507, -666, 38, 35, 0.16, 0xb3986d);
   house(507, -662, 31, 11, 16, 0xc3ac8b, 'farmhouse');
   house(555, -651, 25, 8, 13, 0xb69d7d, 'house01');
   house(585, -663, 18, 7, 11, 0xc3a17a, 'house01', true);
@@ -567,28 +731,10 @@ export function createSegundaLandscape(loader?: AssetLoader, onReady?: (updates:
     [1120, -960, 8, 0.3], [1180, -598, 11, -0.12],
   ] as const) {
     for (let k = 0; k < count; k++) {
-      const along = k * 12 + scatter.range(-2, 2);
+      const along = k * 11 + (k >= count * 0.65 ? 11 : 0) + scatter.range(-3, 3);
       poplar(x + along, z + slope * along, scatter.range(18, 29));
     }
   }
-  const keeperX = lockX - 36;
-  patch(keeperX - 14, lockZ - 16, 31, 32, 0.16, 0xb69b77);
-  box(keeperX, 5, lockZ, 16, 10, 21, 0xfff2d3);
-  box(keeperX, 10, lockZ, 18, 0.8, 23, 0x30474d);
-  box(keeperX, 11.6, lockZ, 10, 3.2, 21, 0xfff2d3);
-  box(keeperX, 14.2, lockZ, 4, 4, 15, 0xfff2d3);
-  box(keeperX, 16.4, lockZ, 5.2, 0.9, 17, 0x254751);
-  for (const side of [-1, 1]) {
-    box(keeperX + side * 4.5, 12.1, lockZ, 10.4, 0.85, 23, 0x2d5961, 0, -side * 0.44);
-    for (const dz of [-7, 0, 7]) {
-      box(keeperX + side * 8, 6.8, lockZ + dz, 0.32, 3.3, 2.8, 0x374443);
-    }
-    box(lockX + side * 11, 1.4, lockZ, 3, 2.8, 12, 0x988369);
-    box(lockX + side * 8, 2.3, lockZ, 1.3, 4.6, 1.3, 0x504033);
-  }
-  box(lockX, 1, lockZ, 22, 1.6, 2, 0x614d39);
-  box(lockX, 2.7, lockZ, 26, 0.5, 3, 0xb09a79);
-  box(lockX, 4.4, lockZ, 17, 0.36, 0.42, 0x453531);
   for (const [x, z] of [[-845, 214], [-1495, -315], [-2130, -540], [2620, -1810], [3920, -2490]] as const) {
     court(x, z);
     box(x - 24, 1.5, z, 1, 3, 38, 0xc2a17a);
@@ -610,75 +756,200 @@ export function createSegundaLandscape(loader?: AssetLoader, onReady?: (updates:
       willow(tx, tz, planting.range(12, 28) * (1.2 - radius * 0.4));
     }
   }
+  for (const [x, z, width, depth, wall] of [
+    [-550, -1437, 47, 69, 24], [-495, -1408, 68, 43, 35],
+    [-353, -1427, 49, 60, 21], [-289, -1416, 73, 49, 31],
+  ] as const) {
+    wornPatch(x, z, width, depth, 0.15, 0x93805e);
+    box(x + wall / 2, 0.7, z, wall, 1.4, 0.7, 0x897456);
+    box(x, 0.7, z + depth * 0.34, 0.7, 1.4, depth * 0.68, 0x897456);
+    thicket(x + wall + 8, z, 2.4, 9);
+    thicket(x + wall + 13, z - 1, 1.8, 6);
+  }
+  for (const [x, z, h] of [
+    [-557, -1415, 16], [-559, -1406, 22], [-556, -1398, 19],
+    [-469, -1416, 17], [-461, -1418, 21], [-454, -1417, 15],
+    [-299, -1381, 18], [-301, -1373, 22], [-298, -1365, 19],
+    [-206, -1406, 20], [-205, -1398, 16], [-208, -1391, 14],
+  ] as const) poplar(x, z, h);
+  willow(-489, -1401, 13);
+  willow(-265, -1421, 16);
+  willow(571, -639, 14);
+  willow(600, -666, 18);
+
+  house(66, -36, 20, 7, 11, 0xbaa282, 'farmhouse', true);
+  house(52, -53, 12, 4, 8, 0xc3a17a, 'shed');
+  house(-302, 243, 17, 7, 11, 0xb69d7d, 'house01');
+  house(-322, 235, 13, 4, 8, 0xbaa282, 'shed');
+  house(755, 430, 24, 8, 12, 0xc4a783, 'hamlet', true);
+  house(-40, 1020, 20, 7, 11, 0xb69d7d);
+  house(-17, 1014, 12, 4, 9, 0xc3a17a);
+  for (const [x, z, h] of [
+    [54, -20, 18], [58, -14, 23], [55, -8, 26], [57, -1, 21], [59, 7, 16],
+    [-283, 248, 19], [-277, 247, 25], [-271, 244, 22], [-264, 245, 17],
+    [743, 447, 20], [745, 455, 25], [742, 464, 19],
+    [-58, 1025, 16], [-64, 1027, 23], [-73, 1024, 20], [-81, 1022, 15],
+  ] as const) poplar(x, z, h);
+  willow(70, -62, 13);
+  willow(-310, 259, 15);
+
+  willow(457, -682, 13);
+  willow(496, -679, 15);
+  for (const [x, z] of [[-436, -1326], [-320, -1325]] as const) {
+    wornPatch(x - 16, z - 11, 33, 22, 0.15, 0x93805e);
+  }
+
+  const keeperX = lockX - 36;
+  wornPatch(keeperX - 14, lockZ - 16, 31, 32, 0.16, 0xa58460);
+  house(keeperX, lockZ, 21, 12, 16, 0xbf926a, 'house01', true);
+  for (const side of [-1, 1]) {
+    box(lockX + side * 10, 1.9, lockZ, 5, 3.8, 12, 0xa17b59);
+    box(lockX + side * 10, 3.95, lockZ, 5.4, 0.4, 12.4, 0xc39c73);
+    box(lockX + side * 7, 5.15, lockZ, 0.86, 3, 0.86, 0x46372c);
+  }
+  box(lockX, 1.6, lockZ, 15, 2.8, 1, 0x392e27);
+  box(lockX, 3.35, lockZ, 15, 0.7, 4, 0xb38b66);
+  box(lockX, 6.35, lockZ, 15, 0.55, 0.65, 0x49382d);
+  const axle = lockX + 7;
+  box(axle, 6.35, lockZ, 3, 0.85, 0.85, 0x41332b);
+  for (let i = 0; i < 10; i++) {
+    const angle = i * Math.PI / 5;
+    box(axle + 1, 6.35 + 2 * Math.sin(angle), lockZ + 2 * Math.cos(angle),
+      1.38, 0.45, 0.5, 0x392f28, -Math.PI / 2, angle + Math.PI / 2);
+    if (i < 3) box(axle + 1, 6.35, lockZ, 4, 0.28, 0.34, 0x392f28, -Math.PI / 2, i * Math.PI / 3);
+  }
+
+  const holdings = [
+    [-694, -390, true], [-286, -929, false], [331, -319, true],
+    [3315, -387, false], [3600, -68, true], [3952, -452, false],
+  ] as const;
+  const buildings = Object.values(houses).flatMap(({ sites }) => sites.map(site => site.pos));
+  for (const [a, b] of boundaries) {
+    const length = a.distanceTo(b);
+    const count = Math.ceil(length / 10);
+    const dx = (b.x - a.x) / length, dz = (b.y - a.y) / length;
+    let previous: { k: number; left: Point; crest: Point; right: Point } | undefined;
+    for (let k = 1; k < count; k++) {
+      if (margins.next() < 0.12) {
+        k += margins.int(1, 5);
+        continue;
+      }
+      const t = k / count;
+      const drift = 2.8 * Math.sin(t * 11 + a.x) + margins.range(-1.5, 1.5);
+      const x = a.x + dx * t * length + dz * drift, z = a.y + dz * t * length - dx * drift;
+      if (holdings.some(([hx, hz]) => Math.abs(x - hx) < 42 && Math.abs(z - hz) < 32)) continue;
+      if (buildings.some(site => Math.abs(x - site.x) < 27 && Math.abs(z - site.z) < 24)) continue;
+      if (x < 2000) {
+        if (x < -950 || z < -1240 || Math.abs(x - wetX(z)) < 115 || nearRail(x, z, 145)) continue;
+        if (Math.abs((x - crossing.x) * laneSin + (z - crossing.z) * laneCos) < 22 && Math.abs(x - crossing.x) < 395) continue;
+        if ((Math.abs(x + 568) < 12 && z > -460) || (Math.abs(z - 402) < 12 && x > -570 && x < 207)) continue;
+      } else if (z < -690 || Math.abs(x - 3500) < 95 ||
+        Math.abs(x - (3442 - 0.33 * (z + 1350))) < 48 ||
+        Math.abs(x - (3544 + 0.14 * (z + 1350))) < 65) continue;
+      const width = margins.range(1.7, 4.5);
+      const left: Point = [x - dz * width, 0.035, z + dx * width];
+      const right: Point = [x + dz * width, 0.035, z - dx * width];
+      const crest: Point = [x, margins.range(0.18, 0.38), z];
+      if (previous?.k === k - 1) {
+        quad(previous.left, left, crest, previous.crest, 0x72653e);
+        quad(previous.crest, crest, right, previous.right, 0x565232);
+      }
+      previous = { k, left, crest, right };
+      if (margins.next() < 0.62) thicket(x, z, margins.range(1.3, 3.8), margins.range(5, 12));
+      if (margins.next() < 0.08 && (x > 2000 || !nearRail(x, z, 210))) willow(x, z, margins.range(9, 18));
+    }
+  }
+
+  for (const [x, z, turn] of holdings) {
+    wornPatch(x - 27, z - 22, 53, 44, 0.14, 0x99805d);
+    house(x - 9, z - 6, 24, 8, 12, 0xb69d7d, 'hamlet', turn);
+    house(x + 12, z + 6, 16, 5, 9, 0xbc996f, 'hamlet', !turn);
+    for (let i = 0; i < 7; i++) {
+      const tx = x + (turn ? 33 : -34) + margins.range(-8, 8);
+      const tz = z + (i - 3) * 8 + margins.range(-4, 4);
+      poplar(tx, tz, margins.range(13, 26));
+      thicket(tx, tz, margins.range(2, 5), margins.range(6, 12));
+    }
+  }
+
+  roots.finish();
   const grove = pollards.finish();
   const alders = slender.finish();
   const hedge = hedges.finish();
-  const rush = rushes.finish();
+  const rush = rushes.finish(false);
   rush.material.side = THREE.DoubleSide;
   const branches = trees.fallback.finish();
   const sheds = houses.shed.fallback.finish();
   const hearth = houses.smoke.fallback.finish();
   const hamlet = houses.hamlet.fallback.finish();
-  const obstacles: THREE.InstancedMesh[] = [props.finish(), branches, sheds, hearth, hamlet, grove, alders, hedge];
-  const updates: UpdateBatch[] = [preparePiaveBatch(grove, 160), preparePiaveBatch(alders, 160), preparePiaveBatch(hedge, 160)];
+  const structures = props.finish();
+  const obstacles: THREE.InstancedMesh[] = [structures, branches, sheds, hearth, hamlet, grove, alders, hedge];
+  const updates: UpdateBatch[] = [
+    preparePiaveBatch(structures, 96), preparePiaveBatch(grove, 96),
+    preparePiaveBatch(alders, 96), preparePiaveBatch(hedge, 96),
+  ];
   const cullRushes = preparePiaveBatch(rush, 150);
   updates.push(view => cullRushes(view, null));
-  function load(id: string, sites: InstancedAssetTransform[], fallback?: THREE.Object3D[], castShadow = true) {
-    return loader?.loadInstancedAsset(id, sites, group, fallback, {
+  const layers = new Map<THREE.InstancedMesh, Int32Array>();
+  function prepareAsset(mesh: THREE.InstancedMesh, include?: (index: number) => boolean) {
+    return preparePiaveBatch(mesh, include, layers.get(mesh));
+  }
+  function load(id: string, sites: InstancedAssetTransform[], fallback?: THREE.Object3D[]) {
+    return loader?.loadInstancedAsset(id === 'church' ? 'seconda-church' : id, sites, group, fallback, {
       name: 'winter_' + id.replace(/^winter-/, ''),
-      matteClamp: false, frustumCulled: true, castShadow,
+      matteClamp: false, frustumCulled: true, castShadow: true,
       onLoaded(mesh) {
-        shadeDecemberAsset(mesh);
+        const indices = shadeDecemberAsset(mesh);
+        if (indices) layers.set(mesh, indices);
+        if (id === 'winter-poplar') group.add(treeFloor(mesh, () => 0, 'winter', applyDecemberMist));
         if (!fallback) mesh.visible = false;
       },
     });
   }
-  async function prop(id: string, sites: InstancedAssetTransform[], proxy: THREE.InstancedMesh, casts = true) {
-    proxy.castShadow = casts;
-    const mesh = await load(id, sites, [proxy], casts);
-    if (!mesh) return;
-    const update = preparePiaveBatch(mesh);
-    updates.push(casts ? update : view => update(view, null));
+  async function prop(id: string, sites: InstancedAssetTransform[], proxy: THREE.InstancedMesh) {
+    const mesh = await load(id, sites, [proxy]);
+    if (mesh) updates.push(prepareAsset(mesh));
   }
   async function landmark(id: string, lod: string | null, sites: InstancedAssetTransform[], proxy: THREE.InstancedMesh,
     extras: THREE.Object3D[] = []) {
-    proxy.castShadow = true;
     const fallback = [proxy, ...extras];
     const cottages = id === 'house01';
     const [far, near] = await Promise.all([
       lod && load(lod, cottages ? sites.concat(houses.hamlet.sites) : sites, cottages ? [...fallback, hamlet] : fallback),
-      load(id, sites),
+      load(cottages ? 'segunda-house' : id, sites),
     ]);
     // Cargo rays use the original landmark bounds even when the distant mesh is active.
     obstacles.push(near || proxy);
     if (!near) {
-      if (far) updates.push(preparePiaveBatch(far));
+      if (far) updates.push(prepareAsset(far));
       return;
     }
     if (!far) {
       for (const node of fallback) node.visible = false;
       near.visible = true;
-      updates.push(preparePiaveBatch(near));
+      updates.push(prepareAsset(near));
       return;
     }
     const close = new Uint8Array(sites.length);
-    const detail = preparePiaveBatch(near, i => !!close[i]);
-    const distant = preparePiaveBatch(far, i => !close[i]);
+    const village = sites.map(({ pos }) =>
+      cottages && Math.abs(pos.x + 380) < 200 && Math.abs(pos.z + 1350) < 100);
+    const detail = prepareAsset(near, i => !!close[i]);
+    const distant = prepareAsset(far, i => !close[i]);
     updates.push((view, light, eye) => {
       for (let i = 0; i < sites.length; i++) {
         const { x, y, z } = sites[i]!.pos;
-        close[i] = (eye.x - x) ** 2 + (eye.y - y) ** 2 + (eye.z - z) ** 2 < 300 ** 2 ? 1 : 0;
+        close[i] = village[i] || (eye.x - x) ** 2 + (eye.y - y) ** 2 + (eye.z - z) ** 2 < 300 ** 2 ? 1 : 0;
       }
       detail(view, light);
       distant(view, light);
     });
   }
   const loads = [
-    prop('winter-poplar', trees.sites, branches, false),
+    prop('winter-poplar', trees.sites, branches),
     prop('winter-outbuilding', houses.shed.sites, sheds),
     prop('winter-smoking-farmhouse', houses.smoke.sites, hearth),
-    landmark('farmhouse', 'winter-farmhouse-lod', houses.farmhouse.sites, houses.farmhouse.fallback.finish()),
-    landmark('house01', 'winter-house-lod', houses.house01.sites, houses.house01.fallback.finish()),
+    landmark('winter-farmhouse-lod', null, houses.farmhouse.sites, houses.farmhouse.fallback.finish()),
+    landmark('house01', 'segunda-house-lod', houses.house01.sites, houses.house01.fallback.finish()),
     landmark('church', null, [
       { pos: { x: -380, y: 0, z: -1350 }, rotY: Math.PI, scale: 1.8 },
       { pos: { x: 525, y: 0, z: -638 }, rotY: 0, scale: 2 },
@@ -691,16 +962,46 @@ export function createSegundaLandscape(loader?: AssetLoader, onReady?: (updates:
     geometry.setAttribute('color', new THREE.Float32BufferAttribute(shades, 3));
     if (texcoords) geometry.setAttribute('uv', new THREE.Float32BufferAttribute(texcoords, 2));
     geometry.computeVertexNormals();
-    const material = new THREE.MeshStandardMaterial({ map: texcoords ? fieldTexture() : null, vertexColors: true, roughness: 1 });
+    const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 });
     applyDecemberMist(material);
+    const compile = material.onBeforeCompile;
+    const key = material.customProgramCacheKey();
+    material.customProgramCacheKey = () => key + '|winter-ground-v4-' + name;
+    if (texcoords) material.defines = { ...material.defines, USE_UV: '' };
+    material.onBeforeCompile = (shader, renderer) => {
+      compile.call(material, shader, renderer);
+      if (positions === ground) {
+        shader.uniforms.uGravelEnd = { value: gravelEnd };
+        shader.uniforms.uLaneColor = { value: new THREE.Color(0xa48d69) };
+        shader.fragmentShader = shader.fragmentShader
+          .replace('#include <common>', '#include <common>\nuniform vec2 uGravelEnd;\nuniform vec3 uLaneColor;')
+          .replace('#include <metalnessmap_fragment>', `
+            #include <metalnessmap_fragment>
+            float gravel = smoothstep(3.1, 10.0, distance(vMistWorldPos.xz, uGravelEnd));
+            if (dot(vMistWorldPos.xz - uGravelEnd, vec2(${laneCos}, ${-laneSin})) < -0.5) gravel = 1.0;
+            diffuseColor.rgb = mix(uLaneColor, diffuseColor.rgb, gravel);
+          `);
+      }
+      if (texcoords) shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_maps>', `
+        #include <normal_fragment_maps>
+        vec2 dx = dFdx(vMistWorldPos.xz), dz = dFdy(vMistWorldPos.xz);
+        vec2 slope = dFdx(vUv.x) * dz - dFdy(vUv.x) * dx;
+        vec2 axis = vec2(slope.y, -slope.x) * sign(dx.x * dz.y - dx.y * dz.x);
+        axis /= max(length(axis), 0.000001);
+        float relief = (1.0 - smoothstep(0.35, 2.4, fwidth(vUv.x))) * vUv.y;
+        float brokenRows = clamp(0.72 + 1.45 * clods.a + grain.a, 0.18, 1.0);
+        float soilSlope = relief * (sin(vUv.x * 2.1 + clods.a) * brokenRows + 0.55 * grain.a);
+        normal = mat3(viewMatrix) * normalize(vec3(axis.x * soilSlope, 1.0, axis.y * soilSlope));
+      `);
+    };
     const mesh = new THREE.Mesh(geometry, material);
     mesh.name = name;
     mesh.receiveShadow = true;
     group.add(mesh);
     return material;
   }
-  surface('winter_fields', fields, fieldColors, uv);
-  surface('segunda_banks_and_rail', ground, colors);
+  applyGroundDetail(surface('winter_fields', fields, fieldColors, uv), 'furrows');
+  applyGroundDetail(surface('segunda_banks_and_rail', ground, colors), 'ballast');
   winterWater(surface('winter_canal', canal, waterColors));
   winterWater(surface('winter_marsh', pools, poolColors));
   return group;

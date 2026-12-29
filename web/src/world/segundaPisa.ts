@@ -5,9 +5,10 @@ import { PISA_BASE, PISA_RUNWAY } from '../mission/segundaRunway.ts';
 import type { AssetLoader } from '../render/assetLoader.ts';
 import { buildHangarProxyGroup, createRedWhiteWindsockMesh } from './airfieldProps.ts';
 import { applyDecemberMist, shadeDecemberAsset } from './segundaHorizon.ts';
-import { rushClump, winterCrown, winterWater } from './segundaWinter.ts';
+import { applyGroundDetail } from './groundDetail.ts';
+import { vergeGrass, winterCrown, winterWater } from './segundaWinter.ts';
 import { preparePiaveBatch } from './piaveStatic.ts';
-import { batch, type UpdateBatch } from './segundaLandscape.ts';
+import { batch, type UpdateBatch, winterRoots } from './segundaLandscape.ts';
 
 export function createPisa(loader: AssetLoader, updates: UpdateBatch[] = []) {
   const group = new THREE.Group();
@@ -57,19 +58,27 @@ export function createPisa(loader: AssetLoader, updates: UpdateBatch[] = []) {
   props.add(-760, 19, towerZ, 12, 38, 12, 0xe7d9bb);
   props.add(-760, 39, towerZ, 22, 10, 22, 0x9c3828);
   props.add(-760, 45, towerZ, 23, 2, 23, 0xf4e6c6);
+  props.add(-764, 51, towerZ - 4, 0.86, 10, 0.86, 0x473d35);
+  for (const y of [51, 54]) props.add(-764, y, towerZ - 4, 6, 0.48, 0.48, 0x493c34);
+  for (const side of [-1, 1]) {
+    props.add(-760, 33.8, towerZ + side * 11, 25, 0.65, 1.4, 0x604e3e);
+    props.add(-760 + side * 12, 33.8, towerZ, 1.4, 0.65, 23, 0x604e3e);
+  }
   const sock = createRedWhiteWindsockMesh();
   sock.name = 'pisa_windsock';
   sock.position.set(-edge - 21, 9, near - 148);
   sock.rotation.z = -0.22;
   sock.scale.setScalar(1.6);
   props.add(sock.position.x, 4.5, sock.position.z, 0.32, 9, 0.32, 0x49453e);
+  sock.castShadow = sock.receiveShadow = true;
   group.add(sock);
 
+  const roots = winterRoots(group);
   const oaks = batch(group, 'pisa_oaks', winterCrown(true));
   const willows = batch(group, 'pisa_willows', winterCrown(false));
   const verge = batch(group, 'pisa_verge', plane);
   const drains = batch(group, 'pisa_drains', plane);
-  const tufts = batch(group, 'pisa_grass', rushClump());
+  const tufts = batch(group, 'pisa_grass', vergeGrass());
   const planting = createRng(1210);
   for (const [x, z, count, drift] of [
     [126, 128, 12, 0.35], [-113, 185, 16, -0.16], [137, -138, 12, 0.32],
@@ -90,11 +99,12 @@ export function createPisa(loader: AssetLoader, updates: UpdateBatch[] = []) {
       const w = h * planting.range(0.76, 1.52);
       const tree = planting.next() < 0.6 ? oaks : willows;
       tree.add(tx, 0, tz, w, h, w, i % 3 ? 0x594638 : 0x78604a, planting.range(0, 6.28));
-      verge.add(tx, 0.035, tz, w * 0.46, 1, h * 0.45, 0x615035, i);
+      roots.add(tx, 0.095, tz, w, h, i);
     }
   }
+  const drainOffset = (z: number) => 44 + 7 * Math.sin(z / 66) + 3 * Math.cos(z / 38);
   for (const side of [-1, 1]) {
-    const ditch = (z: number) => side * (44 + 7 * Math.sin(z / 66) + 3 * Math.cos(z / 38));
+    const ditch = (z: number) => side * drainOffset(z);
     verge.add(side * (edge + 4), 0.045, 0, 8, 1, length, 0x89724e);
     for (let z = -near; z < near; z += 8) {
       const wet = side > 0 || z < 190;
@@ -112,16 +122,62 @@ export function createPisa(loader: AssetLoader, updates: UpdateBatch[] = []) {
       for (let i = 0; i < 20; i++) {
         const tz = z + planting.range(0, 8);
         const reed = wet && i < 7;
-        const tx = reed ? ditch(tz) + (i % 2 ? 3 : -3) : side * (edge + planting.range(3, 26));
-        tufts.add(tx, 0.05, tz, planting.range(1, 4), planting.range(0.3, reed ? 1.65 : 1.12), 3.3,
+        const tx = reed ? ditch(tz) + (i % 2 ? 3 : -3) : side * (edge + planting.range(3, 22));
+        tufts.add(tx, 0.05, tz, planting.range(1, 4), planting.range(0.3, reed ? 1.5 : 0.87), 3.3,
           i % 3 ? 0xb18a50 : 0x807340, i);
       }
     }
   }
+  const margins = createRng(194412);
+  for (const side of [-1, 1]) {
+    const channel = (z: number) => {
+      const t = z - near;
+      const bend = 23 * Math.sin(t / 85) + 9 * Math.sin(t / 38);
+      return side > 0 ? drainOffset(near) + 0.14 * t + bend : -58 - 0.33 * t + 0.8 * bend;
+    };
+    for (let z = near; z < 2040; z += 10) {
+      const x = channel(z), dx = channel(z + 10) - x;
+      const yaw = Math.atan2(dx, 10);
+      const span = Math.hypot(dx, 10);
+      const width = 6.5 + 1.6 * Math.sin(z / 33);
+      verge.add(x + dx / 2, 0.16, z + 5, width + margins.range(5, 11), 1, span + 1.5, 0x72653d, yaw);
+      if (side > 0 || z > 740) {
+        drains.add(x + dx / 2, 0.19, z + 5, width, 1, span + 0.5, 0x6a8185, yaw);
+      }
+      if (margins.next() < 0.34) continue;
+      const bank = margins.next() < 0.5 ? -1 : 1;
+      for (let i = 0; i < 7; i++) {
+        const tz = z + margins.range(0, 10);
+        const tx = channel(tz) + bank * (width / 2 + margins.range(0, 3));
+        tufts.add(tx, 0.15, tz, 2, margins.range(0.55, 1.55), 2.4, i % 3 ? 0x9a7848 : 0x796838, i);
+      }
+    }
+    const groups = side > 0 ? [465, 685, 935, 1170, 1620, 1810] : [565, 835, 1070, 1320, 1640, 1900];
+    for (const start of groups) {
+      const count = margins.int(4, 10);
+      for (let i = 0; i < count; i++) {
+        const z = start + 11 * i + margins.range(-4, 4);
+        const x = channel(z) + side * margins.range(6, 16);
+        const h = margins.range(9, 22);
+        const w = h * margins.range(0.76, 1.15);
+        (i % 3 ? willows : oaks).add(x, 0, z, w, h, w, 0x594638, margins.range(0, 6.28));
+        roots.add(x, 0.17, z, w, h, margins.range(-0.5, 0.5));
+      }
+    }
+  }
   updates.push(preparePiaveBatch(oaks.finish(), 120), preparePiaveBatch(willows.finish(), 120));
-  verge.finish();
-  winterWater(drains.finish().material);
-  tufts.finish().material.side = THREE.DoubleSide;
+  roots.finish();
+  applyGroundDetail(verge.finish(false).material, 'soil');
+  winterWater(drains.finish(false).material);
+  const grass = tufts.finish(false);
+  grass.material.side = THREE.DoubleSide;
+  const grassView = new THREE.Frustum();
+  const cullGrass = preparePiaveBatch(grass, 64);
+  updates.push((view, _light, eye) => {
+    const far = grassView.copy(view).planes[4]!;
+    far.constant = Math.min(far.constant, 360 - far.normal.dot(eye));
+    cullGrass(grassView, null);
+  });
   for (let i = 0; i < 6; i++) {
     const x = 225 + i * 19;
     const z = -near + rng.int(-30, 30);
@@ -130,7 +186,7 @@ export function createPisa(loader: AssetLoader, updates: UpdateBatch[] = []) {
   }
   props.add(258, 12, -near - 48, 6, 24, 6, 0xc3a475);
   props.add(258, 25, -near - 48, 7, 2, 7, 0x784735);
-  props.finish().castShadow = true;
+  props.finish();
 
   const walls = new THREE.MeshStandardMaterial({ color: 0x998771 });
   const roof = new THREE.MeshStandardMaterial({ color: 0x655e54 });

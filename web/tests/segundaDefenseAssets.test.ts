@@ -1,17 +1,19 @@
+import { readFileSync } from 'node:fs';
 import { PISA_RUNWAY } from '../src/mission/segundaRunway.ts';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { BoxGeometry, PerspectiveCamera, Group, InstancedMesh, Matrix4, Mesh, Vector3 } from 'three';
+import { BoxGeometry, PerspectiveCamera, Group, InstancedMesh, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, Raycaster, Texture, Vector3 } from 'three';
 import { describe, expect, it, vi } from 'vitest';
 import { AssetLoader, type AssetManifest, type LoadedAssetResult } from '../src/render/assetLoader.ts';
 import { createInitialGameState } from '../src/core/state.ts';
 import { ChaseCameraController } from '../src/render/camera.ts';
-import { SEGUNDA_TRAIN, segundaCarPoseAt } from '../src/combat/segundaTrain.ts';
+import { SEGUNDA_DEFENSE } from '../src/combat/segundaDefense.ts';
+import { SEGUNDA_TRAIN, segundaCarPoseAt, sweepSegundaTrain } from '../src/combat/segundaTrain.ts';
 import { SegundaSession } from '../src/mission/segundaSession.ts';
 import { SegundaWorld } from '../src/world/segundaWorld.ts';
 
 const assets = {
-  open_wagon: { url: '/open_wagon.glb' },
-  light_gun: { url: '/light_gun.glb' },
+  'segunda-open-wagon': { url: '/segunda-open-wagon.glb' },
+  'segunda-light-gun': { url: '/segunda-light-gun.glb' },
 };
 
 function setup(manifest: AssetManifest | null, models?: (id: string) => Promise<LoadedAssetResult>) {
@@ -25,13 +27,31 @@ function setup(manifest: AssetManifest | null, models?: (id: string) => Promise<
 }
 
 async function loadedWorld() {
-  const spec = 'node:fs';
-  const fs = await import(/* @vite-ignore */ spec) as { readFileSync(path: URL): Uint8Array };
-  const { world } = setup({ schema: 1, assets }, async key => {
-    const bytes = fs.readFileSync(new URL(`../public/assets/${key}.glb`, import.meta.url));
-    const { scene } = await new GLTFLoader().parseAsync(new Uint8Array(bytes).buffer, '');
-    return { object: scene, source: 'glb' };
-  });
+  const manifest: AssetManifest = JSON.parse(readFileSync('public/assets/manifest.json', 'utf8'));
+  const templates = new Map<string, Promise<Group>>();
+  const convoy: AssetManifest = { schema: 1, assets: {} };
+  const gltf = new GLTFLoader().register(parser => ({
+    name: 'embedded-png',
+    async loadTexture(index) {
+      // Node has no image decoder.
+      const image = parser.json.images[parser.json.textures[index].source];
+      const data = await parser.loadBufferView(image.bufferView);
+      expect(new DataView(data).getUint32(0)).toBe(0x89504e47);
+      return new Texture();
+    },
+  }));
+  for (const key of ['segunda-engine', 'segunda-boxcar', ...Object.keys(assets)]) {
+    const entry = manifest.assets[key]!;
+    expect(entry).toEqual({ url: './assets/' + key + '.glb' });
+    convoy.assets[key] = entry;
+    const bytes = readFileSync('public/' + entry.url);
+    const { scene } = await gltf.parseAsync(new Uint8Array(bytes).buffer, '');
+    templates.set(key, Promise.resolve(scene));
+  }
+  const loader = new AssetLoader();
+  Object.assign(loader, { templateCache: templates });
+  vi.spyOn(loader, 'loadManifest').mockResolvedValue(convoy);
+  const world = new SegundaWorld(loader, new Vector3(1, 1, 1).normalize());
   await expect.poll(() => world.defenseStatus).toBe('ready');
   return world;
 }
@@ -137,21 +157,21 @@ describe('Segunda defense asset readiness', () => {
   it('skips both defense requests for an unconfigured manifest', async () => {
     const { world, load } = setup({ schema: 1, assets: {} });
     await expect.poll(() => world.defenseStatus).toBe('unconfigured');
-    expect(load).not.toHaveBeenCalledWith('open_wagon', expect.any(Function));
-    expect(load).not.toHaveBeenCalledWith('light_gun', expect.any(Function));
+    expect(load).not.toHaveBeenCalledWith('segunda-open-wagon', expect.any(Function));
+    expect(load).not.toHaveBeenCalledWith('segunda-light-gun', expect.any(Function));
   });
 
   it('fails a partially configured manifest without requesting either defense model', async () => {
-    const { world, load } = setup({ schema: 1, assets: { open_wagon: assets.open_wagon } });
+    const { world, load } = setup({ schema: 1, assets: { 'segunda-open-wagon': assets['segunda-open-wagon'] } });
     await expect.poll(() => world.defenseStatus).toBe('failed');
-    expect(load).not.toHaveBeenCalledWith('open_wagon', expect.any(Function));
-    expect(load).not.toHaveBeenCalledWith('light_gun', expect.any(Function));
+    expect(load).not.toHaveBeenCalledWith('segunda-open-wagon', expect.any(Function));
+    expect(load).not.toHaveBeenCalledWith('segunda-light-gun', expect.any(Function));
   });
 
   it('fails a broken model while its partner is still pending', async () => {
     const never = new Promise<LoadedAssetResult>(() => {});
     const { world } = setup({ schema: 1, assets }, (id) =>
-      id === 'open_wagon' ? Promise.resolve({ object: new Group(), source: 'proxy' }) : never,
+      id === 'segunda-open-wagon' ? Promise.resolve({ object: new Group(), source: 'proxy' }) : never,
     );
     await expect.poll(() => world.defenseStatus).toBe('failed');
   });
@@ -181,9 +201,9 @@ describe('Segunda defense asset readiness', () => {
     let finishGun!: (asset: LoadedAssetResult) => void;
     const pendingGun = new Promise<LoadedAssetResult>(resolve => { finishGun = resolve; });
     const { world, load } = setup({ schema: 1, assets }, (id) =>
-      id === 'open_wagon' ? Promise.resolve({ object: deck, source: 'glb' }) : pendingGun,
+      id === 'segunda-open-wagon' ? Promise.resolve({ object: deck, source: 'glb' }) : pendingGun,
     );
-    await expect.poll(() => load.mock.calls.some(([id]) => id === 'light_gun')).toBe(true);
+    await expect.poll(() => load.mock.calls.some(([id]) => id === 'segunda-light-gun')).toBe(true);
     expect(world.defenseStatus).toBe('loading');
     expect(deck.parent).toBeNull();
     finishGun({ object: yaw, source: 'glb' });
@@ -207,6 +227,155 @@ it('renders three distinct proxy escorts and hides them on reset', async () => {
   }
   world.reset();
   expect(planes.every(plane => !plane.visible)).toBe(true);
+});
+
+it('uses the painted train meshes at rail scale and anchors both plumes to the stack', async () => {
+  const world = await loadedWorld();
+  const session = new SegundaSession();
+  session.start(createInitialGameState(), true);
+  world.sync(session, 1, new Vector3());
+  world.group.updateMatrixWorld(true);
+  const plume = world.group.getObjectByName('segunda_plume') as InstancedMesh;
+  const matrix = new Matrix4();
+  for (const [i, prefix] of ['segunda_', 'segunda_west_'].entries()) {
+    const loco = world.group.getObjectByName(prefix + 'loco')!;
+    const stack = loco.getObjectByName('StackLip')!;
+    plume.getMatrixAt(i * plume.count / 3, matrix);
+    const offset = new Vector3().setFromMatrixPosition(matrix).sub(stack.getWorldPosition(new Vector3()));
+    expect(Math.hypot(offset.x, offset.z)).toBeLessThan(0.001);
+    expect(offset.y).toBeGreaterThan(0);
+    expect(offset.y).toBeLessThan(new Vector3().setFromMatrixScale(matrix).y);
+    if (!i) expect(offset.y).toBeCloseTo(0.65);
+    for (const car of SEGUNDA_TRAIN.cars) {
+      const node = world.group.getObjectByName(prefix + car.id)!;
+      const name = car.kind === 'engine' ? 'Gr740' : car.id === 'wagon_3' ? 'WagonDeckAndRunningGear' : 'TipoF';
+      const mesh = node.getObjectByName(name) as Mesh;
+      mesh.geometry.computeBoundingBox();
+      const bounds = mesh.geometry.boundingBox!.clone();
+      bounds.applyMatrix4(node.matrixWorld.clone().invert().multiply(mesh.matrixWorld));
+      expect(bounds.min.y).toBeCloseTo(0);
+      expect(bounds.min.z).toBeCloseTo(-car.halfLength);
+      expect(bounds.max.z).toBeCloseTo(car.halfLength);
+      if (i) {
+        const opening = world.group.getObjectByName('segunda_' + car.id)!.getObjectByName(name) as Mesh;
+        expect(mesh.geometry).toBe(opening.geometry);
+      }
+    }
+  }
+  for (const name of ['Gr740', 'TipoF', 'WagonDeckAndRunningGear', 'GunCradleAndBarrel', 'TransportChocks']) {
+    const mesh = world.group.getObjectByName(name) as Mesh;
+    const material = mesh.material as MeshStandardMaterial;
+    expect(mesh.geometry.hasAttribute('uv')).toBe(true);
+    expect(material.map).toBeInstanceOf(Texture);
+    expect(material.normalMap).toBeInstanceOf(Texture);
+    expect(material.roughnessMap).toBeInstanceOf(Texture);
+    expect(material.roughness).toBe(1);
+  }
+});
+
+it('keeps chocks on the three loads and drives both live muzzles independently', async () => {
+  const world = await loadedWorld();
+  const session = new SegundaSession();
+  session.start(createInitialGameState(), true);
+  const defenses = session.defenses!;
+  Object.assign(defenses.wagon, { yaw: 0.4, elevation: SEGUNDA_DEFENSE.maxElevation, shotAge: 0 });
+  Object.assign(defenses.crossing, { disabled: true, shotAge: 0 });
+  world.sync(session, 1, new Vector3());
+  const rack = world.group.getObjectByName('segunda_wagon_3')!.getObjectByName('GunSocket')!;
+  expect(rack.children.map(gun => gun.position.z)).toEqual([-4, 0, 4]);
+  for (const gun of rack.children) {
+    expect(gun.scale.toArray()).toEqual([1.5, 1.5, 1.5]);
+    expect(gun.getObjectByName('TransportChocks')).toBeInstanceOf(Mesh);
+    expect(gun.getObjectByName('GunMuzzle')!.children).toHaveLength(0);
+  }
+  const west = world.group.getObjectByName('segunda_west_wagon_3')!.getObjectByName('GunSocket')!;
+  const rail = world.group.getObjectByName('segunda_railway')!;
+  const crossing = rail.children.find(node => node.getObjectByName('GunYaw') && !node.getObjectByName('GunSocket'))!;
+  expect(crossing.position).toMatchObject(SEGUNDA_DEFENSE.crossing.base);
+  expect(west.position.y).toBeCloseTo(SEGUNDA_DEFENSE.wagon.socketY);
+  for (const mount of [west.children[0]!, crossing]) {
+    expect(mount.getObjectByName('TransportChocks')).toBeUndefined();
+    expect(mount.scale.toArray()).toEqual([1, 1, 1]);
+    const muzzle = mount.getObjectByName('GunMuzzle')!;
+    const pivot = mount.getObjectByName('GunElevation')!;
+    expect(muzzle.position.z).toBeCloseTo(SEGUNDA_DEFENSE.barrelLength);
+    expect(pivot.position.y + pivot.parent!.position.y).toBeCloseTo(SEGUNDA_DEFENSE.pivotY);
+    expect(muzzle.children[0]!.visible).toBe(mount !== crossing);
+    if (mount === crossing) {
+      expect(pivot.quaternion.equals(mount.getObjectByName('GunDisabledPose')!.quaternion)).toBe(true);
+    } else {
+      expect(pivot.rotation.x).toBeCloseTo(-SEGUNDA_DEFENSE.maxElevation);
+      expect(pivot.parent!.rotation.y).toBeCloseTo(defenses.wagon.yaw);
+    }
+  }
+});
+
+it('matches exposed engine metal and clear air on both routes at rest and in motion', async () => {
+  const world = await loadedWorld();
+  const loco = world.group.getObjectByName('segunda_loco')!;
+  const engine = loco.getObjectByName('Gr740') as Mesh;
+  const stack = loco.getObjectByName('StackLip')!.position;
+  world.group.updateMatrixWorld(true);
+  const probe = (a: Vector3, b: Vector3, metal: boolean, exposed = false) => {
+    const from = loco.localToWorld(a.clone());
+    const to = loco.localToWorld(b.clone());
+    const ray = new Raycaster(from, to.clone().sub(from).normalize(), 0, from.distanceTo(to));
+    const first = ray.intersectObject(engine, false)[0];
+    expect(!!first).toBe(metal);
+    for (const route of ['opening', 'west'] as const) {
+      const head = route === 'opening' ? SEGUNDA_TRAIN.searchHoldS : 1050;
+      const point = (v: Vector3, s: number) => {
+        const pose = segundaCarPoseAt(SEGUNDA_TRAIN.cars[0], s, 0, route);
+        return v.clone().applyAxisAngle(new Vector3(0, 1, 0), pose.headingRad).add(pose);
+      };
+      for (const end of [head, head + SEGUNDA_TRAIN.cruiseSpeed / 60]) {
+        const hit = sweepSegundaTrain(point(a, head), point(b, end), head, end, 0, 1, route, true);
+        if (!metal) expect(hit).toBeNull();
+        else {
+          expect(hit?.car.id).toBe('loco');
+          const contact = first!.distance / from.distanceTo(to);
+          if (exposed) expect(hit!.t).toBeCloseTo(contact, 5);
+          else expect(hit!.t).toBeLessThanOrEqual(contact + 1e-6);
+        }
+      }
+    }
+  };
+  const across = (y: number, z: number, metal = true, rise = 0) =>
+    probe(new Vector3(-6, y + rise, z), new Vector3(6, y - rise, z), metal);
+  const down = (x: number, z: number, metal = true) =>
+    probe(new Vector3(x, 8, z), new Vector3(x, 0, z), metal, true);
+  across(stack.y - 0.05, stack.z);
+  across(stack.y - 0.05, stack.z, true, 6 * Math.tan(Math.PI / 18));
+  across(stack.y + 0.05, stack.z, false);
+  across(stack.y - 0.05, stack.z + 0.5, false);
+  across(4.45, stack.z);
+  across(3, stack.z);
+  across(4.55, -0.91);
+  across(3, -5.62);
+  down(0.3, stack.z);
+  for (const side of [-1, 1]) {
+    down(side * 1.48, -8.52);
+    down(side * 1.6, -8.52, false);
+    down(side * 1.1, 9.15);
+    down(side * 1.4, 9.15, false);
+  }
+  down(0, -10, false);
+  probe(new Vector3(0.55, 1.5, 9.15), new Vector3(0.55, 0, 9.15), false);
+});
+
+it('keeps wheel shade under each car independently of impact flashes', () => {
+  const { world } = setup({ schema: 1, assets: {} });
+  for (const prefix of ['segunda_', 'segunda_west_']) {
+    for (const car of SEGUNDA_TRAIN.cars) {
+      const node = world.group.getObjectByName(prefix + car.id)!;
+      const shade = node.getObjectByName('wheel_shadow') as Mesh;
+      expect(shade.parent).toBe(node);
+      expect(shade.visible).toBe(true);
+      expect(shade.scale.z).toBeGreaterThanOrEqual(car.halfLength * 2);
+      expect(shade.geometry.getAttribute('normal').getY(0)).toBeGreaterThan(0.5);
+      expect(shade.position.y).toBeGreaterThan(0);
+    }
+  }
 });
 
 it('keeps Pisa clear of the railway and shares the flight surface through a circuit', () => {
@@ -251,4 +420,23 @@ it('keeps Pisa clear of the railway and shares the flight surface through a circ
   }
   world.reset();
   expect(pisa.visible || rail.visible).toBe(false);
+});
+
+it('projects every loaded gun with its own moving mesh outside the sun shadow map', async () => {
+  const world = await loadedWorld();
+  const rear = world.group.getObjectByName('segunda_wagon_3')!;
+  const rack = rear.getObjectByName('GunSocket')!;
+  const surface = world.group.getObjectByName('train_shadow_surface') as Mesh;
+  expect(surface.material).toBeInstanceOf(MeshBasicMaterial);
+  expect((surface.material as MeshBasicMaterial).alphaMap?.isRenderTargetTexture).toBe(true);
+  expect(surface.geometry.getAttribute('normal').getY(0)).toBeGreaterThan(0.5);
+  expect(rack.children.length).toBeGreaterThan(0);
+  for (const gun of rack.children) {
+    const shade = gun.getObjectByName('train_cast') as Mesh;
+    const source = shade.parent as Mesh;
+    expect(shade.geometry).toBe(source.geometry);
+    expect(shade.layers.test(surface.layers)).toBe(false);
+    expect(source.castShadow).toBe(false);
+    expect(shade.frustumCulled).toBe(false);
+  }
 });

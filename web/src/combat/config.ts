@@ -146,15 +146,13 @@ export const TRAIN_CONFIG = {
   brakeTimeSec: 1.5,
   locoLength: 16,
   locoCenterOffset: 8,
-  locoVisualHalfLength: 9.2, // steam_train.glb (19.995 m * 0.92 / 2) exceeds nominal locoLength
+  locoVisualHalfLength: 9.2,
   locoHealth: 60,
-  locoRadius: 7,
   boxcarCount: 5,
   boxcarLength: 14,
   boxcarVisualHalfLength: 7.0,
   boxcarGap: 1.8,
   boxcarHealth: 24,
-  boxcarRadius: 6.5,
   firstBoxcarOffset: 24.8, // 16 + 1.8 + 7
   boxcarSpacing: 15.8,
   gapStopMargin: 1.0,

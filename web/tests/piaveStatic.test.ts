@@ -107,3 +107,31 @@ it('retains the whole tree cell at its far edge and drops distant cells', () => 
   update(frustum(1), null);
   expect(mesh.count).toBe(2);
 });
+
+it('drops only Piave scenery whose shadows cannot reach the view and restores it on turns', () => {
+  const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial(), 4);
+  [-10, -3, 0, 10].forEach((x, i) => mesh.setMatrixAt(i, new THREE.Matrix4().makeTranslation(x, 0, 0)));
+  const sun = new THREE.Vector3();
+  const update = preparePiaveBatch(mesh, undefined, undefined, sun);
+  const light = frustum(0, 12);
+  const draw = (x: number, sunX: number, sunY = 0) => {
+    const view = frustum(x);
+    sun.set(sunX, sunY, 0).normalize();
+    update(view, light);
+    (mesh.onBeforeShadow as () => void)();
+    const positions = Array.from({ length: mesh.count }, (_, i) => mesh.instanceMatrix.array[i * 16 + 12]);
+    (mesh.onAfterShadow as () => void)();
+    expect(mesh.count).toBe(positions.length);
+    return positions;
+  };
+
+  expect(draw(0, 1)).toEqual([-3, 0, 10]);
+  expect(draw(0, 1, 2)).toEqual([-3, 0]);
+  expect(draw(0, -1)).toEqual([-10, -3, 0]);
+  expect(draw(10, 1)).toEqual([10]);
+  expect(draw(0, 1)).toEqual([-3, 0, 10]);
+  update(frustum(0), null);
+  expect(mesh.castShadow).toBe(false);
+  expect(mesh.count).toBe(1);
+  expect(mesh.instanceMatrix.array[12]).toBe(0);
+});

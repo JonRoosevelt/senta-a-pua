@@ -19,6 +19,7 @@ import {
   resetCombatState,
   stepPlayerBullets,
   stepTrain,
+  trainCarCenter,
   trainCarHalfLength,
   trainCars,
 } from '../src/combat/targets.ts';
@@ -686,7 +687,7 @@ describe('Continuous train on railPath (Wave 5)', () => {
     expect(timeSec).toBeCloseTo(Math.hypot(pos.x - playerPos.x, pos.y - playerPos.y, pos.z - playerPos.z) /
       WEAPONS_CONFIG.bulletSpeed, 5);
     expect(pos.x).toBeCloseTo(expected.x, 3);
-    expect(pos.y).toBeCloseTo(expected.y, 3);
+    expect(pos.y).toBeCloseTo(expected.y + 2.4, 3);
     expect(pos.z).toBeCloseTo(expected.z, 3);
     expect(Math.abs(pos.x - loco.pos.x)).toBeGreaterThan(0.05);
     expect(pos.z).not.toBeCloseTo(loco.pos.z + SPEED * timeSec, 3);
@@ -699,7 +700,7 @@ describe('Continuous train on railPath (Wave 5)', () => {
     getAimCandidates(combat, candidates2);
     const boxcarCand = predictGunIntercept(playerPos, candidates2.find((c) => c.id === `train:${boxcar.id}`)!);
     expect(boxcarCand.pos.x).toBeCloseTo(boxcar.pos.x, 8);
-    expect(boxcarCand.pos.y).toBeCloseTo(boxcar.pos.y, 8);
+    expect(boxcarCand.pos.y).toBeCloseTo(boxcar.pos.y + 2.4, 8);
     expect(boxcarCand.pos.z).toBeCloseTo(boxcar.pos.z, 8);
   });
 
@@ -753,11 +754,9 @@ describe('Continuous train on railPath (Wave 5)', () => {
     const straddleOverlay = buildHudOverlay(s2, straddle, flow2, sideCam, 1280, 720, 0);
     const trainMarker = straddleOverlay.secondary.find((m) => m.kind === 'train');
     expect(trainMarker).toBeDefined();
-    const expectedDist = Math.hypot(
-      survivor.pos.x - s2.player.pos.x,
-      survivor.pos.y + 7 - s2.player.pos.y,
-      survivor.pos.z - s2.player.pos.z,
-    );
+    const marker = trainCarCenter(straddle, survivor, 7);
+    expect(marker.y).toBeLessThan(survivor.pos.y);
+    const expectedDist = new THREE.Vector3().copy(marker).distanceTo(s2.player.pos);
     expect(trainMarker!.distanceM).toBeCloseTo(expectedDist, 2);
   });
 

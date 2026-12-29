@@ -1,3 +1,5 @@
+import type { Vec3 } from '../core/state.ts';
+import type { CombatState, TrainCarState } from './targets.ts';
 import { WORLD_CONFIG } from '../core/config.ts';
 
 export const RAIL_ESCAPE_Z = 3800;
@@ -190,3 +192,73 @@ export const RAIL_POINTS = {
   bridgeGapStartZ: BRIDGE_Z - 80,
   bridgeGapEndZ: BRIDGE_Z + 80,
 } as const;
+
+const RAIL_DECK_OFFSET = RAIL_Y - 15.16;
+export const SOUTH_END = { z: 2290, pitch: 0.235 };
+export const NORTH_END = { z: 2610, pitch: -0.235 };
+export const HINGE_Y = 15.08;
+
+export function tippedSpan(z: number, combat: CombatState, down: boolean) {
+  if (!down) return;
+  if (z >= SOUTH_END.z && z <= RAIL_POINTS.bridgeGapStartZ && combat.pillars[0]!.destroyed) return SOUTH_END;
+  if (z >= RAIL_POINTS.bridgeGapEndZ && z <= NORTH_END.z && combat.pillars[2]!.destroyed) return NORTH_END;
+}
+
+// Physics keeps the train pivot 1.24 m above the track datum on the causeway.
+export function railSurfaceYAtZ(z: number, sampleY: number): number {
+  let deckWeight = 0;
+  if (z >= RAIL_POINTS.straightSouthZ && z <= RAIL_POINTS.straightNorthZ) {
+    deckWeight = 1;
+  } else if (z > 1900 && z < RAIL_POINTS.straightSouthZ) {
+    deckWeight = smoothstep01((z - 1900) / (RAIL_POINTS.straightSouthZ - 1900));
+  } else if (z > RAIL_POINTS.straightNorthZ && z < 3250) {
+    deckWeight = 1 - smoothstep01((z - RAIL_POINTS.straightNorthZ) / (3250 - RAIL_POINTS.straightNorthZ));
+  }
+  return sampleY - deckWeight * RAIL_DECK_OFFSET;
+}
+
+export function railPitchAtS(s: number): number {
+  const halfSpan = 4.0;
+  const p0 = railPoseAt(Math.max(0, s - halfSpan));
+  const p1 = railPoseAt(Math.min(railLength, s + halfSpan));
+  const y0 = railSurfaceYAtZ(p0.z, p0.y);
+  const y1 = railSurfaceYAtZ(p1.z, p1.y);
+  const ds = Math.hypot(p1.x - p0.x, p1.z - p0.z);
+  if (ds < 0.1) return 0;
+  return -Math.atan2(y1 - y0, ds);
+}
+
+export function railPose(pos: Vec3, s: number, headingRad: number, combat: CombatState, down: boolean) {
+  const { x, z } = pos;
+  const y = railSurfaceYAtZ(z, pos.y);
+  const pitchRad = railPitchAtS(s);
+  const span = tippedSpan(z, combat, down);
+  if (!span) return { x, y, z, headingRad, pitchRad };
+  // Both hinged spans are straight, so heading is zero and pitch adds about world X.
+  const c = Math.cos(span.pitch), t = Math.sin(span.pitch);
+  return {
+    x, headingRad, pitchRad: pitchRad + span.pitch,
+    y: HINGE_Y + (y - HINGE_Y) * c - (z - span.z) * t,
+    z: span.z + (y - HINGE_Y) * t + (z - span.z) * c,
+  };
+}
+
+export function piaveCarPose(car: TrainCarState, combat: CombatState, down: boolean, alpha = 1) {
+  if (alpha === 1) return railPose(car.pos, car.s, car.headingRad, combat, down);
+  const s = lerp(car.prevS, car.s, alpha);
+  const pos = {
+    x: lerp(car.prevPos.x, car.pos.x, alpha),
+    y: lerp(car.prevPos.y, car.pos.y, alpha),
+    z: lerp(car.prevPos.z, car.pos.z, alpha),
+  };
+  return railPose(pos, s, car.prevS === car.s ? car.headingRad : railPoseAt(s).headingRad, combat, down);
+}
+
+export function carAnchor(pose: ReturnType<typeof railPose>, height = 2.4): Vec3 {
+  const forward = height * Math.sin(pose.pitchRad);
+  return {
+    x: pose.x + forward * Math.sin(pose.headingRad),
+    y: pose.y + height * Math.cos(pose.pitchRad),
+    z: pose.z + forward * Math.cos(pose.headingRad),
+  };
+}

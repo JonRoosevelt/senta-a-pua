@@ -50,10 +50,22 @@ const OPEN_WAGON_BOXES = [
   { x: 2, y: 0.18, z: 0.14, cy: 1.79, cz: 6.83 },
 ] as const;
 
-function openWagonContact(from: Vec3, to: Vec3, pad: number): number {
+const ENGINE_BOXES = [
+  { x: 0.35, y: 0.295, z: 0.35, cy: 4.485, cz: 7.15 },
+  { x: 0.407, y: 0.055, z: 0.407, cy: 4.835, cz: 7.15 },
+  { x: 1.565, y: 1.09, z: 3.02, cy: 2.52, cz: -5.62 },
+  ...[-1.1, 1.1].flatMap(cx => [
+    { x: 0.136, y: 0.136, z: 0.17, cx, cy: 1.06, cz: 8.99 },
+    { x: 0.262, y: 0.262, z: 0.05, cx, cy: 1.06, cz: 9.15 },
+  ]),
+];
+
+type CarBox = Vec3 & { cx?: number; cy: number; cz: number };
+
+function boxContact(from: Vec3, to: Vec3, boxes: readonly CarBox[], pad: number): number {
   let nearest = Infinity;
-  for (const box of OPEN_WAGON_BOXES) {
-    const center = { x: 0, y: box.cy, z: box.cz };
+  for (const box of boxes) {
+    const center = { x: box.cx ?? 0, y: box.cy, z: box.cz };
     let entry = 0;
     let exit = 1;
     for (const axis of ['x', 'y', 'z'] as const) {
@@ -100,7 +112,7 @@ export function sweepSegundaTrain(
     const b = local(to, pose);
     let t: number;
     if (openRear && car.id === 'wagon_3') {
-      t = openWagonContact(a, b, pad);
+      t = boxContact(a, b, OPEN_WAGON_BOXES, pad);
     } else {
       const normalized = (point: Vec3): Vec3 => ({
         x: point.x / (SEGUNDA_TRAIN.hitHalfWidth + pad),
@@ -109,6 +121,8 @@ export function sweepSegundaTrain(
       });
       const hit = segmentSphereHit(normalized(a), normalized(b), { x: 0, y: 0, z: 0 }, 1);
       t = hit.hit ? hit.t : Infinity;
+      // Padding the exposed metal would count clear shots above the lip and between buffers.
+      if (car.kind === 'engine') t = Math.min(t, boxContact(a, b, ENGINE_BOXES, 0));
     }
     if (t > 1 || (nearest && nearest.t <= t)) continue;
     nearest = {

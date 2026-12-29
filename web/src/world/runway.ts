@@ -11,7 +11,8 @@ function buildShouldersAndApronGeometry(
 ): THREE.BufferGeometry {
   const halfW = width * 0.5;
   const dirCol = new THREE.Color(PALETTE.airfieldApron);
-  const grassCol = new THREE.Color(PALETTE.fieldOlive);
+  const verge = new THREE.Color(PALETTE.fieldWheat);
+  const grassCol = new THREE.Color(PALETTE.fieldMeadow);
 
   const positions: number[] = [];
   const colors: number[] = [];
@@ -45,16 +46,18 @@ function buildShouldersAndApronGeometry(
   // Sandy-ochre shoulders running both sides of tarmac with outer skirt blending into grass.
   const zMin = startZ - 24;
   const zMax = endZ + 24;
-  pushStripQuad(-halfW - 14, -halfW + 0.5, zMin, zMax, dirCol, dirCol);
-  pushStripQuad(-halfW - 28, -halfW - 14, zMin, zMax, grassCol, dirCol);
-
-  pushStripQuad(halfW - 0.5, halfW + 14, zMin, zMax, dirCol, dirCol);
-  pushStripQuad(halfW + 14, halfW + 28, zMin, zMax, dirCol, grassCol);
+  pushStripQuad(-halfW - 3, -halfW + 0.5, zMin, zMax, dirCol, dirCol);
+  pushStripQuad(-halfW - 14, -halfW - 3, zMin, zMax, verge, verge);
+  pushStripQuad(-halfW - 28, -halfW - 14, zMin, zMax, grassCol, verge);
+  pushStripQuad(halfW - 0.5, halfW + 3, zMin, zMax, dirCol, dirCol);
+  pushStripQuad(halfW + 3, halfW + 14, zMin, zMax, verge, verge);
 
   // Widened hangar/tower apron pad on +X side with feathered outer perimeter.
   const apronZ0 = startZ + 12;
   const apronZ1 = startZ + 336;
-  const apronInnerX = halfW + 13;
+  const apronInnerX = halfW + 14;
+  pushStripQuad(apronInnerX, halfW + 28, zMin, apronZ0 - 18, verge, grassCol);
+  pushStripQuad(apronInnerX, halfW + 28, apronZ1 + 18, zMax, verge, grassCol);
   const apronOuterX = halfW + 68;
   const apronSkirtX = halfW + 84;
   pushStripQuad(apronInnerX, apronOuterX, apronZ0, apronZ1, dirCol, dirCol);

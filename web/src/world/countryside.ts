@@ -3,13 +3,18 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { TARGETS_CONFIG } from '../combat/config.ts';
 import { railXAtZ } from '../combat/railPath.ts';
 import {
+  convoyZAtX,
   distanceToDirtRoads,
+  distanceToSeedRoads,
+  ROGGIA_EAST,
+  ROGGIA_WEST,
   getPiaveCenterZ,
   sampleGroundedY,
   samplePoValleyHeight,
   samplePoValleyVisualY,
   type WorldPropPlacements,
 } from './poValley.ts';
+import { sampleTruckPose } from './poValleyHeight.ts';
 import { applyValleyMist } from './valleyMist.ts';
 import {
   FARM_PONDS,
@@ -73,25 +78,6 @@ function pushBox(
   parts.push(colorize(box, hex));
 }
 
-function pushRoof(
-  parts: THREE.BufferGeometry[],
-  w: number,
-  h: number,
-  d: number,
-  x: number,
-  baseY: number,
-  z: number,
-  ry: number,
-  hex: number,
-): void {
-  const cone = new THREE.ConeGeometry(0.76, 1, 4);
-  cone.rotateY(Math.PI / 4);
-  cone.scale(w * 1.12, h, d * 1.12);
-  if (ry !== 0) cone.rotateY(ry);
-  cone.translate(x, baseY + h * 0.5, z);
-  parts.push(colorize(cone, hex));
-}
-
 function mergeStaticMesh(
   parts: THREE.BufferGeometry[],
   name: string,
@@ -137,80 +123,28 @@ const CASALI_SPOTS: ReadonlyArray<CasaleSpot> = [
   { x: 455, z: 2715, ry: -0.28, driveDirX: -0.45, driveDirZ: 0.89 },
 ];
 
-function buildFarmhousesMesh(placements?: WorldPropPlacements): THREE.Mesh {
-  const parts: THREE.BufferGeometry[] = [];
-  const stone = 0xb2a895;
-  const plaster = 0xdfd5be;
-  const plasterWarm = 0xd6cab0;
-  const roofA = 0xc46233;
-  const roofB = 0xb15027;
-  const shutter = 0x4e6e46;
-  const hay = 0xc8a446;
-  const wallStone = 0x9c9482;
-
-  for (let i = 0; i < CASALI_SPOTS.length; i += 1) {
-    const c = CASALI_SPOTS[i]!;
+function placeFarmhouses(placements: WorldPropPlacements): void {
+  for (const [i, c] of CASALI_SPOTS.entries()) {
     if (!isClearPlacement(c.x, c.z, 24)) continue;
-    const gy = samplePoValleyVisualY(c.x, c.z);
-    if (placements) {
-      const sc = 0.94 + (i % 4) * 0.045;
-      placements.farmhouse.push({
-        pos: { x: c.x, y: sampleGroundedY(c.x, c.z, 5.8 * sc, 0.22), z: c.z },
-        rotY: c.ry,
-        scale: sc,
-      });
-    }
-    const cos = Math.cos(c.ry);
-    const sin = Math.sin(c.ry);
-    const localToWorld = (lx: number, lz: number): [number, number] => [
-      c.x + lx * cos + lz * sin,
-      c.z - lx * sin + lz * cos,
-    ];
-
-    const mw = 13.5;
-    const mh = 7.4;
-    const md = 9.5;
-    pushBox(parts, mw + 0.5, 2.8, md + 0.5, c.x, gy + 0.8, c.z, c.ry, stone);
-    pushBox(parts, mw, mh - 2.0, md, c.x, gy + 2.2 + (mh - 2.0) * 0.5, c.z, c.ry, i % 2 === 0 ? plaster : plasterWarm);
-    pushBox(parts, mw + 0.35, 1.35, md * 0.52, c.x, gy + mh * 0.68, c.z, c.ry, shutter);
-    pushRoof(parts, mw, 3.3, md, c.x, gy + mh, c.z, c.ry, roofA);
-
-    const [chx, chz] = localToWorld(mw * 0.28, -md * 0.16);
-    pushBox(parts, 1.35, 4.4, 1.35, chx, gy + mh + 1.6, chz, c.ry, stone);
-
-    const [ax, az] = localToWorld(mw * 0.72, 0.8);
-    const ay = samplePoValleyVisualY(ax, az);
-    pushBox(parts, 7.6, 5.1, 7.4, ax, ay + 2.05, az, c.ry, stone);
-    pushRoof(parts, 7.6, 2.2, 7.4, ax, ay + 4.6, az, c.ry, roofB);
-
-    const [bx, bz] = localToWorld(-11.5, 6.2);
-    const by = samplePoValleyVisualY(bx, bz);
-    pushBox(parts, 9.2, 4.5, 6.8, bx, by + 1.75, bz, c.ry + 0.08, stone);
-    pushBox(parts, 7.8, 1.4, 5.4, bx, by + 4.3, bz, c.ry + 0.08, hay);
-    pushRoof(parts, 9.4, 2.5, 7.0, bx, by + 4.9, bz, c.ry + 0.08, roofB);
-
-    const [wx1, wz1] = localToWorld(0, -10.5);
-    pushBox(parts, 22, 1.55, 0.85, wx1, samplePoValleyVisualY(wx1, wz1) + 0.45, wz1, c.ry, wallStone);
-    const [wx2, wz2] = localToWorld(-14.5, -2.0);
-    pushBox(parts, 0.85, 1.55, 16, wx2, samplePoValleyVisualY(wx2, wz2) + 0.45, wz2, c.ry, wallStone);
+    const scale = 0.94 + (i % 4) * 0.045;
+    placements.farmhouse.push({
+      pos: { x: c.x, y: sampleGroundedY(c.x, c.z, 5.8 * scale, 0.22), z: c.z },
+      rotY: c.ry,
+      scale,
+    });
   }
-
-  if (placements) {
-    const hillsideChapels: Array<[number, number, number]> = [
-      [-720, 1340, 0.35],
-      [780, 1280, -0.45],
-    ];
-    for (const [cx, cz, ry] of hillsideChapels) {
-      if (!isClearPlacement(cx, cz, 18)) continue;
-      placements.church01.push({
-        pos: { x: cx, y: sampleGroundedY(cx, cz, 5.2, 0.24), z: cz },
-        rotY: ry,
-        scale: 1.0,
-      });
-    }
+  const hillsideChapels: Array<[number, number, number]> = [
+    [-720, 1340, 0.35],
+    [780, 1280, -0.45],
+  ];
+  for (const [cx, cz, ry] of hillsideChapels) {
+    if (!isClearPlacement(cx, cz, 18)) continue;
+    placements.church01.push({
+      pos: { x: cx, y: sampleGroundedY(cx, cz, 5.2, 0.24), z: cz },
+      rotY: ry,
+      scale: 1.0,
+    });
   }
-
-  return mergeStaticMesh(parts, 'countryside_farmhouses', true);
 }
 
 function buildFloraVineyardsAndBanksMesh(placements?: WorldPropPlacements): THREE.Mesh {
@@ -366,7 +300,7 @@ function buildFloraVineyardsAndBanksMesh(placements?: WorldPropPlacements): THRE
         const lz = (s - (subSegs - 1) * 0.5) * subLen;
         const rx = plot.x + lx * cos + lz * sin;
         const rz = plot.z - lx * sin + lz * cos;
-        if (!isClearPlacement(rx, rz, 8)) continue;
+        if (!isClearPlacement(rx, rz, 8) || distanceToDirtRoads(rx, rz) < Math.hypot(subLen * 0.51, 1.3)) continue;
         const ryHeight = samplePoValleyVisualY(rx, rz);
         pushBox(parts, 2.6, 0.55, subLen * 1.02, rx, ryHeight - 0.08, rz, plot.ry, soilDark);
         pushBox(parts, 1.25, 1.45, subLen * 0.94, rx, ryHeight + 0.68, rz, plot.ry, col);
@@ -428,14 +362,16 @@ function buildFloraVineyardsAndBanksMesh(placements?: WorldPropPlacements): THRE
           const bOff = s.halfWidth + 1.5 + rand() * 2.5;
           const bx = s.x + s.nx * bOff * side;
           const bz = s.z + s.nz * bOff * side;
-          if (distanceToDirtRoads(bx, bz) > 3.2 && Math.abs(bx - railXAtZ(bz)) > 16) {
+          if (distanceToSeedRoads(bx, bz) > 3.2 && Math.abs(bx - railXAtZ(bz)) > 16) {
             const br = 1.1 + rand() * 0.55;
             const by = samplePoValleyVisualY(bx, bz, true);
             const alder = new THREE.DodecahedronGeometry(br, 0);
             alder.scale(1.22, 0.82 + rand() * 0.22, 1.15);
             alder.rotateY(rand() * Math.PI);
             alder.translate(bx, by + br * 0.56, bz);
-            parts.push(colorize(alder, alderPalette[Math.floor(rand() * alderPalette.length)]!));
+            const color = alderPalette[Math.floor(rand() * alderPalette.length)]!;
+            if (Math.abs(bz - convoyZAtX(bx)) < 13) alder.dispose();
+            else parts.push(colorize(alder, color));
           }
         }
       }
@@ -484,7 +420,7 @@ function buildFloraVineyardsAndBanksMesh(placements?: WorldPropPlacements): THRE
       const gx = home.x + sin * (home.rz + 4.4);
       const gz = home.z + cos * (home.rz + 4.4);
       if (
-        distanceToDirtRoads(gx, gz) > 2.2 &&
+        distanceToSeedRoads(gx, gz) > 2.2 &&
         !isNearSecondaryWater(gx, gz, getPiaveCenterZ, 5) &&
         Math.abs(gz - getPiaveCenterZ(gx)) > 156
       ) {
@@ -502,7 +438,7 @@ function buildFloraVineyardsAndBanksMesh(placements?: WorldPropPlacements): THRE
       const a = (k / shrubCount) * Math.PI * 2 + (rand() - 0.5) * 0.55;
       const sx = home.x + Math.cos(a) * (home.rx + 1.2 + rand() * 1.5);
       const sz = home.z + Math.sin(a) * (home.rz + 1.2 + rand() * 1.5);
-      if (distanceToDirtRoads(sx, sz) < 1.8) continue;
+      if (distanceToSeedRoads(sx, sz) < 1.8) continue;
       const sy = samplePoValleyVisualY(sx, sz);
       const r = 1.0 + rand() * 0.55;
       const shrub = new THREE.DodecahedronGeometry(r, 0);
@@ -556,43 +492,6 @@ function buildFloraVineyardsAndBanksMesh(placements?: WorldPropPlacements): THRE
   return mergeStaticMesh(parts, 'countryside_flora_vineyards', false);
 }
 
-function appendParkedTruck(
-  parts: THREE.BufferGeometry[],
-  x: number,
-  z: number,
-  ry: number,
-): void {
-  const gy = samplePoValleyVisualY(x, z);
-  const cos = Math.cos(ry);
-  const sin = Math.sin(ry);
-  const at = (lx: number, ly: number, lz: number): [number, number, number] => [
-    x + lx * cos + lz * sin,
-    gy + ly,
-    z - lx * sin + lz * cos,
-  ];
-  const olive = 0x4f5540;
-  const canvas = 0x7b725e;
-  const black = 0x1e2022;
-  const glass = 0x2b3842;
-
-  const [cx, cy, cz] = at(0, 1.35, -2.4);
-  pushBox(parts, 2.3, 1.7, 2.0, cx, cy, cz, ry, olive);
-  const [hx, hy, hz] = at(0, 1.0, -3.8);
-  pushBox(parts, 2.0, 1.0, 1.2, hx, hy, hz, ry, olive);
-  const [wx, wy, wz] = at(0, 1.8, -3.42);
-  pushBox(parts, 2.0, 0.55, 0.14, wx, wy, wz, ry, glass);
-  const [bx, by, bz] = at(0, 1.0, 0.9);
-  pushBox(parts, 2.5, 0.35, 4.6, bx, by, bz, ry, olive);
-  const [tx, ty, tz] = at(0, 1.95, 0.9);
-  pushBox(parts, 2.4, 1.7, 4.3, tx, ty, tz, ry, canvas);
-  for (const lz of [-3.0, 0.3, 2.4]) {
-    for (const side of [-1.15, 1.15]) {
-      const [ux, uy, uz] = at(side, 0.58, lz);
-      pushBox(parts, 0.42, 1.12, 1.12, ux, uy, uz, ry, black);
-    }
-  }
-}
-
 function appendStaffCar(
   parts: THREE.BufferGeometry[],
   x: number,
@@ -623,6 +522,30 @@ function appendStaffCar(
   }
 }
 
+function appendRoggiaCrossing(parts: THREE.BufferGeometry[]): void {
+  // The cut extends well past the water. Flare the earth approaches into the carved banks.
+  const section = (west: number, east: number, width: number, offset: number, top: number, depth: number, color: number) => {
+    const box = new THREE.BoxGeometry(east - west, 1, width, Math.ceil((east - west) / 5), 1, 4);
+    const pos = box.getAttribute('position');
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i) + (east + west) / 2;
+      const bottom = pos.getY(i) < 0;
+      const footing = bottom && !depth;
+      const z = convoyZAtX(x) + offset + pos.getZ(i) * (footing ? 1.28 : 1);
+      const y = footing ? samplePoValleyVisualY(x, z, true) - 0.2
+        : samplePoValleyVisualY(x, z) + top - (bottom ? depth : 0);
+      pos.setXYZ(i, x, y, z);
+    }
+    parts.push(colorize(box, color));
+  };
+  const stone = 0x726958;
+  section(ROGGIA_WEST[0], -384, 18, 0, 0.015, 0, 0x8a6e4e);
+  section(-344, ROGGIA_EAST[0], 18, 0, 0.015, 0, 0x8a6e4e);
+  section(-384, -344, 18, 0, 0.015, 0.33, 0x786449);
+  for (const side of [-1, 1]) section(-384, -344, 0.42, side * 8.78, 0.35, 0.42, stone);
+  for (const x of [-379, -369, -359, -349]) section(x - 0.48, x + 0.48, 17, 0, -0.24, 0, stone);
+}
+
 function buildRoadPropsMesh(placements?: WorldPropPlacements): THREE.Mesh {
   const parts: THREE.BufferGeometry[] = [];
   const crateWood = 0x9b7448;
@@ -641,8 +564,13 @@ function buildRoadPropsMesh(placements?: WorldPropPlacements): THREE.Mesh {
   let propIdx = 0;
   for (const [tx, tz, ry] of parkedTrucks) {
     if (!isClearPlacement(tx, tz, 12)) continue;
-    appendParkedTruck(parts, tx, tz, ry);
     if (placements) {
+      const x = tx - 0.6 * Math.sin(ry);
+      const z = tz - 0.6 * Math.cos(ry);
+      const { y, pitch, roll } = sampleTruckPose(x, z, ry);
+      const pos = new THREE.Vector3(0, 0, 0.6).applyEuler(new THREE.Euler(pitch, ry, roll, 'YXZ'));
+      pos.add(new THREE.Vector3(x, y, z));
+      placements['piave-truck'].push({ pos, rotY: ry, pitch, roll });
       if (propIdx < 5) {
         const cx = tx + 4.4;
         const cz = tz + 1.6;
@@ -680,13 +608,14 @@ function buildRoadPropsMesh(placements?: WorldPropPlacements): THREE.Mesh {
     appendStaffCar(parts, sx, sz, ry);
   }
 
+  appendRoggiaCrossing(parts);
   return mergeStaticMesh(parts, 'countryside_road_props', true);
 }
 
 export function createCountryside(placements?: WorldPropPlacements): THREE.Group {
   const group = new THREE.Group();
   group.name = 'po_valley_countryside';
-  group.add(buildFarmhousesMesh(placements));
+  if (placements) placeFarmhouses(placements);
   group.add(buildFloraVineyardsAndBanksMesh(placements));
   group.add(buildRoadPropsMesh(placements));
   return group;

@@ -72,7 +72,7 @@ export function stepCombat(
 
   const canFire = !player.isDead && !player.isOnGround;
   if (canFire) {
-    const candidates = getAimCandidates(combat, []);
+    const candidates = getAimCandidates(combat, [], groundHeightAt);
     const aim = selectGunAim(player, candidates, combat.lockedTargetId);
     combat.gunAim = aim;
     combat.lockedTargetId = aim?.aligned ? aim.id : '';

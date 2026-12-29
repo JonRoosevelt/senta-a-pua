@@ -80,6 +80,7 @@ export function projectHudPoint(
   height: number,
   marginX: number = MARKER_MARGIN_X_PX,
   marginY: number = MARKER_MARGIN_Y_PX,
+  rearDirection: 'side' | 'projected' = 'side',
 ): HudProjectedPoint {
   camera.updateMatrixWorld();
   camera.getWorldDirection(camForward);
@@ -100,9 +101,14 @@ export function projectHudPoint(
   let dirY = sy - cy;
   let onScreen = inFront && Math.abs(dirX) <= halfW && Math.abs(dirY) <= halfH;
   if (!inFront) {
-    dirX = camSpace.x >= 0 ? 1 : -1;
-    dirY = 0.45;
-    onScreen = false;
+    if (rearDirection === 'projected') {
+      // Camera-space direction keeps the bearing continuous as projection depth changes sign.
+      dirX = camSpace.x * camera.projectionMatrix.elements[0]! * width;
+      dirY = -camSpace.y * camera.projectionMatrix.elements[5]! * height;
+    } else {
+      dirX = camSpace.x >= 0 ? 1 : -1;
+      dirY = 0.45;
+    }
   }
   if (!onScreen) {
     if (Math.abs(dirX) < 1e-3 && Math.abs(dirY) < 1e-3) dirY = 1;

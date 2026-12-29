@@ -20,7 +20,8 @@ import { createInitialGameState } from '../src/core/state.ts';
 import { FLIGHT_CONFIG } from '../src/flight/config.ts';
 import { stepPlayerFlight } from '../src/flight/flightModel.ts';
 import { createMissionSession } from '../src/mission/session.ts';
-import { samplePoValleyHeight } from '../src/world/poValleyHeight.ts';
+import { samplePoValleyVisualY } from '../src/world/poValley.ts';
+import { samplePoValleyHeight, sampleTruckPose } from '../src/world/poValleyHeight.ts';
 
 const GROUND_Y = WORLD_CONFIG.runway.y;
 const MONTELLO = { x: -1220, z: 1340 };
@@ -106,14 +107,9 @@ describe('Wave 10 height grounding & collision sanity', () => {
       stepTrucks(combat, FIXED_DT, samplePoValleyHeight);
       if (i % 60 === 0) {
         for (const truck of combat.trucks) {
-          const expected = Math.max(
-            TRUCKS_CONFIG.spawn.y,
-            samplePoValleyHeight(truck.pos.x, truck.pos.z),
-          );
-          expect(truck.pos.y).toBeCloseTo(expected, 6);
-          expect(truck.pos.y + TRUCKS_CONFIG.hitOffsetY).toBeGreaterThan(
-            samplePoValleyHeight(truck.pos.x, truck.pos.z),
-          );
+          expect(truck.pos.y).toBeCloseTo(sampleTruckPose(truck.pos.x, truck.pos.z).y, 6);
+          const expected = samplePoValleyVisualY(truck.pos.x, truck.pos.z);
+          expect(Math.abs(truck.pos.y - expected)).toBeLessThan(0.15);
         }
       }
       maxTruckY = Math.max(maxTruckY, combat.trucks[0]!.pos.y);
@@ -122,10 +118,7 @@ describe('Wave 10 height grounding & collision sanity', () => {
     expect(lead.pos.x).toBeLessThan(-1400);
     expect(maxTruckY).toBeGreaterThan(20);
     expect(lead.pos.y).toBeGreaterThan(20);
-    expect(lead.pos.y).toBeCloseTo(
-      Math.max(TRUCKS_CONFIG.spawn.y, samplePoValleyHeight(lead.pos.x, lead.pos.z)),
-      6,
-    );
+    expect(Math.abs(lead.pos.y - samplePoValleyVisualY(lead.pos.x, lead.pos.z))).toBeLessThan(0.15);
   });
 
   it('predicts and detonates bombs against Veneto hill elevation', () => {

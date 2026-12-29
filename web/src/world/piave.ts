@@ -7,7 +7,7 @@ import type { AssetLoader } from '../render/assetLoader.ts';
 import { getSunDirectionTuple, LIGHTING_CONFIG, PALETTE } from '../render/palette.ts';
 import { DEFAULT_LIVE_TUNING } from '../tuning/tuningSchema.ts';
 import { getPiaveCenterZ, samplePoValleyHeight, samplePoValleyVisualY } from './poValley.ts';
-import { createEndlessRailway } from './railway.ts';
+import { bridgeEndTilt, createEndlessRailway } from './railway.ts';
 import { SHARED_VALLEY_MIST_UNIFORMS } from './valleyMist.ts';
 import {
   FARM_PONDS,
@@ -56,6 +56,7 @@ export function createPiaveRiverAndBridge(
     uValleyMistColor: { value: valleyMistSrgb },
     uMistStrength: { value: DEFAULT_LIVE_TUNING.mistStrength },
     uMistCloseBase: SHARED_VALLEY_MIST_UNIFORMS.uMistCloseBase,
+    uMistFarRamp: SHARED_VALLEY_MIST_UNIFORMS.uMistFarRamp,
     uMistHeightFalloff: SHARED_VALLEY_MIST_UNIFORMS.uMistHeightFalloff,
     uFogNear: { value: LIGHTING_CONFIG.fogNear },
     uFogFar: { value: LIGHTING_CONFIG.fogFar },
@@ -66,16 +67,28 @@ export function createPiaveRiverAndBridge(
   group.userData.riverUniforms = riverUniforms;
 
   group.add(createPiaveRiverRibbon(riverUniforms));
+  let state = -1;
   let down = false;
+  const tipped = new Map<number, THREE.Matrix4>();
   const railway = createEndlessRailway();
-  const bridge = createPiaveRailwayBridge(assetLoader, mesh =>
-    onSpansLoaded?.(mesh, index => !down || index === 0 || index === 3));
+  const bridge = createPiaveRailwayBridge(tipped, assetLoader, mesh =>
+    onSpansLoaded?.(mesh, index => !down || ((index === 0 || index === 3) && !tipped.has(index))));
   group.add(bridge, railway);
 
   return Object.assign(group, {
     syncBridge(combat: CombatState) {
+      const mask = combat.pillars.reduce((bits, p) => p.destroyed ? bits | (1 << p.index) : bits, 0);
+      if (mask === state) return down;
+      state = mask;
       down = isBridgeDestroyed(combat);
-      railway.setBridgeDown(down);
+      tipped.clear();
+      for (const index of [0, 3]) {
+        const tilt = bridgeEndTilt(bridgePos.z + (index === 0 ? -120 : 120), combat, down);
+        if (!tilt) continue;
+        tipped.set(index, new THREE.Matrix4().makeTranslation(0, 0, -bridgePos.z)
+          .multiply(tilt).multiply(new THREE.Matrix4().makeTranslation(0, 0, bridgePos.z)));
+      }
+      railway.setBridgeDown(down, combat);
       bridge.setBridgeDown(down);
       for (const pier of combat.pillars) {
         riverUniforms.uPierActive.value.setComponent(pier.index, pier.destroyed ? 0 : 1);
@@ -103,6 +116,7 @@ interface RiverWaterUniforms {
   uMistStrength: { value: number };
   uMistCloseBase: { value: number };
   uMistHeightFalloff: { value: number };
+  uMistFarRamp: { value: number };
   uFogNear: { value: number };
   uFogFar: { value: number };
   uBridgeX: { value: number };
@@ -283,7 +297,8 @@ function createPiaveRiverRibbon(riverUniforms: RiverWaterUniforms): THREE.Mesh {
     const sampleCreekVert = (si: number, ci: number): StationVert => {
       const s = samples[si]!;
       const p = creekProfile[ci]!;
-      const offset = p.sideFrac * s.halfWidth + p.skirtSide * s.skirt;
+      const source = THREE.MathUtils.smoothstep(s.t, 0, 0.06);
+      const offset = (p.sideFrac * s.halfWidth + p.skirtSide * s.skirt) * (0.12 + 0.88 * source);
       const vx = s.x + s.nx * offset;
       const vz = s.z + s.nz * offset;
       const carvedTerrainY = samplePoValleyVisualY(vx, vz, true);
@@ -310,7 +325,10 @@ function createPiaveRiverRibbon(riverUniforms: RiverWaterUniforms): THREE.Mesh {
       );
       const confluence = THREE.MathUtils.smoothstep(s.t, 0.8, 1.0);
       const y = THREE.MathUtils.lerp(sunkenSurface, waterY, confluence) + p.yBias;
-      return { x: vx, y, z: vz, water: p.water, depth: p.depth, bankBlend: p.bankBlend };
+      return {
+        x: vx, y: y - 0.48 * (1 - source), z: vz,
+        water: p.water * source, depth: p.depth * source, bankBlend: 1 - (1 - p.bankBlend) * source,
+      };
     };
 
     for (let i = 0; i < samples.length - 1; i += 1) {
@@ -445,6 +463,7 @@ function createPiaveRiverRibbon(riverUniforms: RiverWaterUniforms): THREE.Mesh {
       uniform float uMistStrength;
       uniform float uMistCloseBase;
       uniform float uMistHeightFalloff;
+      uniform float uMistFarRamp;
       uniform float uFogNear;
       uniform float uFogFar;
       uniform float uBridgeX;
@@ -522,7 +541,7 @@ function createPiaveRiverRibbon(riverUniforms: RiverWaterUniforms): THREE.Mesh {
 
         float bridgeDist = abs(vWorldPos.x - uBridgeX);
         float shelter = (1.0 - isSecondary) * (1.0 - smoothstep(90.0, 420.0, bridgeDist));
-        float ripple = 1.0 - 0.48 * shelter;
+        float ripple = mix(0.38 - 0.18 * shelter, 1.0, isSecondary);
         float waveStrength = mix(1.55, mix(1.48, 0.92, isPond), isSecondary);
         vec3 waveN = normalize(vec3(
           ((h0 - hx) * waveStrength + capX) * ripple,
@@ -541,7 +560,10 @@ function createPiaveRiverRibbon(riverUniforms: RiverWaterUniforms): THREE.Mesh {
         vec3 secShallow = vec3(0.030, 0.068, 0.062);
         vec3 secWater = mix(secShallow, secDeep, smoothstep(0.08, 0.52, depth));
         vec3 waterBase = mix(piaveWater, secWater, isSecondary);
-        waterBase *= 0.88 + h0 * 0.24;
+        vec2 facet = vWorldPos.xz * vec2(0.032, 0.085);
+        facet.x += facet.y * 0.38;
+        float plane = hash21(floor(facet) + step(fract(facet).x, fract(facet).y) * 0.5);
+        waterBase *= 0.87 + h0 * 0.12 + plane * 0.16;
 
         // True Schlick Fresnel sky reflection (warm golden horizon -> alpine morning zenith).
         float NdotV = max(dot(waveN, viewDir), 0.0);
@@ -552,15 +574,15 @@ function createPiaveRiverRibbon(riverUniforms: RiverWaterUniforms): THREE.Mesh {
         float sunReflGlow = pow(max(dot(refl, sunDir), 0.0), 8.0);
         skyRefl += uSunColor * sunReflGlow * 0.36;
 
-        float fresnelBoost = mix(0.88 - 0.66 * shelter, 0.56, isSecondary);
-        vec3 waterCol = mix(waterBase, skyRefl, clamp(fresnel * fresnelBoost, 0.06, mix(0.86, 0.62, isSecondary)));
+        float fresnelBoost = mix(0.16 - 0.08 * shelter, 0.34, isSecondary);
+        vec3 waterCol = mix(waterBase, skyRefl, clamp(fresnel * fresnelBoost, 0.02, 0.34));
 
         // Dual-lobe animated morning sun specular sparkle path across wave normals.
         vec3 halfVec = normalize(sunDir + viewDir);
         float NdotH = max(dot(waveN, halfVec), 0.0);
         float specBroad = pow(NdotH, 38.0) * 0.46;
         float specSparkle = pow(NdotH, 240.0) * (1.35 + detailFade * 0.75);
-        waterCol += uSunColor * (specBroad + specSparkle) * (1.0 - 0.88 * shelter);
+        waterCol += uSunColor * (specBroad + specSparkle) * mix(0.07 - 0.04 * shelter, 0.45, isSecondary);
 
         // Animated whitewater foam: downstream V-wakes strictly on main Piave bridge span + shoreline lapping.
         float bridgeWakeZone = (1.0 - isSecondary) * (1.0 - step(180.0, bridgeDist));
@@ -573,13 +595,15 @@ function createPiaveRiverRibbon(riverUniforms: RiverWaterUniforms): THREE.Mesh {
         float foamTex = fbm2(vWorldPos.xz * 0.14 + vec2(-uTime * 0.7 * flowSpeed, 0.0));
         float shoreFoam = shoreFoamBand * smoothstep(0.38, 0.76, foamTex + lapWave * 0.25) * 0.62;
         shoreFoam *= mix(0.55, mix(0.32, 0.06, isPond), isSecondary);
-        float foam = clamp(wake * 0.92 + shoreFoam, 0.0, 0.95);
+        float foam = clamp(wake * 0.46 + shoreFoam, 0.0, 0.95);
         vec3 foamCol = vec3(0.84, 0.86, 0.84);
         waterCol = mix(waterCol, foamCol, foam);
 
         // Dolomite shingle/gravel banks (Piave) vs wet earth -> grassy verge (#6A6459 -> #5B6B46) on creeks/ponds.
-        float pebble = fbm2(vWorldPos.xz * 0.22) * 0.65 + vnoise(vWorldPos.xz * 0.048) * 0.35;
-        vec3 wetShingle = vec3(0.145, 0.128, 0.101);
+        vec2 gravel = vWorldPos.xz * 0.27;
+        float pebble = mix(hash21(floor(gravel) + step(fract(gravel).x, fract(gravel).y) * 0.5),
+                           vnoise(vWorldPos.xz * 0.048), smoothstep(80.0, 440.0, camDist));
+        vec3 wetShingle = vec3(0.288, 0.254, 0.206);
         vec3 wetMudBank = vec3(0.076, 0.061, 0.039);
         vec3 dryGravelA = vec3(0.515, 0.474, 0.405);
         vec3 dryGravelB = vec3(0.410, 0.382, 0.318);
@@ -593,7 +617,14 @@ function createPiaveRiverRibbon(riverUniforms: RiverWaterUniforms): THREE.Mesh {
 
         float NdotL = max(dot(normalize(vNormal), sunDir), 0.0);
         float bankSun = 1.0;
-        if (isSecondary == 0.0 && waterMask < 1.0) bankSun = getShadowMask();
+        #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
+          vec3 uv = vDirectionalShadowCoord[0].xyz / vDirectionalShadowCoord[0].w;
+          vec3 edge = min(uv, 1.0 - uv);
+          if (isSecondary == 0.0) bankSun = mix(1.0, getShadowMask(), smoothstep(0.0, 0.12, min(edge.x, min(edge.y, edge.z))));
+        #endif
+        vec3 pierEdge = max(abs(vWorldPos.z - uPierZ) - 10.25, vec3(bridgeDist - 8.75));
+        float contact = dot(uPierActive, 1.0 - smoothstep(0.0, 7.0, pierEdge));
+        waterCol *= mix(0.46, 1.0, bankSun) * (1.0 - 0.28 * contact);
         vec3 bankLit = bankAlbedo * (0.48 + NdotL * 0.92 * uSunColor * bankSun);
         float wetSpec = pow(max(dot(normalize(vNormal), halfVec), 0.0), 24.0) * wetMask * mix(0.18, 0.06, isSecondary);
         bankLit += uSunColor * wetSpec * bankSun;
@@ -604,7 +635,7 @@ function createPiaveRiverRibbon(riverUniforms: RiverWaterUniforms): THREE.Mesh {
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
         float vMistRamp = smoothstep(50.0, 220.0, camDist) * uMistCloseBase
-                        + smoothstep(320.0, 2200.0, camDist) * 0.44;
+                        + smoothstep(320.0, 2200.0, camDist) * uMistFarRamp;
         float vMist = exp(-max(0.0, vWorldPos.y - 14.0) * uMistHeightFalloff)
                     * vMistRamp * uMistStrength;
         gl_FragColor.rgb = mix(gl_FragColor.rgb, uValleyMistColor, clamp(vMist, 0.0, 0.62));
@@ -624,7 +655,7 @@ function createPiaveRiverRibbon(riverUniforms: RiverWaterUniforms): THREE.Mesh {
 function createProxyBridgeSpans(deckY: number, deckWidth: number, spanLength: number) {
   const spansGroup = new THREE.Group();
 
-  const deckGeo = new THREE.BoxGeometry(deckWidth, 2.2, 1);
+  const deckGeo = new THREE.BoxGeometry(deckWidth, 1.48, 1);
   const ironMat = new THREE.MeshStandardMaterial({
     color: PALETTE.ironBridge,
     roughness: 0.72,
@@ -636,8 +667,9 @@ function createProxyBridgeSpans(deckY: number, deckWidth: number, spanLength: nu
   const end = (spanLength - gap) / 2;
   for (const [i, side] of [-1, 1, 0].entries()) {
     deck.setMatrixAt(i, new THREE.Matrix4().makeScale(1, 1, side ? end : gap)
-      .setPosition(0, deckY, side * (gap + end) / 2));
+      .setPosition(0, 14.34, side * (gap + end) / 2));
   }
+  const levelDeck = deck.instanceMatrix.array.slice();
   deck.computeBoundingSphere();
   spansGroup.add(deck);
 
@@ -716,7 +748,18 @@ function createProxyBridgeSpans(deckY: number, deckWidth: number, spanLength: nu
 
   trussInstanced.computeBoundingSphere();
   return Object.assign(spansGroup, {
-    setBridgeDown(down: boolean) {
+    setBridgeDown(down: boolean, tipped: ReadonlyMap<number, THREE.Matrix4>) {
+      const matrix = new THREE.Matrix4();
+      for (let i = 0; i < 2; i++) {
+        const tilt = tipped.get(i * 3);
+        matrix.fromArray(levelDeck, i * 16);
+        deck.setMatrixAt(i, tilt ? matrix.premultiply(tilt) : matrix);
+        for (let j = i * endBeams / 2; j < (i + 1) * endBeams / 2; j++) {
+          matrix.copy(beamTransforms[j]!);
+          trussInstanced.setMatrixAt(j, tilt ? matrix.premultiply(tilt) : matrix);
+        }
+      }
+      deck.instanceMatrix.needsUpdate = trussInstanced.instanceMatrix.needsUpdate = true;
       deck.count = down ? 2 : 3;
       trussInstanced.count = down ? endBeams : beamTransforms.length;
     },
@@ -724,13 +767,14 @@ function createProxyBridgeSpans(deckY: number, deckWidth: number, spanLength: nu
 }
 
 function createPiaveRailwayBridge(
+  tipped: ReadonlyMap<number, THREE.Matrix4>,
   assetLoader?: AssetLoader,
   onSpansLoaded?: (mesh: THREE.InstancedMesh) => void,
 ) {
   const bridge = new THREE.Group();
   const { x: bx, z: bz } = WORLD_CONFIG.landmarks.piaveBridgePos;
   bridge.position.set(bx, 0, bz);
-  const spanLength = 340;
+  const spanLength = 320;
   const deckY = 14;
   const deckWidth = 14;
 
@@ -741,14 +785,14 @@ function createPiaveRailwayBridge(
   footing.translate(0, -(deckY + 2) * 0.5 + 1.2, 0);
   pierParts.push(footing.toNonIndexed());
   footing.dispose();
-  const shaft = new THREE.CylinderGeometry(8.2, 9.6, deckY - 1.2, 4);
+  const shaft = new THREE.CylinderGeometry(8.2, 9.6, 11.8, 4);
   shaft.rotateY(Math.PI / 4);
   shaft.scale(1.12, 1, 1.32);
-  shaft.translate(0, 0.2, 0);
+  shaft.translate(0, -0.3, 0);
   pierParts.push(shaft.toNonIndexed());
   shaft.dispose();
-  const cap = new THREE.BoxGeometry(16.4, 2.0, 19.2);
-  cap.translate(0, (deckY + 2) * 0.5 - 1.0, 0);
+  const cap = new THREE.BoxGeometry(14, 1, 16);
+  cap.translate(0, 6.1, 0);
   pierParts.push(cap.toNonIndexed());
   cap.dispose();
   for (const part of pierParts) {
@@ -766,6 +810,8 @@ function createPiaveRailwayBridge(
   const pierZs = [-80, 0, 80];
   const piers = new THREE.InstancedMesh(pierGeo, pierMat, pierZs.length);
   piers.name = 'piave_bridge_piers';
+  piers.castShadow = true;
+  piers.receiveShadow = true;
   piers.frustumCulled = false;
   const dummy = new THREE.Object3D();
   for (let i = 0; i < pierZs.length; i += 1) {
@@ -781,18 +827,27 @@ function createPiaveRailwayBridge(
   const proxySpans = createProxyBridgeSpans(deckY, deckWidth, spanLength);
   bridge.add(proxySpans);
 
+  let wreckage: THREE.InstancedMesh | undefined;
+  let broken = false;
+  const ends = new Map<number, THREE.Matrix4>();
+  function syncWreckage() {
+    if (!wreckage) return;
+    wreckage.visible = broken;
+    wreckage.count = 2;
+    for (const [index, tilt] of tipped) {
+      wreckage.setMatrixAt(wreckage.count++, new THREE.Matrix4().multiplyMatrices(tilt, ends.get(index)!));
+    }
+    wreckage.instanceMatrix.needsUpdate = true;
+    wreckage.computeBoundingSphere();
+  }
   if (assetLoader) {
-    // railway_bridge.glb is 40.01 m along X with deck at y ≈ 8.5 m and base at y = 0.
-    // Scale Y by 1.78 so the deck lands at y = 15.1 m (matching TARGETS_CONFIG.deckHitY
-    // and TRAIN_CONFIG.y = 16.4), width 2.35 -> 18.3 m (matching deckHalfWidth = 9),
-    // and instance 4 rotated 80.8 m spans meeting on the 3 destructible piers (1 DC, -3 DC).
     const spanTransforms = [-120, -40, 40, 120].map((z) => ({
       pos: { x: 0, y: 0, z },
       rotY: Math.PI / 2,
       scale: { x: 2.02, y: 1.78, z: 2.35 },
     }));
     void assetLoader.loadInstancedAsset(
-      'railway_bridge',
+      'piave-railway-bridge',
       spanTransforms,
       bridge,
       proxySpans,
@@ -804,6 +859,28 @@ function createPiaveRailwayBridge(
           // Offset the warm base map (mean sRGB #5d554b) without tinting the shared material.
           const ironTint = new THREE.Color(0.69, 0.88, 1.2);
           for (let i = 0; i < mesh.count; i++) mesh.setColorAt(i, ironTint);
+          for (const index of [0, 3]) {
+            const matrix = new THREE.Matrix4();
+            mesh.getMatrixAt(index, matrix);
+            ends.set(index, matrix);
+          }
+          wreckage = new THREE.InstancedMesh(mesh.geometry, mesh.material, 4);
+          wreckage.name = 'piave_sunken_spans';
+          wreckage.setColorAt(2, ironTint);
+          wreckage.setColorAt(3, ironTint);
+          wreckage.castShadow = true;
+          wreckage.receiveShadow = true;
+          for (const [i, side] of [-1, 1].entries()) {
+            // Sink the inner ends, keeping the channel and surviving pier clear.
+            dummy.rotation.set(-side * 0.31, Math.PI / 2 + side * 0.16, 0, 'XYZ');
+            dummy.scale.set(1.48, 1.78, 2.35);
+            dummy.position.set(6 * side + 3, -25.6, 36 * side);
+            dummy.updateMatrix();
+            wreckage.setMatrixAt(i, dummy.matrix);
+            wreckage.setColorAt(i, ironTint);
+          }
+          syncWreckage();
+          bridge.add(wreckage);
           onSpansLoaded?.(mesh);
           bridge.remove(proxySpans);
           disposeGroupResources(proxySpans);
@@ -814,7 +891,9 @@ function createPiaveRailwayBridge(
 
   return Object.assign(bridge, {
     setBridgeDown(down: boolean) {
-      if (proxySpans.parent) proxySpans.setBridgeDown(down);
+      broken = down;
+      syncWreckage();
+      if (proxySpans.parent) proxySpans.setBridgeDown(down, tipped);
     },
   });
 }

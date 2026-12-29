@@ -1,6 +1,25 @@
 import * as THREE from 'three';
 
-export function preparePiaveBatch(mesh: THREE.InstancedMesh, partition?: number | ((index: number) => boolean)) {
+const corner = new THREE.Vector3();
+
+function shadowReachesView(box: THREE.Box3, view: THREE.Frustum, sun: THREE.Vector3) {
+  // Sweep the box along -sun. All six planes must admit the same distance, with room for PCF and bias.
+  let enter = 0, exit = Infinity;
+  for (const plane of view.planes) {
+    const n = plane.normal;
+    corner.set(n.x > 0 ? box.max.x : box.min.x, n.y > 0 ? box.max.y : box.min.y, n.z > 0 ? box.max.z : box.min.z);
+    const distance = plane.distanceToPoint(corner) + 3;
+    const slope = n.dot(sun);
+    if (slope > 0) exit = Math.min(exit, distance / slope);
+    else if (slope < 0) enter = Math.max(enter, distance / slope);
+    else if (distance < 0) return false;
+    if (enter > exit) return false;
+  }
+  return true;
+}
+
+export function preparePiaveBatch(mesh: THREE.InstancedMesh, partition?: number | ((index: number) => boolean),
+  sourceIndices?: Int32Array, sun?: THREE.Vector3) {
   const cellSize = typeof partition === 'number' ? partition : undefined;
   const include = typeof partition === 'function' ? partition : undefined;
   mesh.updateWorldMatrix(true, false);
@@ -38,7 +57,7 @@ export function preparePiaveBatch(mesh: THREE.InstancedMesh, partition?: number 
         color.toArray(colors, i * 3);
       }
     });
-    return { bounds, matrices, colors, index: indices[0]!, count: indices.length, pass: -1 };
+    return { bounds, matrices, colors, indices: sourceIndices ? indices : null, index: indices[0]!, count: indices.length, pass: -1 };
   });
 
   // r174 keys uploads by object. The last shadow pass shares the next scene's frame ID.
@@ -67,7 +86,9 @@ export function preparePiaveBatch(mesh: THREE.InstancedMesh, partition?: number 
       const active = !include || include(block.index);
       const seen = active && view.intersectsBox(block.bounds);
       inView ||= seen;
-      const pass = active && light?.intersectsBox(block.bounds) ? 2 : seen ? 1 : 0;
+      const casts = active && light?.intersectsBox(block.bounds)
+        && (seen || !sun || shadowReachesView(block.bounds, view, sun));
+      const pass = casts ? 2 : seen ? 1 : 0;
       if (pass !== block.pass) changed = true;
       block.pass = pass;
     }
@@ -80,6 +101,7 @@ export function preparePiaveBatch(mesh: THREE.InstancedMesh, partition?: number 
         for (const block of blocks) {
           if (block.pass !== pass) continue;
           mesh.instanceMatrix.array.set(block.matrices, offset * 16);
+          if (block.indices) sourceIndices!.set(block.indices, offset);
           if (block.colors) mesh.instanceColor!.array.set(block.colors, offset * 3);
           offset += block.count;
         }

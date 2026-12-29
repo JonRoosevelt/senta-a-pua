@@ -1,4 +1,4 @@
-import { TARGETS_CONFIG } from '../combat/config.ts';
+import { TARGETS_CONFIG, TRUCKS_CONFIG } from '../combat/config.ts';
 import { railXAtZ } from '../combat/railPath.ts';
 import { WORLD_CONFIG } from '../core/config.ts';
 
@@ -158,4 +158,78 @@ export function samplePoValleyHeight(x: number, z: number): number {
     return lerp(h, centerH, pondFlat.weight);
   }
   return h;
+}
+
+// A 75 m cell can span both sides of the cutting and bury the curved track.
+function terrainAxis(start: number, bendStart: number, nearStart: number, nearEnd: number) {
+  const values: number[] = [];
+  for (let v = start; v <= start + 9600;) {
+    values.push(v);
+    if (v >= bendStart && v < bendStart + 750) v += 12.5;
+    else v += v < nearStart || v >= nearEnd ? 150 : 75;
+  }
+  return values;
+}
+
+export const terrainX = terrainAxis(-4800, -750, -2400, 2400);
+export const terrainZ = terrainAxis(-3600, 1125, -1800, 4350);
+
+function cellIndex(axis: number[], value: number): number {
+  let lo = 0;
+  let hi = axis.length - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (axis[mid]! <= value) lo = mid;
+    else hi = mid;
+  }
+  return lo;
+}
+
+// Bomb prediction samples the same four grid vertices for several hundred ticks per frame.
+const gridHeights: number[][] = terrainZ.map(() => []);
+function gridY(ix: number, iz: number, vertexY: typeof samplePoValleyHeight) {
+  const x = terrainX[ix]!;
+  const z = terrainZ[iz]!;
+  if (vertexY !== samplePoValleyHeight) return vertexY(x, z);
+  return gridHeights[iz]![ix] ??= samplePoValleyHeight(x, z);
+}
+
+export function samplePoValleyGrid(x: number, z: number, vertexY = samplePoValleyHeight): number {
+  if (x < terrainX[0]! || x > terrainX.at(-1)! || z < terrainZ[0]! || z > terrainZ.at(-1)!) {
+    return samplePoValleyHeight(x, z);
+  }
+  const ix = cellIndex(terrainX, x);
+  const iz = cellIndex(terrainZ, z);
+  const u = (x - terrainX[ix]!) / (terrainX[ix + 1]! - terrainX[ix]!);
+  const v = (z - terrainZ[iz]!) / (terrainZ[iz + 1]! - terrainZ[iz]!);
+
+  const hA = gridY(ix, iz, vertexY);
+  const hB = gridY(ix, iz + 1, vertexY);
+  const hC = gridY(ix + 1, iz + 1, vertexY);
+  const hD = gridY(ix + 1, iz, vertexY);
+
+  if (u + v <= 1) {
+    return hA + u * (hD - hA) + v * (hB - hA);
+  }
+  return hC + (1 - u) * (hB - hC) + (1 - v) * (hD - hC);
+}
+
+const truckYaw = Math.atan2(-TRUCKS_CONFIG.fleeDir.x, -TRUCKS_CONFIG.fleeDir.z);
+const convoySin = Math.sin(truckYaw);
+const convoyCos = Math.cos(truckYaw);
+
+export function sampleTruckPose(x: number, z: number, yaw?: number) {
+  const sinYaw = yaw === undefined ? convoySin : Math.sin(yaw);
+  const cosYaw = yaw === undefined ? convoyCos : Math.cos(yaw);
+  // The centered GLB puts the axles 2.58 m ahead and 2.29 m behind the hit center.
+  const wheel = (side: number, forward: number) =>
+    samplePoValleyGrid(x + side * cosYaw - forward * sinYaw, z - side * sinYaw - forward * cosYaw);
+  const fl = wheel(-1.1, 2.58);
+  const fr = wheel(1.1, 2.58);
+  const rl = wheel(-1.1, -2.29);
+  const rr = wheel(1.1, -2.29);
+  const grade = (fl + fr - rl - rr) / (2 * 4.87);
+  const pitch = Math.atan(grade);
+  const roll = Math.atan((fr + rr - fl - rl) * Math.cos(pitch) / (2 * 2.2));
+  return { y: (rl + rr) / 2 + grade * 2.29, pitch, roll };
 }

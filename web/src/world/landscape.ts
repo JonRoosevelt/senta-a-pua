@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { treeFloor } from './groundDetail.ts';
 import { applyValleyMist } from './valleyMist.ts';
 
 type Species = 'broadleaf' | 'poplar' | 'low-shrub' | 'turf-revetment' | 'dune-grass'
@@ -41,6 +42,9 @@ export function landscapeBatch(
           mesh.setMatrixAt(i, matrix);
           mesh.setColorAt(i, new THREE.Color().setScalar(0.72 + (i * 0.618 % 1) * 0.5));
         });
+        if (mesh.castShadow) {
+          group.add(treeFloor(mesh, height, species.startsWith('coastal') ? 'coast' : 'autumn', applyValleyMist));
+        }
         mesh.computeBoundingSphere();
         group.add(mesh);
         register?.(mesh);

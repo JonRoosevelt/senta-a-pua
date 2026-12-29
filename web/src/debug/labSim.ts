@@ -24,7 +24,7 @@ type Model = keyof typeof types;
 const cells = [
   ['Flight line', 0, 0, 48, 0, 'Propellers · gear demo · engine damage'],
   ['Convoy', 0, -50, 100, 12, 'Demo acceleration & braking · live damage'],
-  ['Structures', -350, 0, 51, 0, 'House and farmhouse · full models and winter LODs'],
+  ['Structures', -350, 0, 51, 0, 'House and LOD · winter farm · Piave farm'],
   ['Effects', 67, -16, 44, 5, 'Fire · smoke · debris · blast samples'],
   ['Gunnery', 120, -100, 122, 8, 'Live volleys · moving truck · bomb · flak'],
   ['Formation', -120, -230, 82, 0, 'Demo orbit · runtime wing slots'],
@@ -214,8 +214,17 @@ export class Experiment {
     if (name === 'Convoy') {
       const f = Math.max(0, Math.min(1, t / 2, (8 - t) / 2));
       s.speed = c.train.loco.destroyed ? 0 : TRAIN_CONFIG.speed * f;
-      c.train.loco.pos = v(!t ? -20 : c.train.loco.pos.x + s.speed * dt, 2, z - 6);
-      c.train.boxcars.forEach((car, i) => (car.pos = v(c.train.loco.pos.x - 16 - i * 11, 2, z - 6)));
+      const head = !t ? -20 : c.train.loco.pos.x + s.speed * dt;
+      for (const car of [c.train.loco, ...c.train.boxcars]) {
+        if (car.destroyed) continue;
+        const offset = car.kind === 'loco' ? 0 :
+          TRAIN_CONFIG.firstBoxcarOffset - TRAIN_CONFIG.locoCenterOffset + car.index * TRAIN_CONFIG.boxcarSpacing;
+        const pos = v(head - offset, 0.16, z - 6);
+        car.prevPos = t ? car.pos : { ...pos };
+        car.pos = pos;
+        car.s = car.prevS = 0;
+        car.headingRad = Math.PI / 2;
+      }
       c.trucks.forEach((truck, i) => {
         if (!truck.destroyed)
           truck.pos = v(!t ? 40 + i * 12 : truck.pos.x - TRUCKS_CONFIG.speed * f * dt, 0, z + 8);

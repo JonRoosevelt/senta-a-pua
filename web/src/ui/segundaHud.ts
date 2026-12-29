@@ -1,4 +1,5 @@
-import type { PerspectiveCamera } from 'three';
+import { Vector3, type PerspectiveCamera } from 'three';
+import { SEGUNDA_TRAIN, segundaCarPoseAt } from '../combat/segundaTrain.ts';
 import { WORLD_CONFIG } from '../core/config.ts';
 import {
   getControlHints,
@@ -10,7 +11,7 @@ import { RAD_TO_DEG, distVec3 } from '../core/math.ts';
 import type { GameState } from '../core/state.ts';
 import { FLIGHT_CONFIG, hudSpeedMph } from '../flight/config.ts';
 import { SEGUNDA_COPY, type SegundaSession } from '../mission/segundaSession.ts';
-import { formatDistance, touchControlRects, type HudOverlayData, type HudWaypoint } from './hudData.ts';
+import { formatDistance, touchControlRects, type HudLabelRect, type HudOverlayData, type HudWaypoint } from './hudData.ts';
 import { HUD_EDGE_PADDING_PX, projectGunSight, projectHudDirection, projectHudPoint } from './hudProjection.ts';
 
 const MARKER_COPY = {
@@ -52,6 +53,41 @@ const NOSE_CLEARANCE_PX = 50;
 const TOUCH_MARKER_CLEARANCE_PX = 14;
 const TOUCH_SIDE_INSET_PX = 44;
 
+function engineRects(
+  session: SegundaSession, camera: PerspectiveCamera, width: number, height: number,
+): HudLabelRect[] {
+  const rects: HudLabelRect[] = [];
+  const point = new Vector3();
+  const engine = SEGUNDA_TRAIN.cars[0];
+  const halfWidth = SEGUNDA_TRAIN.hitHalfWidth;
+  // R5 cab reaches 5.18 m above the rail.
+  const roof = 5.2;
+  camera.updateMatrixWorld();
+  for (const train of [session.train, session.westTrain]) {
+    if (train.departed && !train.identified) continue;
+    const pose = segundaCarPoseAt(engine, train.headS, 0, train.id);
+    const sin = Math.sin(pose.headingRad);
+    const cos = Math.cos(pose.headingRad);
+    const rect = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
+    for (const x of [-halfWidth, halfWidth]) {
+      for (const y of [0, roof]) {
+        for (const z of [-engine.halfLength, engine.halfLength]) {
+          point.set(pose.x + x * cos + z * sin, pose.y + y, pose.z - x * sin + z * cos).project(camera);
+          if (point.z < -1 || point.z > 1) continue;
+          const sx = (point.x + 1) * width / 2;
+          const sy = (1 - point.y) * height / 2;
+          rect.left = Math.min(rect.left, sx);
+          rect.right = Math.max(rect.right, sx);
+          rect.top = Math.min(rect.top, sy);
+          rect.bottom = Math.max(rect.bottom, sy);
+        }
+      }
+    }
+    if (rect.left < width && rect.right > 0 && rect.top < height && rect.bottom > 0) rects.push(rect);
+  }
+  return rects;
+}
+
 export function buildSegundaHudOverlay(
   state: GameState,
   session: SegundaSession,
@@ -78,6 +114,11 @@ export function buildSegundaHudOverlay(
   const gunSight = gunMode
     ? projectGunSight(session.gunAim, id => SIGHT_COPY[id] ?? 'VAGÃO', player, camera, width, height)
     : null;
+  const compactTouch = mode === 'touch' && width <= 960 && height <= 430 && width > height;
+  const lowEngine = gunMode && player.altitudeAgl < 40;
+  const engines = lowEngine || (compactTouch && (guidance?.kind === 'intercept' || guidance?.kind === 'braking'))
+    ? engineRects(session, camera, width, height)
+    : [];
   let waypoint: HudWaypoint | null = null;
   if (guidance) {
     const dx = guidance.pos.x - player.pos.x;
@@ -120,6 +161,15 @@ export function buildSegundaHudOverlay(
     if (control) {
       point.y = Math.max(HUD_EDGE_PADDING_PX, control.top - TOUCH_MARKER_CLEARANCE_PX);
       point.onScreen = false;
+    }
+    if (compactTouch && trackingTrain && !point.onScreen) {
+      for (const engine of engines) {
+        const clearance = TOUCH_MARKER_CLEARANCE_PX;
+        if (point.x >= engine.left - clearance && point.x <= engine.right + clearance &&
+            point.y <= engine.bottom + clearance) {
+          point.y = Math.max(HUD_EDGE_PADDING_PX, Math.min(point.y, engine.top - clearance));
+        }
+      }
     }
     waypoint = {
       ...point,
@@ -183,6 +233,7 @@ export function buildSegundaHudOverlay(
     task = { label, detail: evasion || bypass || result || [progress, formatDistance(waypoint.distanceM)].filter(Boolean).join(' · ') };
   }
   return {
+    segundaLowEngines: lowEngine ? engines : undefined,
     state: mission.state,
     stateLabel: mission.stateLabel,
     speedMph: Math.round(hudSpeedMph(player.speed)),

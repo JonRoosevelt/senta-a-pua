@@ -265,6 +265,122 @@ it('keeps the shifted 844 × 390 Piave range clear of a hidden sight and ignores
   }
 });
 
+it('keeps the compact Piave range visible through the native Flak warning with MANETE held', () => {
+  const w = 640, h = 320;
+  const sideInset = 44, bottomInset = 21;
+  const { state, overlay } = makeApproach('TARGET_RUN', w, h);
+  const target = overlay.target = {
+    ...overlay.target!, onScreen: true, labelHidden: false, labelTopOffset: -40,
+  };
+  const sight = overlay.gunSight = {
+    ...overlay.gunSight!, id: 'flak:flak_south', label: 'FLAK', onScreen: true, aligned: false,
+  };
+  overlay.gunMode = true;
+  overlay.aimLock = null;
+  overlay.bombSight = null;
+  const otherFlak = { id: 'flak:flak_east', kind: 'flak' as const, label: 'FLAK 2',
+    onScreen: true, locked: false, distanceM: 900, x: 0, y: 0 };
+  overlay.flakMarkers = [{ ...otherFlak, id: sight.id }, otherFlak];
+
+  const root = document.createElement('div');
+  const touchRoot = document.createElement('div');
+  document.body.append(root, touchRoot);
+  document.body.classList.add('is-touch');
+  const viewport = [
+    vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(w),
+    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(h),
+  ];
+  const touch = new TouchControls(touchRoot, {
+    base: { sample: createFlightInput },
+    getThrottle: () => 0.75,
+    getOnGround: () => false,
+  });
+  try {
+    touch.setVisible(true);
+    const hud = new HudShell(root);
+    const render = buildWorldRenderState(state, 1);
+    const marker = root.querySelector('.hud-target')!;
+    const label = root.querySelector<HTMLElement>('.hud-target-label')!;
+    const throttle = touchRoot.querySelector('.touch-throttle')!;
+    const lever = new DOMRect(w - sideInset - 162, h - bottomInset - 125, 64, 124);
+    const stick = new DOMRect(sideInset, h - bottomInset - 124, 124, 124);
+    const fire = new DOMRect(w - sideInset - 78, h - bottomInset - 153, 78, 78);
+    const bomb = new DOMRect(w - sideInset - 69, h - bottomInset - 61, 60, 60);
+    const controls = [lever, stick, fire, bomb];
+    for (const [selector, rect] of [
+      ['.touch-throttle', lever], ['.touch-stick', stick], ['.touch-btn--fire', fire], ['.touch-btn--bomb', bomb],
+    ] as const) {
+      vi.spyOn(touchRoot.querySelector(selector)!, 'getBoundingClientRect').mockReturnValue(rect);
+    }
+    const radio = new DOMRect(182.1796875, 10, 275.640625, 23.21875);
+    const flakWarning = new DOMRect(275.6171875, 86.390625, 88.765625, 30);
+    const compass = new DOMRect(sideInset, 10, 190, 44);
+    const task = new DOMRect(sideInset, 52, 248, 31);
+    const flight = new DOMRect(223, h - bottomInset - 35, 194, 35);
+    const reticle = new DOMRect(298, 139, 44, 42);
+    const ring = () => new DOMRect(sight.x - 9, sight.y - 9, 18, 18);
+    const gunLabel = () => new DOMRect(sight.x - 17.203125, sight.y + 14, 34.40625, 15);
+    const otherBox = () => new DOMRect(otherFlak.x - 11, otherFlak.y - 11, 22, 22);
+    for (const [selector, rect] of [
+      ['.hud-radio', () => radio], ['.hud-warning--flak', () => flakWarning],
+      ['.hud-compass', () => compass], ['.hud-state', () => task], ['.hud-flight', () => flight],
+      ['.hud-gun-sight-ring', ring], ['.hud-gun-sight-label', gunLabel], ['.hud-flak-bracket-box', otherBox],
+    ] as const) {
+      vi.spyOn(root.querySelector(selector)!, 'getBoundingClientRect').mockImplementation(rect);
+    }
+    vi.spyOn(label, 'getBoundingClientRect').mockImplementation(() => {
+      const [dx = 0, dy = 0] = label.style.translate.split(' ').map(value => Number.parseFloat(value) || 0);
+      return new DOMRect(Math.round(target.x * 2) / 2 - 76.0703125 + dx,
+        Math.round(target.y * 2) / 2 + target.labelTopOffset + dy, 152.140625, 15);
+    });
+
+    const pointer = { pointerId: 3, pointerType: 'touch', clientX: lever.left + 32, bubbles: true };
+    throttle.dispatchEvent(new PointerEvent('pointerdown', { ...pointer, clientY: lever.top + lever.height * 0.25 }));
+    throttle.dispatchEvent(new PointerEvent('pointermove', { ...pointer, clientY: lever.top + lever.height * 0.1875 }));
+
+    // Bruno's native-offset-frames.json, frames 123, 124, 180, 181, 211 and 212.
+    for (const [x, y, distanceM, gunX, gunY, flakX, flakY, caption, warning] of [
+      [250.0433, 189.1733, 930.8262, 286, 210, 215.5, 188, true, false],
+      [249.9689, 189.2065, 928.9365, 286, 210.5, 215.5, 188, true, true],
+      [245.9964, 191.183, 881.8851, 283, 214, 210.5, 189.5, true, true],
+      [245.9139, 191.2263, 880.9477, 283, 214, 210.5, 189.5, false, true],
+      [244.0158, 192.6697, 856.623, 282, 216.5, 208.5, 190.5, false, true],
+      [243.9415, 192.0237, 855.6893, 281.5, 216, 208, 190, false, false],
+    ] as const) {
+      Object.assign(target, { x, y, distanceM });
+      Object.assign(sight, { x: gunX, y: gunY });
+      Object.assign(otherFlak, { x: flakX, y: flakY });
+      overlay.radio = caption ? { ...RADIO_LINES.targetRun, remainingSec: 0.4 } : null;
+      overlay.flakWarning = warning;
+      expect(touch.sample(1 / 60).throttleDelta).toBeGreaterThan(0);
+      hud.update(render, overlay);
+      expect(root.querySelector('.hud-radio.is-visible') !== null).toBe(caption);
+      expect(root.querySelector('.hud-warning--flak.is-visible') !== null).toBe(warning);
+      expect(root.querySelector('.hud-gun-sight.is-visible .hud-gun-sight-label')?.textContent).toBe('FLAK');
+      expect(root.querySelectorAll('.hud-flak-bracket.is-visible')).toHaveLength(1);
+      expect(marker.matches('.is-visible.is-onscreen')).toBe(true);
+      expect(marker.matches('.is-under-prompt, .is-under-controls, .is-label-suppressed')).toBe(false);
+      expect(label.textContent).toBe(`PONTE PIAVE · ${formatDistance(distanceM)}`);
+      const range = label.getBoundingClientRect();
+      const chrome = [compass, task, flight, reticle, ring(), gunLabel(), otherBox(),
+        new DOMRect(x - 15, y - 15, 30, 30), ...(caption ? [radio] : []), ...(warning ? [flakWarning] : [])];
+      expect(chrome.some(rect => labelRectsOverlap(range, rect, 4))).toBe(false);
+      expect(controls.some(rect => labelRectsOverlap(range, rect))).toBe(false);
+      expect(range.left).toBeGreaterThanOrEqual(sideInset);
+      expect(range.right).toBeLessThanOrEqual(w - sideInset);
+      expect(range.bottom).toBeLessThanOrEqual(h - bottomInset);
+      if (!warning) expect((range.left + range.right) / 2).toBe(Math.round(x * 2) / 2);
+    }
+    throttle.dispatchEvent(new PointerEvent('pointerup', pointer));
+  } finally {
+    touch.dispose();
+    viewport.forEach(spy => spy.mockRestore());
+    document.body.classList.remove('is-touch');
+    root.remove();
+    touchRoot.remove();
+  }
+});
+
 it.each([
   { width: 844, height: 390 },
   { width: 1280, height: 720 },

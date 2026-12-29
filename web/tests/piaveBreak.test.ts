@@ -12,7 +12,8 @@ it('cuts both rails and the proxy, then filters late spans in both passes and re
   let load!: () => void;
   let pack!: ReturnType<typeof preparePiaveBatch>;
   let spans!: THREE.InstancedMesh;
-  loader.loadInstancedAsset = async (_, transforms, parent, _fallback, options) => {
+  loader.loadInstancedAsset = async (id, transforms, parent, _fallback, options) => {
+    expect(id).toBe('piave-railway-bridge');
     load = () => {
       spans = new THREE.InstancedMesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial(), transforms.length);
       transforms.forEach(({ pos }, i) => spans.setMatrixAt(i, new THREE.Matrix4().makeTranslation(0, 0, pos.z)));
@@ -31,8 +32,10 @@ it('cuts both rails and the proxy, then filters late spans in both passes and re
   const camera = new THREE.PerspectiveCamera();
   const combat = createCombatState();
   const piers = group.getObjectByName('piave_bridge_piers') as THREE.InstancedMesh;
+  expect(piers.castShadow && piers.receiveShadow).toBe(true);
   const proxy = piers.parent!.children[1]!;
   const rails = (group.getObjectByName('railway_steel_rails') as THREE.Mesh).geometry;
+  const sleepers = group.getObjectByName('railway_sleepers') as THREE.InstancedMesh;
   const position = rails.getAttribute('position');
   const matrix = new THREE.Matrix4();
   const all = new THREE.Frustum();
@@ -50,13 +53,47 @@ it('cuts both rails and the proxy, then filters late spans in both passes and re
       }
       const zs = Array.from({ length: Math.min(position.count, rails.drawRange.count) }, (_, i) => position.getZ(i));
       expect(zs.some(z => z > 2370 && z < 2530)).toBe(!down);
-      for (const z of [2370, 2530]) expect(zs.filter(v => v === z)).toHaveLength(down ? 6 : 12);
+      const supported: number[] = [];
+      for (const side of [-1, 1]) {
+        const tipped = down && combat.pillars[side < 0 ? 0 : 2]!.destroyed;
+        if (!tipped) supported.push(side * 120);
+        const end = 2450 + side * 80;
+        expect(zs.filter(v => v === end)).toHaveLength(tipped ? 0 : down ? 6 : 12);
+        const closest = zs.findIndex(z => Math.abs(z - end) < 3);
+        expect(closest).toBeGreaterThanOrEqual(0);
+        if (tipped) expect(position.getY(closest)).toBeLessThan(0);
+        else expect(position.getY(closest)).toBeCloseTo(15.29);
+      }
+      const ties = Array.from({ length: sleepers.count }, (_, i) => {
+        sleepers.getMatrixAt(i, matrix);
+        const z = matrix.elements[14]!;
+        if (Math.abs(Math.abs(z - 2450) - 85) < 3) {
+          const tipped = down && combat.pillars[z < 2450 ? 0 : 2]!.destroyed;
+          if (tipped) expect(matrix.elements[13]).toBeLessThan(0);
+          else expect(matrix.elements[13]).toBeCloseTo(15.185);
+        }
+        return z;
+      });
+      expect(ties.some(z => z > 2370 && z < 2530)).toBe(!down);
+      for (const z of [2330, 2570]) expect(ties.some(tie => Math.abs(tie - z) < 2)).toBe(true);
       if (!loaded) {
         expect(proxy.children.map(m => (m as THREE.InstancedMesh).count)).toEqual(down ? [2, 78] : [3, 156]);
       } else {
         expect(proxy.parent).toBeNull();
+        const wrecks = group.getObjectByName('piave_sunken_spans') as THREE.InstancedMesh;
+        expect(wrecks.visible).toBe(down);
+        expect(wrecks.count).toBe(4 - supported.length);
+        for (let i = 2; i < wrecks.count; i++) {
+          wrecks.getMatrixAt(i, matrix);
+          const side = Math.sign(matrix.elements[14]!);
+          expect(supported).not.toContain(side * 120);
+          const inner = new THREE.Vector3(0, 15.08, -40 * side).applyMatrix4(matrix);
+          const bank = new THREE.Vector3(0, 15.08, 40 * side).applyMatrix4(matrix);
+          expect(inner.y).toBeLessThan(0);
+          expect(bank.y).toBeCloseTo(15.08);
+        }
         pack(all, all);
-        const expected = down ? [-120, 120] : [-120, -40, 40, 120];
+        const expected = down ? supported : [-120, -40, 40, 120];
         expect(Array.from({ length: spans.count }, (_, i) => {
           spans.getMatrixAt(i, matrix);
           return matrix.elements[14];

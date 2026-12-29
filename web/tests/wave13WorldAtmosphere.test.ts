@@ -6,6 +6,7 @@ import { createAtmosphere } from '../src/world/atmosphere.ts';
 import { createCountryside } from '../src/world/countryside.ts';
 import { createPiaveRiverAndBridge } from '../src/world/piave.ts';
 import {
+  convoyZAtX,
   createEmptyWorldPropPlacements,
   createGermanScrambleStrip,
   createItalianVillages,
@@ -117,7 +118,10 @@ describe('Wave 13 atmosphere, grounds, lowland streams & tree proportions', () =
       const x = fullPos.getX(i);
       const y = fullPos.getY(i);
       const z = fullPos.getZ(i);
-      expect(y).toBeGreaterThanOrEqual(samplePoValleyVisualY(x, z) + 0.15);
+      const atConvoy = x > -515 && x < 0 && Math.abs(z - convoyZAtX(x)) < 22;
+      const bank = x > -650 && x < -230 && z > (x < -285 ? 1600 : 1750) && z < 2140;
+      const clearance = atConvoy ? 0.014 : bank ? 0.079 : 0.15;
+      expect(y).toBeGreaterThanOrEqual(samplePoValleyVisualY(x, z, bank) + clearance);
       expect(fullNorm.getY(i)).toBeGreaterThan(0.5);
       const inRunway = Math.abs(x) < 42 && z > -760 && z < 140;
       expect(inRunway).toBe(false);

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 
 const retired = new Set(readFileSync('retired-assets.txt', 'utf8').trim().split(/\r?\n/));
-assert.equal(retired.size, 62);
+assert.equal(retired.size, 61);
 for (const path of retired) {
   assert(existsSync('public/' + path), path);
   assert(!existsSync('dist/' + path), path);
@@ -11,8 +11,11 @@ assert(retired.has('audio/briefing/intro_01.mp3'));
 assert(existsSync('dist/audio/suzzara/intro_01.mp3'));
 const manifest = 'assets/manifest.json';
 const expected = JSON.parse(readFileSync('public/' + manifest, 'utf8'));
-assert(expected.assets['winter-church-lod']);
-delete expected.assets['winter-church-lod'];
+for (const id of ['house01', 'farmhouse', 'winter-house-lod', 'winter-church-lod', 'church', 'church01', 'village_building', 'steam_train', 'boxcar',
+  'open_wagon', 'light_gun', 'railway_bridge']) {
+  assert(!expected.assets[id], id);
+  for (const root of ['public', 'dist', 'dist-qa']) assert(!existsSync(root + '/assets/' + id + '.glb'), id);
+}
 assert.deepEqual(JSON.parse(readFileSync('dist/' + manifest, 'utf8')), expected);
 for (const { url } of Object.values(expected.assets)) {
   assert(statSync('dist/' + url).isFile(), url);

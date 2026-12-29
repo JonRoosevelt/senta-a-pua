@@ -1,4 +1,3 @@
-assets/winter-church-lod.glb
 audio/briefing/intro_01.mp3
 audio/briefing/intro_02.mp3
 audio/briefing/intro_03.mp3

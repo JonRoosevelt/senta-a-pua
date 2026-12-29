@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { TARGETS_CONFIG } from '../src/combat/config.ts';
 import { railXAtZ, railYAtZ } from '../src/combat/railPath.ts';
 import { WORLD_CONFIG } from '../src/core/config.ts';
@@ -204,11 +205,38 @@ describe('Wave 10 Veneto terrain relief, clearance & draw-call budgets', () => {
     roads.geometry.dispose();
   });
 
-  it('preserves foliage draw-call budgets (+0 DC) with selective cypress ratio', () => {
-    const foliage = createAutumnFoliage();
+  it('shares one extra poplar batch across village roads and the Piave banks', async () => {
+    const spec = 'node:fs';
+    const fs = await import(/* @vite-ignore */ spec) as { readFileSync(path: URL): Uint8Array };
+    const bytes = fs.readFileSync(new URL('../public/assets/wave25/poplar.glb', import.meta.url));
+    const asset = await new GLTFLoader().parseAsync(new Uint8Array(bytes).buffer, '');
+    const load = vi.spyOn(GLTFLoader.prototype, 'loadAsync').mockResolvedValue(asset);
+    vi.stubGlobal('document', { baseURI: 'https://example.test/' });
+    let foliage: THREE.Group;
+    try {
+      foliage = createAutumnFoliage();
+      await Promise.resolve();
+      expect(load).toHaveBeenCalledExactlyOnceWith('https://example.test/assets/wave25/poplar.glb');
+    } finally {
+      vi.unstubAllGlobals();
+      load.mockRestore();
+    }
     const instanced = foliage.children.filter((c) => c instanceof THREE.InstancedMesh);
-    expect(instanced.length).toBe(3);
+    expect(instanced.length).toBe(4);
+    const poplars = foliage.getObjectByName('grove-poplar') as THREE.InstancedMesh;
+    expect(poplars.castShadow).toBe(true);
+    expect(poplars.receiveShadow).toBe(true);
 
+    const litter = foliage.getObjectByName('grove-poplar-litter') as THREE.Mesh;
+    const grass = foliage.getObjectByName('grove-poplar-grass') as THREE.Mesh;
+    expect(grass.geometry.getAttribute('position').count).toBeGreaterThan(0);
+    const rim = litter.geometry.getAttribute('position');
+    const normals = litter.geometry.getAttribute('normal');
+    expect(rim.count).toBeGreaterThan(0);
+    for (let i = 0; i < rim.count; i++) {
+      expect(normals.getY(i)).toBeGreaterThan(0.5);
+      expect(rim.getY(i)).toBeGreaterThan(samplePoValleyVisualY(rim.getX(i), rim.getZ(i), true));
+    }
     const trunks = instanced[0] as THREE.InstancedMesh;
     const cypress = instanced[2] as THREE.InstancedMesh;
     expect(cypress.count).toBeGreaterThan(20);
@@ -218,6 +246,22 @@ describe('Wave 10 Veneto terrain relief, clearance & draw-call budgets', () => {
       trunks.getMatrixAt(i, matrix);
       return new THREE.Vector3().setFromMatrixPosition(matrix);
     });
+    const avenue = Array.from({ length: poplars.count }, (_, i) => {
+      poplars.getMatrixAt(i, matrix);
+      const root = new THREE.Vector3().setFromMatrixPosition(matrix);
+      const positions = poplars.geometry.getAttribute('position');
+      for (let j = 0; j < positions.count; j++) {
+        if (positions.getY(j) !== 0) continue;
+        const foot = new THREE.Vector3().fromBufferAttribute(positions, j).applyMatrix4(matrix);
+        expect(foot.y).toBeLessThan(samplePoValleyVisualY(foot.x, foot.z, true));
+      }
+      return root;
+    });
+    expect(avenue.some(p => Math.abs(p.x) < 500 && Math.abs(p.z - getPiaveCenterZ(p.x)) < 225)).toBe(true);
+    const villageEntry = ({ x, z }: THREE.Vector3) => x > -225 && x < -195 && z >= 780 && z <= 890;
+    expect(avenue.filter(villageEntry).length).toBeGreaterThan(5);
+    expect(trees.some(villageEntry)).toBe(false);
+    trees.push(...avenue);
     for (const [x0, x1, z0, z1] of [
       [-225, -170, 590, 890], [-215, -185, 990, 1310], [-210, -160, 1800, 2090],
       [295, 470, 2730, 2780], [-330, -150, 2680, 2740],
@@ -237,6 +281,6 @@ describe('Wave 10 Veneto terrain relief, clearance & draw-call budgets', () => {
 
     const countryside = createCountryside();
     const countryMeshes = countryside.children.filter((c) => c instanceof THREE.Mesh);
-    expect(countryMeshes.length).toBe(3);
+    expect(countryMeshes.map(mesh => mesh.name)).toEqual(['countryside_flora_vineyards', 'countryside_road_props']);
   });
 });

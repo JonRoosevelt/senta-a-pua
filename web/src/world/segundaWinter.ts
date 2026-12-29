@@ -6,7 +6,14 @@ export function winterCrown(spreading: boolean) {
   const colors: number[] = [];
   const rng = createRng(spreading ? 391 : 727);
   const vertices: number[] = [];
+  const boughs: number[] = [];
   function limb(a: THREE.Vector3, b: THREE.Vector3, base: number, tip: number) {
+    // At 3 m per texel, crossed tapers carry the trunk and main forks without rasterizing every twig.
+    if (base >= 0.009) {
+      const r = base * 2.4;
+      boughs.push(a.x - r, a.y, a.z, a.x + r, a.y, a.z, b.x, b.y, b.z,
+        a.x, a.y, a.z - r, a.x, a.y, a.z + r, b.x, b.y, b.z);
+    }
     const axis = b.clone().sub(a).normalize();
     const radial = new THREE.Vector3(axis.y, -axis.x, 0).normalize();
     const ring = (p: THREE.Vector3, r: number) => p.clone().addScaledVector(radial, r).toArray();
@@ -19,7 +26,9 @@ export function winterCrown(spreading: boolean) {
   }
   const stem = (y: number) => new THREE.Vector3(y * 0.06, y, -y * 0.04);
   limb(stem(0), stem(0.94), 0.032, 0.003);
-  const leaves = new THREE.OctahedronGeometry(1).getAttribute('position');
+  const leaves = new THREE.TetrahedronGeometry(1).getAttribute('position');
+  const autumn = createRng(spreading ? 252 : 709);
+  const point = new THREE.Vector3();
   for (let i = 0; i < 10; i++) {
     const angle = 2.4 * i + rng.range(-0.45, 0.45);
     const y = (spreading ? 0.19 : 0.29) + i * 0.058;
@@ -34,23 +43,58 @@ export function winterCrown(spreading: boolean) {
       limb(bend, tip, 0.009, 0.001);
       const twig = bend.clone().lerp(tip, rng.range(0.25, 0.72));
       limb(twig, branch(twig, yaw + side * 1.5, 0.09, rng.range(0.02, 0.12)), 0.005, 0.001);
-      const fork = tip.clone().lerp(bend, 0.24);
-      limb(fork, branch(fork, yaw - side, 0.075, 0.083), 0.004, 0.0007);
+      if (side > 0 || i % 3 === 0) {
+        const fork = tip.clone().lerp(bend, 0.24);
+        limb(fork, branch(fork, yaw - side, 0.075, 0.083), 0.004, 0.0007);
+      }
       if (rng.next() < 0.43) {
         while (colors.length < vertices.length) colors.push(1, 1, 1);
-        const size = rng.range(0.033, 0.084);
-        for (let j = 0; j < leaves.count; j++) {
-          vertices.push(tip.x + leaves.getX(j) * size * 1.22, tip.y + (leaves.getY(j) + leaves.getX(j) * 0.38) * size,
-            tip.z + leaves.getZ(j) * size);
-          colors.push(2.85, 1.88, 0.9);
+        const size = rng.range(0.026, 0.062);
+        for (const lobe of [0, 1]) {
+          const center = tip.clone().lerp(bend, lobe * autumn.range(0.12, 0.32));
+          const turn = new THREE.Euler(autumn.range(-1, 1), yaw, autumn.range(-1.3, 1.3));
+          const radius = size * (lobe ? 0.68 : 1);
+          const shade = autumn.range(0.66, 1.18);
+          for (let j = 0; j < leaves.count; j++) {
+            point.fromBufferAttribute(leaves, j).multiplyScalar(radius);
+            point.x *= 1.5;
+            point.y *= 0.65;
+            point.applyEuler(turn).add(center);
+            vertices.push(point.x, point.y, point.z);
+            colors.push(2.85 * shade, 1.88 * shade, 0.9 * shade);
+          }
         }
       }
     }
   }
   while (colors.length < vertices.length) colors.push(1, 1, 1);
   const geometry = new THREE.BufferGeometry();
+  geometry.userData.winterBoughs = new THREE.Float32BufferAttribute(boughs, 3);
   geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
+export function vergeGrass() {
+  const rng = createRng(1209);
+  const vertices: number[] = [], colors: number[] = [];
+  for (let i = 0; i < 16; i++) {
+    const angle = i * 2.4;
+    const dx = Math.cos(angle), dz = Math.sin(angle);
+    const r = rng.range(0.04, 0.35), w = rng.range(0.009, 0.022);
+    const h = rng.range(0.42, 1.06) - r * 0.3;
+    const blade = (spread: number, y: number, edge: number) => {
+      vertices.push(dx * spread - dz * w * edge + y * y * 0.09, h * y, dz * spread + dx * w * edge);
+      colors.push(0.24 + y, 0.29 + y, 0.22 + y * 0.84);
+    };
+    blade(r, 0, -1); blade(r, 0, 1); blade(r * 1.1, 0.56, 0.62);
+    blade(r, 0, -1); blade(r * 1.1, 0.56, 0.62); blade(r * 1.1, 0.56, -0.62);
+    blade(r * 1.1, 0.56, -0.62); blade(r * 1.1, 0.56, 0.62); blade(r * 1.48, 1, 0);
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   geometry.computeVertexNormals();
   return geometry;
 }
@@ -74,7 +118,7 @@ export function winterWater(material: THREE.MeshStandardMaterial) {
   material.metalness = 0.08;
   const compile = material.onBeforeCompile;
   const key = material.customProgramCacheKey();
-  material.customProgramCacheKey = () => key + '|winter-water-v2';
+  material.customProgramCacheKey = () => key + '|winter-water-v3';
   material.onBeforeCompile = (shader, renderer) => {
     compile.call(material, shader, renderer);
     shader.uniforms.uWinterSun = SHARED_HORIZON_SUN_DIR;
@@ -103,12 +147,16 @@ export function winterWater(material: THREE.MeshStandardMaterial) {
       #ifdef USE_FOG
         vec3 ray = normalize(vMistWorldPos - cameraPosition);
         vec3 mirror = reflect(ray, slope);
-        vec3 sky = mix(pow(fogColor, vec3(2.2)), vec3(0.26, 0.47, 0.79), smoothstep(0.0, 0.58, mirror.y));
+        vec3 sky = mix(pow(fogColor, vec3(2.2)), vec3(0.14, 0.32, 0.58), smoothstep(0.0, 0.58, mirror.y));
         float glare = max(dot(mirror, uWinterSun), 0.0);
         float shade = smoothstep(0.038, 0.14, diffuseColor.b);
+        #ifdef WINTER_GROUND
+          glare *= 0.75 + 0.25 * winterSunlight;
+          sky *= mix(vec3(0.46, 0.57, 0.72), vec3(1.0), winterSunlight);
+        #endif
         float fresnel = pow(1.0 - clamp(dot(-ray, slope), 0.0, 1.0), 3.0);
         outgoingLight = mix(outgoingLight, sky, shade * (0.32 + 0.57 * fresnel));
-        outgoingLight += vec3(1.0, 0.77, 0.43) * shade * (0.52 * pow(glare, 16.0) + 3.2 * pow(glare, 145.0));
+        outgoingLight += vec3(1.0, 0.77, 0.43) * shade * (0.29 * pow(glare, 16.0) + 1.65 * pow(glare, 145.0));
       #endif
       #include <opaque_fragment>
     `);

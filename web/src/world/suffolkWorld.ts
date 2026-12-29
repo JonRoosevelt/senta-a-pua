@@ -1,6 +1,7 @@
 import { SUFFOLK_CONFIG } from '../mission/suffolkConfig.ts';
 import { SimplexNoise } from 'three/examples/jsm/math/SimplexNoise.js';
 import { preparePiaveBatch } from './piaveStatic.ts';
+import { groundDetailMap } from './groundDetail.ts';
 import { landscapeBatch } from './landscape.ts';
 import * as THREE from 'three';
 import { applyRunwayPaint, type MarkingRect } from './runwayPaint.ts';
@@ -154,6 +155,8 @@ function pushColoredBox(
   target.push(colorGeo(box, hex));
 }
 
+const woodlandOrigin = new THREE.Vector2(-768, 384);
+const woodlandStep = 2;
 const meadow = new SimplexNoise({ random: seededRand(1944) });
 
 function pineCover(x: number, z: number, y: number): number {
@@ -163,7 +166,7 @@ function pineCover(x: number, z: number, y: number): number {
   return THREE.MathUtils.smoothstep(canopy + Math.min(y / 48, 0.46), -0.57, 0.82);
 }
 
-function createSuffolkTerrain(): THREE.Mesh {
+function createSuffolkTerrain(woodland: THREE.DataTexture): THREE.Mesh {
   const columns = SUFFOLK_COAST_COLUMNS + SUFFOLK_INLAND_COLUMNS;
   const rows = SUFFOLK_TERRAIN_SEGMENTS + 2 * SUFFOLK_FAR_ROWS;
   const geo = new THREE.PlaneGeometry(1, 1, columns, rows);
@@ -172,7 +175,7 @@ function createSuffolkTerrain(): THREE.Mesh {
   const cSand = new THREE.Color(0xe5c898);
   const cBeach = new THREE.Color(0xffe6b9);
   const cStraw = new THREE.Color(0xc7aa60);
-  const cRange = new THREE.Color(0xaaa9a1);
+  const terrainMix = geo.getAttribute('uv');
   const rowZ = SUFFOLK_CONFIG.gunneryTargets[0]!.z;
   const cScrub = new THREE.Color(0x67944c);
   const cPineFloor = new THREE.Color(0x294729);
@@ -202,20 +205,22 @@ function createSuffolkTerrain(): THREE.Mesh {
     tmp.lerp(cHeather, cover).lerp(cPineFloor, cover * cover * 0.94);
     tmp.lerp(cStraw, (1 - THREE.MathUtils.smoothstep(apron, 0.72, 1.22)) * (0.46 + dry * 0.36));
 
-    tmp.lerp(cStraw, 0.86 * (1 - THREE.MathUtils.smoothstep(suffolkFarmDistance(x, z), 26, 66 + dry * 33)));
+    const farmDistance = suffolkFarmDistance(x, z);
+    tmp.lerp(cStraw, 0.86 * (1 - THREE.MathUtils.smoothstep(farmDistance, 26, 66 + dry * 33)));
 
     if (edge < 56) {
-      const behind = THREE.MathUtils.smoothstep(z - rowZ, 0, 18)
-        * (1 - THREE.MathUtils.smoothstep(z - rowZ, 65, 155));
       tmp.lerp(cStraw, 1 - THREE.MathUtils.smoothstep(edge, 0, 56));
       tmp.lerp(cOchre, THREE.MathUtils.smoothstep(y, 0, 6) * (1 - THREE.MathUtils.smoothstep(edge, 0, 28)));
       tmp.lerp(cSand, (1 - THREE.MathUtils.smoothstep(edge, -62, 4)) * (0.68 + dry * 0.32));
-      tmp.lerp(cRange, behind * (1 - THREE.MathUtils.smoothstep(Math.abs(x), 94, 148)));
     }
     tmp.lerp(cStraw, 1 - THREE.MathUtils.smoothstep(inland, 52, 94 + dry * 48));
     tmp.lerp(cSand, 1 - THREE.MathUtils.smoothstep(inland, 26, 54 + dry * 33));
     tmp.lerp(cBeach, 1 - THREE.MathUtils.smoothstep(inland, 5, 37));
     tmp.lerp(cSeabed, 1 - THREE.MathUtils.smoothstep(inland, -18, 0));
+    const soil = 1 - THREE.MathUtils.smoothstep(Math.min(edge, inland - 76), -36, 6);
+    const forest = cover * THREE.MathUtils.smoothstep(farmDistance, 42, 105)
+      * THREE.MathUtils.smoothstep(apron, 0.78, 1.25);
+    terrainMix.setXY(i, forest, soil);
     tmp.toArray(colors, i * 3);
   }
 
@@ -227,7 +232,50 @@ function createSuffolkTerrain(): THREE.Mesh {
     roughness: 0.92,
     metalness: 0.0,
   });
+  mat.map = groundDetailMap(seededRand(194408));
   applyValleyMist(mat);
+  const compile = mat.onBeforeCompile;
+  const key = mat.customProgramCacheKey();
+  mat.addEventListener('dispose', () => woodland.dispose());
+  mat.customProgramCacheKey = () => key + '|suffolk-ground-v3';
+  mat.onBeforeCompile = (shader, renderer) => {
+    compile.call(mat, shader, renderer);
+    shader.uniforms.uWoodland = { value: woodland };
+    shader.uniforms.uWoodlandOrigin = { value: woodlandOrigin };
+    shader.uniforms.uTargetRow = { value: rowZ };
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float uTargetRow; uniform sampler2D uWoodland; uniform vec2 uWoodlandOrigin;')
+      .replace('#include <map_fragment>', '')
+      .replace('#include <color_fragment>', `
+        #include <color_fragment>
+        vec2 ground = vMistWorldPos.xz;
+        float reach = length(cameraPosition - vMistWorldPos);
+        vec4 field = texture2D(map, mat2(0.8, 0.6, -0.6, 0.8) * ground / 147.0) - 0.5;
+        vec4 grain = texture2D(map, (ground + field.aa * 1.6) / 32.0) - 0.5;
+        float soil = vMapUv.y;
+        float needles = vMapUv.x * (1.0 - soil);
+        float fine = mix(mix(grain.r, grain.b, needles), grain.g, soil);
+        float wear = field.a + grain.a * 0.54;
+        float closeUp = 1.0 - smoothstep(85.0, 430.0, reach);
+        float patches = 1.0 - smoothstep(320.0, 960.0, reach);
+        float across = abs(ground.x);
+        float along = ground.y - uTargetRow;
+        float strip = max(across - 97.0, abs(along - 49.0) - 40.0);
+        float gravel = 1.0 - smoothstep(-6.0, 6.0, strip + wear * 19.0);
+        float shoulder = 1.0 - smoothstep(1.0, 17.0, abs(across - 107.0 + field.a * 15.0));
+        shoulder *= 1.0 - smoothstep(240.0, 355.0, abs(along - 90.0));
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.39, 0.38, 0.32), gravel * 0.84);
+        diffuseColor.rgb *= 1.0 - shoulder * clamp(0.12 + wear * 0.41, 0.0, 0.26);
+        vec3 tint = mix(vec3(0.68, 0.42, 0.14), vec3(0.26, 0.32, 0.39), soil);
+        tint += needles * vec3(0.35, 0.06, -0.08);
+        vec2 groveUv = (ground - uWoodlandOrigin + 6.0 * grain.ra + 8.0 * field.ba)
+          / (vec2(textureSize(uWoodland, 0)) * ${woodlandStep.toFixed(1)});
+        float grove = texture2D(uWoodland, groveUv).r;
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.013, 0.034, 0.008), smoothstep(0.46, 0.72, grove));
+        diffuseColor.rgb *= 1.0 + patches * wear * tint
+          + closeUp * (fine * 0.86 + field.r * 0.27 + grain.a * 0.28);
+      `);
+  };
 
   const mesh = new THREE.Mesh(geo, mat);
   mesh.name = 'suffolk_coastal_terrain';
@@ -548,17 +596,18 @@ function createSuffolkPineBarrens(): {
   let northRangeWoods = 0;
   let coastalScrub = 0;
 
-  for (let attempt = 0; attempt < 11000 && transforms.length < 2104; attempt++) {
+  for (let attempt = 0; attempt < 11000 && transforms.length < 1460; attempt++) {
     const roll = rand();
     const zone = roll < 0.26 ? 'west' : roll < 0.41 ? 'coast' : 'north';
-    const z = zone === 'north' ? 2230 + rand() * 4350 : -750 + rand() * 3150;
+    const z = zone === 'north' ? 2230 + rand() * 4350
+      : zone === 'coast' ? 3960 + rand() * 1850 : -750 + rand() * 3150;
     const x = zone === 'west' ? -990 + rand() * 820
       : zone === 'coast' ? 76 + rand() * 236
       : rand() < 0.38 ? 125 + rand() * 192 : -680 + rand() * 570;
+    if (z < 3920 && x > -460) continue;
     if (x > shoreX(z) - 78 || suffolkRangeEdge(x, z) < 21) continue;
     if (z > 3650 && Math.abs(x) < 110 + 55 * (1 + Math.sin(z * 0.008 + x * 0.005))) continue;
-    if (z < 355 && x > -202 && x < 82) continue;
-    if (suffolkFarmDistance(x, z) < 42) continue;
+    if (suffolkFarmDistance(x, z) < 105) continue;
     const y = sampleSuffolkVisualY(x, z);
     if (y < 0.05 || rand() > 0.06 + 0.94 * pineCover(x, z, y) ** 2) continue;
 
@@ -675,15 +724,42 @@ function createHayStooks(): THREE.InstancedMesh {
   return stooks;
 }
 
-function dressCoast(group: THREE.Group, register: (mesh: THREE.InstancedMesh) => void): void {
+export function fitsSuffolkCanopy(x: number, z: number, scale: number): boolean {
+  // The GLB half-extents are 19.18 by 6.70 m. The diagonal covers every yaw.
+  const radius = 20.4 * scale;
+  if (z - radius < 440 || (z + radius > 3650 && Math.abs(x) < 110 + radius)) return false;
+  if (x > shoreX(z) - 36 - 1.5 * radius || suffolkRangeEdge(x, z) < 76 + 1.5 * radius) return false;
+  if (suffolkFarmhouses.some(([fx, fz]) => Math.hypot(x - fx, z - fz) < (fx > 0 ? 50 : 108) + radius)) return false;
+  // Beyond takeoff, the lowest gate sits 120 m up. Low woodland can pass beneath the flight path.
+  if (z - radius > 680) return true;
+  let previous: { x: number; z: number } = { x: 0, z: SUFFOLK_LAYOUT.runway.endZ };
+  for (const ring of SUFFOLK_LAYOUT.navRings) {
+    const dx = ring.x - previous.x, dz = ring.z - previous.z;
+    const t = THREE.MathUtils.clamp(((x - previous.x) * dx + (z - previous.z) * dz) / (dx * dx + dz * dz), 0, 1);
+    if (Math.hypot(x - previous.x - dx * t, z - previous.z - dz * t) < 114 + radius) return false;
+    previous = ring;
+  }
+  return true;
+}
+
+function dressCoast(
+  group: THREE.Group,
+  woodland: THREE.DataTexture,
+  register: (mesh: THREE.InstancedMesh, clearingTufts: number) => void,
+): void {
   const rand = seededRand(25195);
-  const { plant, load } = landscapeBatch(group, sampleSuffolkVisualY, register);
+  let clearingTufts = 0;
+  const { plant, load } = landscapeBatch(group, sampleSuffolkVisualY, mesh => register(mesh, clearingTufts));
+  const edges: [number, number][] = [[-138, 792], [-221, 898], [-62, 917], [5, 1082], [115, 1665], [62, 1818]];
+  const meadowStands: [number, number][] = [[187, 854], [4, 978]];
+  const grassEdges = [...meadowStands, ...edges];
   for (let i = 0; i < 112; i++) {
-    const z = 380 + rand() * 5040;
-    const d = 29 + rand() * 46;
+    const stand = i < 40 ? grassEdges[i % grassEdges.length] : undefined;
+    const z = stand ? stand[1] - 18 - rand() * 30 : 380 + rand() * 5040;
+    const offset = stand ? rand() * 46 - 31 : -29 - rand() * 46;
     for (let j = 0; j < 5; j++) {
-      const along = z + j * 2.8;
-      const x = shoreX(along) - d - rand() * 4;
+      const along = z + j * (stand ? 1.4 : 2.8);
+      const x = (stand ? stand[0] + j * 3 : shoreX(along)) + offset - rand() * 4;
       if (sampleSuffolkVisualY(x, along) > 0) plant('dune-grass', x, along, 1.65 + rand() * 1.65, Math.PI + rand() - 0.5, 1.8);
     }
   }
@@ -697,29 +773,152 @@ function dressCoast(group: THREE.Group, register: (mesh: THREE.InstancedMesh) =>
   }
   const stands: [number, number][] = [[104,-242],[110,-80],[134,10],[106,220],[-295,-480],[-252,-190],[-405,180],[-240,770],[-320,1160],[-287,2200],
     ...[550,940,1360,1860,2310,2150,1530,1970,790,1160].map((z): [number,number] => [shoreX(z) - 117, z]),
-    [110, 1250], [68, 1545], [83, 1890], [-106, 1920], [-66, 1620], [-152, 1350], [140, 2120], [70, 2270]];
-  for (const [cx,cz] of stands) {
-    for (let i = 0; i < 15; i++) {
-      const x = cx + Math.cos(i * 2.4) * Math.sqrt(i) * 7 + rand() * 4;
-      const z = cz + Math.sin(i * 2.4) * Math.sqrt(i) * 8 + rand() * 4;
-      if (x > shoreX(z) - 65 || suffolkFarmDistance(x, z) < 42 || suffolkRangeEdge(x, z) < 32) continue;
-      plant(i % 2 ? 'coastal-pine-spread' : 'coastal-pine-upright', x, z, 1.04 + rand() * 0.54, 1.1 + rand());
+    ...meadowStands, ...edges];
+  const pines: [number, number][] = [];
+  function pine(x: number, z: number, height = 0.84) {
+    const tall = height > 2;
+    if (x > shoreX(z) - 65 || suffolkFarmDistance(x, z) < 44 || suffolkRangeEdge(x, z) < 32) return;
+    // ponytail: under 1,500 candidates at load time. Use spatial cells for larger plantings.
+    if (pines.some(([px, pz]) => (px - x) ** 2 + (pz - z) ** 2 < (tall ? 169 : 100))) return;
+    pines.push([x, z]);
+    plant(!tall && rand() < (height > 1 ? 0.18 : 0.47) ? 'coastal-pine-spread' : 'coastal-pine-upright',
+      x, z, height + rand() * 0.83, rand() * Math.PI * 2, tall ? 0.81 + rand() * 0.55 : 0.88 + rand() * 0.32);
+  }
+  for (const [cx, cz] of stands) {
+    for (let i = 0; i < 13; i++) {
+      pine(cx + (rand() - 0.5) * 70, cz + (rand() - 0.5) * 84);
     }
   }
+  for (const [fx, fz] of suffolkFarmhouses) {
+    for (const side of [-1, 1]) {
+      for (let i = 0; i < 14; i++) {
+        pine(fx + side * (29 + rand() * 50), fz - 80 + rand() * 128);
+      }
+    }
+  }
+  for (let i = 0; i < 25; i++) {
+    const z = 2350 + rand() * 1400;
+    const x = (rand() < 0.5 ? -1 : 1) * (188 + rand() * 88);
+    for (let j = 0; j < 5; j++) pine(x + rand() * 32 - 16, z + rand() * 40);
+  }
+  for (let i = 0; i < 14; i++) {
+    const z = 395 + rand() * 1870;
+    const x = rand() * 643 - 390;
+    if (Math.abs(x) < 90 || pineCover(x, z, sampleSuffolkVisualY(x, z)) < 0.36) continue;
+    for (let j = 0; j < 7; j++) pine(x + rand() * 54 - 27, z + rand() * 66);
+  }
+  const scrub = seededRand(19440824);
+  for (const [x, z] of pines) {
+    if (scrub() > 0.21) continue;
+    const angle = scrub() * Math.PI * 2;
+    const cx = x + Math.cos(angle) * 4, cz = z + Math.sin(angle) * 4;
+    for (let i = -1; i <= 1; i++) {
+      const px = cx + Math.sin(angle) * i * 2.5, pz = cz - Math.cos(angle) * i * 2.5;
+      if (suffolkFarmDistance(px, pz) < 42 || suffolkRangeEdge(px, pz) < 32) continue;
+      plant('low-shrub', px, pz, 1.15 + scrub() * 1.75, angle + scrub(), 1.4);
+    }
+  }
+  const { width, height } = woodland.image;
+  const data = woodland.image.data as Uint8Array;
   let canopies = 0;
-  for (let attempt = 0; attempt < 1800 && canopies < 960; attempt++) {
+  function canopy(x: number, z: number, scale: number, yaw: number) {
+    plant('coastal-canopy', x, z, scale, yaw);
+    canopies++;
+    const u = (x - woodlandOrigin.x) / woodlandStep, v = (z - woodlandOrigin.y) / woodlandStep;
+    const reach = Math.ceil(17 * scale);
+    const c = Math.cos(yaw), s = Math.sin(yaw);
+    for (let j = Math.max(1, Math.floor(v - reach)); j <= Math.min(height - 2, v + reach); j++) {
+      for (let i = Math.max(1, Math.floor(u - reach)); i <= Math.min(width - 2, u + reach); i++) {
+        const dx = i + 0.5 - u, dz = j + 0.5 - v;
+        const d = Math.hypot((dx * c - dz * s) / 17, (dx * s + dz * c) / 13.5);
+        const k = j * width + i;
+        data[k] = Math.max(data[k]!, 255 * (1 - d / scale));
+      }
+    }
+  }
+  const belt = seededRand(194411);
+  const fringe = seededRand(194415);
+  for (let z = 740; z < 2240; z += 60 + belt() * 37) {
+    const slope = belt() * 0.62 - 0.31;
+    for (let x = 10 + belt() * 60; x < 385; x += 22 + belt() * 8) {
+      const along = z + slope * (x - 190) + 22 * meadow.noise(x / 160, z / 230);
+      if (meadow.noise(x / 110, along / 150) < -0.56) continue;
+      for (let row = 0; row < 2; row++) {
+        const px = x + row * 12 + belt() * 7, pz = along + row * 13 + belt() * 8;
+        const scale = 0.85 + belt() * 0.42;
+        if (!fitsSuffolkCanopy(px, pz, scale)) continue;
+        canopy(px, pz, scale, -slope + belt() - 0.5);
+        if (belt() < 0.17) pine(px - 6, pz + 4, 1.56);
+        if (!row && fringe() < 0.37) pine(px + 5, pz - 9, 1.69);
+        if (!row && fringe() < 0.18) {
+          for (let i = -3; i <= 3; i++) {
+            plant('dune-grass', px + i * 4, pz - 18 + i * slope * 4 + fringe() * 4,
+              2.8 + fringe() * 1.8, -slope + fringe() * 0.5, 1.8);
+          }
+        }
+      }
+    }
+  }
+  for (let z = 800; z < 2260; z += 65 + belt() * 55) {
+    for (let i = 0; i < 13; i++) {
+      const x = -270 + i * 23 + belt() * 14;
+      const along = z + 54 * meadow.noise(x / 155, z / 210) + belt() * 30;
+      if (meadow.noise(x / 95, along / 140) < -0.42) continue;
+      const scale = 1 + belt() * 0.33;
+      if (fitsSuffolkCanopy(x, along, scale)) canopy(x, along, scale, belt() * 2 - 1);
+    }
+  }
+  const edge = seededRand(194409);
+  const pockets: [number, number][] = [...edges, [146, 1612], [12, 1550], [32, 1720], [-73, 1820]];
+  for (const [cx, cz] of pockets) {
+    for (let i = 0; i < 21; i++) {
+      const along = (edge() + edge() - 1) * 86;
+      const x = cx + along;
+      const z = cz + along * 0.48 + (edge() - 0.5) * 68;
+      const scale = 0.74 + edge() * 0.48;
+      if (!fitsSuffolkCanopy(x, z, scale)) continue;
+      canopy(x, z, scale, edge() * Math.PI);
+    }
+  }
+  const canopyLimit = 1210;
+  for (let attempt = 0; attempt < 1800 && canopies < canopyLimit; attempt++) {
     const cz = 420 + rand() * 5700;
     const cx = -530 + rand() * 844;
     if (pineCover(cx, cz, sampleSuffolkVisualY(cx, cz)) < 0.62) continue;
     const yaw = rand() * Math.PI;
-    for (let i = 0; i < 10 && canopies < 960; i++) {
+    for (let i = 0; i < 10 && canopies < canopyLimit; i++) {
       const along = rand() * 155 - 77;
       const x = cx + Math.cos(yaw) * along + rand() * 38 - 19;
       const z = cz + Math.sin(yaw) * along + rand() * 38 - 19;
-      if (z < 390 || (z < 1100 && Math.abs(x) < 65) || (z > 3650 && Math.abs(x) < 110)) continue;
-      if (x > shoreX(z) - 94 || suffolkRangeEdge(x, z) < 32 || suffolkFarmDistance(x, z) < 42) continue;
-      plant('coastal-canopy', x, z, 1.32 + rand() * 1.08, rand() * Math.PI);
-      canopies++;
+      const scale = z < 3850 ? 0.87 + rand() * 0.48 : 1.32 + rand() * 1.08;
+      if (!fitsSuffolkCanopy(x, z, scale)) continue;
+      canopy(x, z, scale, rand() * Math.PI);
+    }
+  }
+  const clearings: [number, number, number][] = [
+    [-122, 896, 0.36], [76, 1040, -0.24], [-87, 1160, 0.24], [134, 1330, -0.41],
+    [62, 1508, 0.15], [38, 1640, -0.18], [138, 1747, 0.16], [-43, 1758, -0.24],
+    [-89, 1900, 0.35], [6, 1862, -0.23], [-106, 1985, 0.08], [-26, 2050, -0.32],
+    [85, 2115, 0.26], [-128, 2180, 0.33],
+  ];
+  const tuft = seededRand(194416);
+  for (const [cx, cz, slope] of clearings) {
+    for (const offset of [-21, 8, 25]) {
+      pine(cx + offset, cz + 12 + offset * slope + fringe() * 9, 2.26);
+    }
+    for (let i = -10; i <= 10; i++) {
+      if (fringe() < 0.12) continue;
+      const x = cx + i * 3, z = cz + i * slope * 3 + 3 * Math.sin(i * 0.51);
+      for (let row = 0; row < 2; row++) {
+        const px = x + fringe() * 3, pz = z + row * 6 + fringe() * 3;
+        const scale = (2.9 + fringe() * 0.35) * (1 - 0.0015 * i * i);
+        const yaw = -slope + fringe() - 0.5;
+        for (let j = -3; j < 3; j++) {
+          plant('dune-grass', px + tuft() * 4 - 2, pz + j * 1.25 + tuft() * 1.8,
+            scale * (0.9 + tuft() * 0.1), yaw + tuft() * 1.6 - 0.8, 1.2);
+          clearingTufts++;
+        }
+      }
     }
   }
   for (let i = 0; i < 90; i++) {
@@ -733,7 +932,10 @@ export function createSuffolkWorld(assetLoader?: AssetLoader): SuffolkWorld {
   const group = new THREE.Group();
   group.name = 'suffolk_world';
 
-  const terrainMesh = createSuffolkTerrain();
+  const woodland = new THREE.DataTexture(new Uint8Array(640 * 1024), 640, 1024, THREE.RedFormat);
+  woodland.magFilter = woodland.minFilter = THREE.LinearFilter;
+  woodland.needsUpdate = true;
+  const terrainMesh = createSuffolkTerrain(woodland);
   group.add(terrainMesh);
 
   const ocean = createAtlanticOcean();
@@ -745,14 +947,55 @@ export function createSuffolkWorld(assetLoader?: AssetLoader): SuffolkWorld {
   const foliage = createSuffolkPineBarrens();
   group.add(foliage.group, createHayStooks());
   const sceneryBatches: SuffolkWorld['sceneryBatches'] = [];
-  const register = (mesh: THREE.InstancedMesh) => {
+  const register = (mesh: THREE.InstancedMesh, clearingTufts = 0) => {
+    if (mesh.name === 'grove-dune-grass' || mesh.name === 'grove-coastal-pine-upright') {
+      const grass = mesh.name === 'grove-dune-grass';
+      const dune = new THREE.Color(2.4, 1.94, 1.05);
+      const straw = new THREE.Color(12, 10.2, 7.6);
+      const pine = new THREE.Color(0.42, 0.56, 0.74);
+      const tint = new THREE.Color();
+      const matrix = new THREE.Matrix4();
+      for (let i = 0; i < mesh.count; i++) {
+        mesh.getMatrixAt(i, matrix);
+        const scale = matrix.elements[5];
+        if (!grass && scale < 1.7) continue;
+        mesh.getColorAt(i, tint);
+        // Clearing grass is planted last in the shared batch, before culling reorders instances.
+        const clearing = grass && i >= mesh.count - clearingTufts;
+        if (clearing) {
+          const radius = scale * 0.56;
+          matrix.elements[13] = sampleSlopedFoundationY(matrix.elements[12], matrix.elements[14], radius, radius);
+          mesh.setMatrixAt(i, matrix);
+        }
+        mesh.setColorAt(i, tint.multiply(clearing ? straw : grass ? dune : pine));
+      }
+    }
+    if (mesh.name.startsWith('grove-coastal-')) {
+      const colors = mesh.geometry.getAttribute('color');
+      const normals = mesh.geometry.getAttribute('normal');
+      for (let i = 0; i < colors.count; i++) {
+        const light = THREE.MathUtils.smoothstep(normals.getY(i), -0.3, 0.85);
+        colors.setXYZ(i, colors.getX(i) * (0.56 + light * 0.84),
+          colors.getY(i) * (0.61 + light * 0.85), colors.getZ(i) * 0.54);
+      }
+    }
     const update = preparePiaveBatch(mesh, 75);
-    sceneryBatches.push(mesh.castShadow ? update : view => update(view, null));
+    if (mesh.name === 'grove-low-shrub' || mesh.name === 'grove-dune-grass') {
+      const close = new THREE.Frustum();
+      sceneryBatches.push(view => {
+        close.copy(view);
+        // Three r174 stores the far and near planes at 4 and 5. Small tufts cover a few pixels beyond 1 km.
+        close.planes[4]!.constant = Math.min(view.planes[4]!.constant, 1050 - view.planes[5]!.constant);
+        update(close, null);
+      });
+    } else {
+      sceneryBatches.push(mesh.castShadow ? update : view => update(view, null));
+    }
   };
   for (const mesh of foliage.group.children) {
     if (mesh instanceof THREE.InstancedMesh) register(mesh);
   }
-  if (assetLoader) dressCoast(group, register);
+  if (assetLoader) dressCoast(group, woodland, register);
 
   // Checkered bombing bullseye at SUFFOLK_LAYOUT.bombBullseye.
   const bullseye = createBombingBullseye();
@@ -784,13 +1027,20 @@ export function createSuffolkWorld(assetLoader?: AssetLoader): SuffolkWorld {
     }),
   );
 
-  // 8 Long Island farmsteads framing the coastal rings corridor (house01 10.0 x 7.25 m, scale 1.35).
-  const FARMHOUSE_SCALE = 1.35;
-  const farmhouseTransforms: InstancedAssetTransform[] = suffolkFarmhouses.map(([x, z, rotY]) => ({
-    pos: { x, y: sampleSlopedFoundationY(x, z, 5.0 * FARMHOUSE_SCALE, 3.63 * FARMHOUSE_SCALE), z },
-    rotY,
-    scale: FARMHOUSE_SCALE,
-  }));
+  const farmhouseTransforms: InstancedAssetTransform[] = suffolkFarmhouses.map(([x, z, rotY]) => {
+    const scale = 1.35;
+    const c = Math.cos(rotY) * scale, s = Math.sin(rotY) * scale;
+    let y = sampleSuffolkVisualY(x, z);
+    // Floor rectangles in GLB space, including both steps beyond the stone plinth.
+    for (const [halfWidth, back, front] of [[4.76, -3.36, 2.88], [0.8, 2.88, 3.26], [0.95, 3.26, 3.625]] as const) {
+      for (const dx of [-halfWidth, halfWidth]) {
+        for (const dz of [back, front]) {
+          y = Math.min(y, sampleSuffolkVisualY(x + dx * c + dz * s, z - dx * s + dz * c));
+        }
+      }
+    }
+    return { pos: { x, y: y - 0.08, z }, rotY, scale };
+  });
 
   // Airfield GLBs: 6 hangar02 (minY = 0), 1 tower (minY = -0.027 -> y = +0.027), 10 barrel01, 10 boxes01.
   const hangar2Transforms: InstancedAssetTransform[] = [
@@ -857,10 +1107,9 @@ export function createSuffolkWorld(assetLoader?: AssetLoader): SuffolkWorld {
   group.add(instancedRoot);
 
   const farmFallbackParts: THREE.BufferGeometry[] = [];
-  for (const f of suffolkFarmhouses) {
-    const fy = sampleSlopedFoundationY(f[0], f[1], 5.0 * FARMHOUSE_SCALE, 3.63 * FARMHOUSE_SCALE);
-    pushColoredBox(farmFallbackParts, 13.0, 4.6, 9.2, f[0], fy + 2.3, f[1], 0x9a8e78, f[2]);
-    pushColoredBox(farmFallbackParts, 13.8, 2.2, 9.8, f[0], fy + 5.6, f[1], 0x6f5a47, f[2]);
+  for (const { pos: { x, y, z }, rotY } of farmhouseTransforms) {
+    pushColoredBox(farmFallbackParts, 13.0, 4.6, 9.2, x, y + 2.3, z, 0x9a8e78, rotY);
+    pushColoredBox(farmFallbackParts, 13.8, 2.2, 9.8, x, y + 5.6, z, 0x6f5a47, rotY);
   }
   const farmFallbackMerged = mergeGeometries(farmFallbackParts, false);
   for (const p of farmFallbackParts) p.dispose();
@@ -886,12 +1135,13 @@ export function createSuffolkWorld(assetLoader?: AssetLoader): SuffolkWorld {
       register(mesh);
     };
     const farmLoad = assetLoader.loadInstancedAsset(
-      'house01',
+      'suffolk-house',
       farmhouseTransforms,
       instancedRoot,
       undefined,
       {
         name: 'suffolk_farmhouses',
+        localMaterial: true,
         castShadow: true,
         receiveShadow: true,
         frustumCulled: true,

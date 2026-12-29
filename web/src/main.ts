@@ -291,12 +291,8 @@ async function boot(): Promise<void> {
   };
 
   const syncChapterCombat = (alpha: number): void => {
-    if (session.isSegundaChapter()) {
-      syncSegundaReset();
-      world.syncSegunda(session.segunda, session.combat, renderState.simTimeSec, alpha);
-    } else if (getChapter(state) === 'piave') {
-      world.syncCombat(session.combat, renderState, alpha, camera);
-    }
+    if (session.isSegundaChapter()) syncSegundaReset();
+    world.syncCombat(session, renderState, alpha, camera);
   };
 
   const syncCameraTargets = (): void => {
@@ -1232,8 +1228,6 @@ async function boot(): Promise<void> {
     gamepadUi.requireRelease();
     keyboard.waitForNeutralGamepad();
   });
-  window.addEventListener('pointercancel', () => resetInputs());
-  window.addEventListener('touchcancel', () => resetInputs());
   document.addEventListener('visibilitychange', () => {
     memory.suspend(document.hidden || contextLost || !!gym?.choosing);
     screens.piave.suspend(document.hidden || contextLost || !!gym?.choosing);
@@ -1386,7 +1380,7 @@ async function boot(): Promise<void> {
   buildWorldRenderState(state, 1, renderState, session.combat.shakeIntensity);
   world.syncFromState(renderState, camera);
   cameraController.snapToPlayer(renderState.player);
-  world.syncCombat(session.combat, renderState, 1, camera);
+  syncChapterCombat(1);
   syncScreens();
   updateHud();
 

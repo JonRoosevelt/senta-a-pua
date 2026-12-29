@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { BOMB_CONFIG } from '../src/combat/config.ts';
-import { predictBallisticImpact, bombReleaseState } from '../src/combat/weapons.ts';
+import { BOMB_CONFIG, WEAPONS_CONFIG } from '../src/combat/config.ts';
+import { predictBallisticImpact, bombReleaseState, spawnBullet } from '../src/combat/weapons.ts';
 import { FIXED_DT } from '../src/core/clock.ts';
 import { createFlightInput } from '../src/core/input.ts';
 import { createRng } from '../src/core/rng.ts';
@@ -12,6 +12,7 @@ import {
   flakCenter,
   hangarCenter,
   stepPrologueCombat,
+  resetPrologueCombatState,
   type PrologueFlakNode,
 } from '../src/mission/prologueCombat.ts';
 import { PROLOGUE_CONFIG } from '../src/mission/prologueConfig.ts';
@@ -202,4 +203,34 @@ it('counts collateral once without depot credit or protected exit', () => {
   expect(state.mission.objectives.progress.prologue_hangar).toBe(0);
   expect(flow.phase).toBe('HANGAR_ATTACK');
   expect(combat.missReason).toBe('Curta. Solte mais tarde.');
+});
+
+it('fits each Suzzara cab and rear corner, ignores wrecks and restores the hit volume on reset', () => {
+  const state = createInitialGameState();
+  const c = createPrologueCombatState();
+  const rng = createRng(7);
+  const { truckScale, truckLength, truckWidth, truckHeight } = PROLOGUE_CONFIG;
+  const { bulletSpeed, bulletDamage, bulletTtlSec, bulletRadius } = WEAPONS_CONFIG;
+  const half = truckLength * truckScale / 2;
+  for (let i = 0; i < c.trucks.length; i++) {
+    function fire(x: number, z: number) {
+      const t = c.trucks[i]!;
+      const cos = Math.cos(t.yaw), sin = Math.sin(t.yaw);
+      const start = { x: t.pos.x + cos * x + sin * z, y: t.pos.y + truckHeight * truckScale + 1,
+        z: t.pos.z - sin * x + cos * z };
+      spawnBullet(c.playerBullets, start, { x: 0, y: -bulletSpeed, z: 0 }, bulletTtlSec, bulletDamage);
+      const hits = c.stats.roundsHit;
+      stepPrologueCombat(state, c, { fire: false, bomb: false }, FIXED_DT, rng, { onPlayerDamage: () => {} });
+      return c.stats.roundsHit - hits;
+    }
+    for (const sign of [-1, 1]) {
+      expect(fire(sign * truckWidth * truckScale / 2, sign * half)).toBe(1);
+      expect(fire(0, sign * (half + bulletRadius + 0.1))).toBe(0);
+      expect(fire(sign * (truckWidth * truckScale / 2 + bulletRadius + 0.1), 0)).toBe(0);
+    }
+    damagePrologueTruck(c, c.trucks[i]!, 999);
+    expect(fire(0, 0)).toBe(0);
+    resetPrologueCombatState(c);
+    expect(fire(0, 0)).toBe(1);
+  }
 });

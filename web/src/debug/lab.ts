@@ -1,11 +1,11 @@
 import * as T from 'three';
+import { PIAVE_BUILDING_FIT } from '../world/poValley.ts';
 import { createP47Proxy } from '../world/p47Proxy.ts';
 import { rushClump, winterCrown } from '../world/segundaWinter.ts';
 import { AssetLoader } from '../render/assetLoader.ts';
 import { createGameRenderer, resolveRendererProfile } from '../render/renderer.ts';
 import {
   createBombGeometry,
-  createTruckGeometry,
   createFlakBunkerGeometry,
   FLAK_TOWER_DECK_Y,
 } from '../world/combatVisuals.ts';
@@ -16,12 +16,13 @@ import './lab.css';
 const rad = Math.PI / 180;
 const vec = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z);
 
-const scenery: Partial<Record<TestName, [id: string, x: number, z: number, tag: string][]>> = {
+type Fit = readonly [number, number, number];
+const scenery: Partial<Record<TestName, [id: string, x: number, z: number, tag: string, fit?: Fit][]>> = {
   Structures: [
-    ['house01', -24, 0, 'House · full'],
-    ['winter-house-lod', -10, 0, 'House · LOD'],
-    ['farmhouse', 8, 0, 'Farm · full'],
-    ['winter-farmhouse-lod', 25, 0, 'Farm · LOD'],
+    ['segunda-house', -28, 0, 'House · full'],
+    ['segunda-house-lod', -14, 0, 'House · LOD'],
+    ['winter-smoking-farmhouse', 4, 0, 'Winter farm'],
+    ['winter-farmhouse-lod', 25, 0, 'Piave farm'],
   ],
   Airfield: [
     ['hangar01', -20, 0, 'Hangar 1'],
@@ -29,9 +30,9 @@ const scenery: Partial<Record<TestName, [id: string, x: number, z: number, tag: 
     ['hangar02', 20, 0, 'Hangar 2'],
   ],
   Village: [
-    ['church', -19, 0, 'Church'],
-    ['village_building', 0, 0, 'Village'],
-    ['church01', 19, 0, 'Church 1'],
+    ['seconda-church', -19, 0, 'Church'],
+    ['segunda-house', 0, 0, 'Town house', PIAVE_BUILDING_FIT.village_building],
+    ['seconda-church', 19, 0, 'Chapel', PIAVE_BUILDING_FIT.church01],
   ],
   Farm: [
     ['winter-smoking-farmhouse', -20, 0, 'Winter farm'],
@@ -45,13 +46,13 @@ const scenery: Partial<Record<TestName, [id: string, x: number, z: number, tag: 
     ['ammo_depot', -19, 0, 'Ammo depot'],
     ['bunker', -3, 0, 'Bunker'],
     ['flak88', 10, 0, 'Flak 88'],
-    ['light_gun', 22, 0, 'Light gun'],
+    ['segunda-light-gun', 22, 0, 'Light gun'],
   ],
   'Rail yard': [
-    ['railway_bridge', 0, -13, 'Rail bridge'],
-    ['steam_train', -20, 10, 'Engine'],
-    ['boxcar', 2, 10, 'Boxcar'],
-    ['open_wagon', 21, 10, 'Open wagon'],
+    ['piave-railway-bridge', 0, -13, 'Rail bridge'],
+    ['segunda-engine', -20, 10, 'Engine'],
+    ['segunda-boxcar', 2, 10, 'Boxcar'],
+    ['segunda-open-wagon', 21, 10, 'Open wagon'],
   ],
   Supplies: [
     ['barrel01', -7, 0, 'Barrels'],
@@ -111,9 +112,8 @@ export async function startLab() {
   const cube = new T.BoxGeometry();
   const steel = new T.MeshStandardMaterial({ color: 0x262e33 });
   const tire = new T.CylinderGeometry(0.42, 0.42, 0.3, 12).rotateZ(Math.PI / 2);
-  const truck = createTruckGeometry();
-  const colors = new T.MeshStandardMaterial({ vertexColors: true });
   const wreck = new T.MeshStandardMaterial({ color: 0x332d2a });
+  const colors = new T.MeshStandardMaterial({ vertexColors: true });
   const paint = new Map<number, T.MeshStandardMaterial>();
   function strip(x: number, z: number, w: number, d: number, color: number, h = 0.02) {
     if (!paint.has(color)) paint.set(color, new T.MeshStandardMaterial({ color }));
@@ -157,18 +157,35 @@ export async function startLab() {
     id: string,
     x: number,
     z: number,
-    display?: { tag: HTMLElement; point: T.Vector3; text: string },
+    display?: { tag: HTMLElement; point: T.Vector3; text: string; fit?: Fit },
   ) => {
     const g = new T.Group();
     g.position.set(x, 0, z);
     scene.add(g);
 
+    const vehicle = !display && (id === 'piave-truck' || id === 'segunda-engine' || id === 'segunda-boxcar');
+    if (vehicle) {
+      const proxy = new T.Mesh(cube, steel);
+      if (id === 'piave-truck') proxy.scale.set(2.76, 2.8, 7.6);
+      else proxy.scale.set(3.35, 4, id === 'segunda-engine' ? 18.4 : 14);
+      proxy.position.y = proxy.scale.y / 2;
+      g.add(proxy);
+    }
     void model(id).then((object) => {
       if (display) display.tag.textContent = display.text + (object ? '' : ' · missing');
       if (!object) return;
+      if (vehicle) g.clear();
+      if (id === 'piave-truck') {
+        object.position.z += 0.6;
+        const body = object.getObjectByProperty('isMesh', true);
+        if (body instanceof T.Mesh) body.userData.paint = body.material;
+      }
       g.add(object);
       if (display) {
-        if (id === 'open_wagon') object.rotation.y = Math.PI / 2;
+        if (['segunda-engine', 'segunda-boxcar', 'segunda-open-wagon', 'segunda-light-gun'].includes(id)) {
+          object.rotation.y = Math.PI / 2;
+        }
+        if (display.fit) object.scale.set(...display.fit);
         const bounds = new T.Box3().setFromObject(object);
         object.position.y -= bounds.min.y;
         display.point.y = bounds.max.y - bounds.min.y + 0.6;
@@ -285,9 +302,9 @@ export async function startLab() {
         strip(px, -6, 13, 0.22, 0xffcb50);
       }
     }
-    for (const [id, dx, dz, tag] of scenery[name] ?? []) {
+    for (const [id, dx, dz, tag, fit] of scenery[name] ?? []) {
       const top = vec(x + dx, 5, z + dz);
-      load(id, x + dx, z + dz, tag ? { tag: label(e, tag + ' …', top), point: top, text: tag } : undefined);
+      load(id, x + dx, z + dz, tag ? { tag: label(e, tag + ' …', top), point: top, text: tag, fit } : undefined);
     }
     if (name === 'Farm') {
       for (const [tag, geometry, dx, dz, scale, color] of [
@@ -316,9 +333,9 @@ export async function startLab() {
     if (name === 'Convoy') {
       strip(0, z + 8, 124, 10, 0x57595b);
       strip(0, z - 6, 124, 5, 0x797673);
-      for (const side of [-1, 1]) strip(0, z - 6 + side * 1.25, 124, 0.2, 0x2d343b, 0.16);
+      for (const side of [-1, 1]) strip(0, z - 6 + side * 0.86, 124, 0.2, 0x2d343b, 0.16);
     }
-    const cars = name === 'Convoy' ? ['steam_train', 'boxcar', 'boxcar'].map((id) => load(id, x, z)) : [];
+    const cars = name === 'Convoy' ? ['segunda-engine', 'segunda-boxcar', 'segunda-boxcar'].map((id) => load(id, x, z)) : [];
     const gun = name === 'Gunnery' ? load('flak88', x + 32, z - 26) : null;
     if (gun) {
       const bunker = new T.Mesh(createFlakBunkerGeometry(), colors);
@@ -327,12 +344,8 @@ export async function startLab() {
       scene.add(bunker);
       gun.position.y = FLAK_TOWER_DECK_Y;
     }
-    const trucks = e.state.combat.trucks.map(() => {
-      const m = new T.Mesh(truck, colors);
-      m.castShadow = true;
-      scene.add(m);
-      return m;
-    });
+    const trucks = e.state.combat.trucks.map(() => load('piave-truck', x, z));
+    const chimney = vec();
     const planes = e.state.planes.map((a) => {
       const g = new T.Group();
       const body = aircraft.get(a.model)!.clone();
@@ -397,15 +410,25 @@ export async function startLab() {
       trucks.forEach((m, i) => {
         const a = c.trucks[i]!;
         m.position.copy(a.pos);
-        m.rotation.set(0, Math.PI / 2, a.destroyed ? 0.38 : 0);
-        m.material = a.destroyed ? wreck : colors;
+        if (!a.destroyed) {
+          m.rotation.y = name === 'Gunnery' && i === 1 && Math.cos(t * 1.3) > 0 ? -Math.PI / 2 : Math.PI / 2;
+        }
+        const body = m.getObjectByProperty('isMesh', true);
+        if (body instanceof T.Mesh && body.userData.paint) body.material = a.destroyed ? wreck : body.userData.paint;
+        m.rotation.z = a.destroyed ? 0.38 : 0;
         if (a.destroyed) smoke(a.pos.x, 1, a.pos.z, t);
       });
       cars.forEach((g, i) => {
         const car = i ? c.train.boxcars[i - 1]! : c.train.loco;
-        g.position.set(car.pos.x, 0.15, car.pos.z);
-        g.rotation.set(0, Math.PI, car.destroyed ? 0.22 : 0);
-        if (car.destroyed || !i) smoke(car.pos.x + 7, 4, car.pos.z, t, car.destroyed);
+        g.position.copy(car.pos);
+        g.rotation.set(0, car.headingRad, car.destroyed ? 0.22 : 0, 'YXZ');
+        if (car.destroyed) smoke(car.pos.x, 2.4, car.pos.z, t);
+        else if (!i) {
+          const stack = g.getObjectByName('StackLip');
+          if (stack) stack.getWorldPosition(chimney);
+          else g.localToWorld(chimney.set(0, 4, 7.15));
+          smoke(chimney.x, chimney.y, chimney.z, t, false);
+        }
       });
       const near = point.distanceTo(camera.position) < 180;
       if (c.nextEventId <= event) event = 0;
