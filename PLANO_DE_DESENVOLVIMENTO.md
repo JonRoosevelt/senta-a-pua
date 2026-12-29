@@ -410,3 +410,8 @@ A direção de arte do projeto segue o estilo **low-poly de alto contraste**:
 > **Referências do Godot:** `e9fea17` (checkpoint do Piave), `74b039b` (reorganização) e `bba624b` (checkpoints para debug).
 >
 > **Navegador:** Verona–Ostiglia, abertura, trilha, Suzzara, vozes dos quatro capítulos, Suffolk (`37b4fd0`), Piave (`36ddcff`), identificador de versão no menu (`0abe362`, `Dijcx7Gd`) e suporte USB ao GameSir G7 SE (`87d7107`) em produção. O passe visual de Suzzara e Segunda Passagem (`cdb39b8`) integrado sobre `ca0b458` passou na análise de tipos, nos 1.018 testes em 89 arquivos, nos builds filtrados (`B95wYeAD` / `BvQOPiTX`) e na varredura de vazamentos. Faltam a conferência independente da versão no menu em produção, o pareamento físico do GameSir G7 SE no Chrome, a escuta nos alto-falantes e os pousos em celular físico.
+
+> **Produção web em 29/12/2026**
+>
+> - [x] Recuperar os controles, o HUD, a iluminação e os modelos dos quatro capítulos da versão `DqjMNYu1` (commit `1b72868bcf`).
+> - [x] Recompilar os 512 arquivos de origem em ambiente limpo e conferir os 198 arquivos estáticos pelo SHA-256. Todos coincidiram com o manifesto de produção.
