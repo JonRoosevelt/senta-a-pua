@@ -1,5 +1,5 @@
 import { createFlightInput } from '../core/input.ts';
-import { LAB_URL } from './gate.ts';
+import { ADMIN_ENABLED, LAB_URL } from './gate.ts';
 import { types, type Experiment } from './labSim.ts';
 
 export function controls(
@@ -154,6 +154,7 @@ export function controls(
   button('suzzara').onclick = () => location.assign(LAB_URL + '&exercise=suzzara');
   button('suffolk').onclick = () => location.assign(LAB_URL + '&exercise=suffolk');
   button('piave').onclick = () => location.assign(LAB_URL + '&exercise=piave');
+  button('admin').hidden = !ADMIN_ENABLED;
   button('admin').onclick = () => {
     if (history.length === 1) window.close();
     window.setTimeout(() => location.assign('/admin'), 150);

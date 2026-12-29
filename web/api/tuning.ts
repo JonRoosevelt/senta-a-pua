@@ -85,6 +85,16 @@ function sanitizeTuning(input: unknown): Partial<LiveTuning> {
   return out;
 }
 
+function isStaging(req: ApiRequestLike): boolean {
+  const { VERCEL_ENV, VERCEL_GIT_COMMIT_REF, VERCEL_URL, VERCEL_BRANCH_URL } = process.env;
+  const host = req.headers.host;
+  return VERCEL_ENV === 'preview' && VERCEL_GIT_COMMIT_REF === 'staging' &&
+    req.headers['x-forwarded-proto'] === 'https' && typeof host === 'string' &&
+    (host === 'senta-a-pua-preview-jonroosevelts-projects.vercel.app' ||
+      (host === VERCEL_URL && /^senta-a-[a-z0-9]{9}-jonroosevelts-projects\.vercel\.app$/.test(host)) ||
+      (host === VERCEL_BRANCH_URL && host === 'senta-a-pua-git-staging-jonroosevelts-projects.vercel.app'));
+}
+
 function headerValue(req: ApiRequestLike, name: string): string | undefined {
   const lower = name.toLowerCase();
   const raw = req.headers[lower] ?? req.headers[name];
@@ -187,13 +197,13 @@ export function normalizeStoredSnapshot(raw: unknown): TuningSnapshot {
 }
 
 export function createBlobTuningStore(): TuningStore {
+  const pathname = process.env.VERCEL_ENV === 'preview' ? 'staging/live-tuning.json' : TUNING_BLOB_PATHNAME;
   return {
     async read(): Promise<TuningSnapshot> {
       if (!isBlobConfigured()) return { tuning: {}, updatedAt: null };
       try {
-        const result = await list({ prefix: TUNING_BLOB_PATHNAME, limit: 1 });
-        const blob =
-          result.blobs.find((entry) => entry.pathname === TUNING_BLOB_PATHNAME) ?? result.blobs[0];
+        const result = await list({ prefix: pathname, limit: 1 });
+        const blob = result.blobs.find((entry) => entry.pathname === pathname) ?? result.blobs[0];
         if (!blob) return { tuning: {}, updatedAt: null };
         const response = await fetch(blob.url, { cache: 'no-store' });
         if (!response.ok) return { tuning: {}, updatedAt: null };
@@ -204,7 +214,7 @@ export function createBlobTuningStore(): TuningStore {
       }
     },
     async write(snapshot: TuningSnapshot): Promise<void> {
-      await put(TUNING_BLOB_PATHNAME, JSON.stringify(snapshot), {
+      await put(pathname, JSON.stringify(snapshot), {
         addRandomSuffix: false,
         allowOverwrite: true,
         access: 'public',
@@ -218,7 +228,7 @@ export function createTuningHandler(
   options: TuningHandlerOptions = {},
 ): (req: ApiRequestLike, res: ApiResponseLike) => Promise<void> {
   const store = options.store ?? createBlobTuningStore();
-  const getSessionSecret = options.getSessionSecret ?? (() => process.env.SESSION_SECRET);
+  const getSessionSecret = options.getSessionSecret ?? (() => process.env.ADMIN_PASSWORD ? process.env.SESSION_SECRET : undefined);
   const blobConfigured = options.blobConfigured ?? isBlobConfigured;
   const now = options.now ?? (() => new Date());
   const hasInjectedStore = Boolean(options.store);
@@ -247,6 +257,12 @@ export function createTuningHandler(
       sendJson(res, 200, snapshot, {
         'Cache-Control': fresh ? 'no-store' : 'public, s-maxage=5, stale-while-revalidate=30',
       });
+      return;
+    }
+
+    if (!isStaging(req)) {
+      res.setHeader('Allow', 'GET');
+      sendJson(res, 405, { error: 'Método não permitido.' }, { 'Cache-Control': 'no-store' });
       return;
     }
 

@@ -369,6 +369,32 @@ function createAtlanticOcean(): { mesh: THREE.Mesh; uTime: { value: number } } {
   return { mesh, uTime };
 }
 
+function suffolkConcrete(pixels: Uint8Array, cols: number, rows: number): void {
+  const random = seededRand(19440905);
+  const { width, startZ, endZ } = SUFFOLK_LAYOUT.runway;
+  const slabWidth = cols / 8;
+  const slabLength = Math.round(rows * 10 / (endZ - startZ));
+  for (let top = 0; top < rows; top += slabLength) {
+    for (let left = 0; left < cols; left += slabWidth) {
+      const tone = 130 + (random() - 0.5) * 24;
+      const corner = random() * 0.9;
+      const flip = random() < 0.5;
+      for (let j = 0; j < slabLength && top + j < rows; j++) {
+        const row = top + j;
+        const wear = 17 + 12 * meadow.noise(row / 110, left);
+        for (let i = 0; i < slabWidth; i++) {
+          const x = ((left + i + 0.5) / cols - 0.5) * width;
+          const track = Math.max(0, 1 - Math.abs(Math.abs(x) - 2.4) / 0.85);
+          const facet = (flip ? i : slabWidth - i) / slabWidth + j / slabLength < corner ? 6 : 0;
+          const joint = i === 0 ? 14 : j === 0 ? 9 : 0;
+          pixels[(row * cols + left + i) * 2 + 1] = Math.round(tone + facet - joint - wear * track);
+        }
+      }
+    }
+  }
+  pixels[1] = 128; // Apron UVs share the unpainted corner.
+}
+
 function createSuffolkRunway(): THREE.Mesh {
   const parts: THREE.BufferGeometry[] = [];
   const concrete = 0x9aa0a6;
@@ -445,7 +471,7 @@ function createSuffolkRunway(): THREE.Mesh {
     uv.setXY(i, (pos.getX(i) - centerX) / width + 0.5, (endZ - pos.getZ(i)) / (endZ - startZ));
   }
   merged.setAttribute('uv', uv);
-  applyRunwayPaint(mat, marking, width, startZ, endZ, markings);
+  applyRunwayPaint(mat, marking, width, startZ, endZ, markings, suffolkConcrete);
   applyValleyMist(mat);
 
   const mesh = new THREE.Mesh(merged, mat);

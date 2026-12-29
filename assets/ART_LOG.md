@@ -120,9 +120,9 @@ The mission dramatizes a railway strike. Ramos's diary mentions Inah at takeoff 
 
 ### Speech
 
-The four MP3s in `web/public/audio/piave/` use the approved dry exports. The game supplies the propeller sound separately.
+The game uses four dry MP3s from `web/public/audio/piave/` and adds the propeller sound separately.
 
-- `ramos-inah.mp3` uses Nina's 5.900 to 10.800 second excerpt from the original Sound performance in `suzzara/flashback_02.mp3`. Ramos says "Em 1941, casei com Maria Inah." Direct Piave starts use this recording. The campaign handoff keeps the pictures and propeller.
+- On 29 December, Luz combined two Sound takes in the fictional Ramos voice for `ramos-retrato.mp3`. Caio wrote the line "Eu olhava pro retrato e quase ouvia a voz dela." The 4.900 second mono recording runs at 24 kHz. It replaces `ramos-inah.mp3`, Nina's excerpt from `suzzara/flashback_02.mp3`. Suzzara keeps the full recording.
 - `ramos-return.mp3` uses Luz's original Sound take in the fictional Ramos voice with a 50 ms fade-in. "Subi fazendo a curva. Lá embaixo, vi as explosões." The 5.800 second stereo master runs at 48 kHz and 117136 bps.
 - `controle-rumo.mp3` uses samples 0 through 39495 at 24 kHz from `radio/navigate.mp3`. The source matches Luz's Kokoro `im_nicola` master byte for byte. Controle says "Mantenha o rumo, Jambock." The runway, final and go-around calls reuse the December Controle recordings in `radio/segunda/` with the same voice.
 - `ala3-caca.mp3` uses samples 24380 through 53182 at 24 kHz from `radio/discover_fighter.mp3`, exported at 32 kHz. Ala 3 says "Caça inimigo em voo!" Wave 12 used Piper `pt_BR-cadu-medium` and radio effects listed as CC0 1.0 on Freesound, [154654](https://freesound.org/s/154654/), [447405](https://freesound.org/s/447405/) and [760245](https://freesound.org/s/760245/).

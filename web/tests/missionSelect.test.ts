@@ -5,7 +5,7 @@ import { createFlightInput } from '../src/core/input.ts';
 import { createInitialGameState } from '../src/core/state.ts';
 import { CAMPAIGN_ORDER } from '../src/mission/catalog.ts';
 import { getChapter } from '../src/mission/chapter.ts';
-import { isPrivatePreviewHost } from '../src/mission/previewMissions.ts';
+import { isPrivatePreviewHost, previewHosts, STAGING_HOST } from '../src/mission/previewMissions.ts';
 import { createMissionSession, type MissionSession } from '../src/mission/session.ts';
 import { stateIndex } from '../src/mission/states.ts';
 import { SaveManager } from '../src/save/saveManager.ts';
@@ -153,17 +153,12 @@ describe('mission selection', () => {
     const expectedArt = `url("https://example.test/game/opening/${art[chapter]}.webp")`;
     expect(briefing.style.getPropertyValue('--chapter-art')).toBe(expectedArt);
     if (chapter === 'piave') {
-      expect(ui.screens.piave.scene).toBe('direct');
-      const cut = ui.button('[data-role="briefing-cutscene"]');
-      for (const frame of ['print', 'inah']) {
-        expect(cut.dataset.picture).toBeUndefined();
-        ui.button(`[data-frame="${frame}"]`).dispatchEvent(new Event('load'));
-        await Promise.resolve();
-        ui.screens.tickBriefing(0);
-      }
-      expect(cut.dataset.picture).toBe('print');
-      ui.click('[data-action="cutscene-skip"]');
       expect(ui.screens.piave.scene).toBe(0);
+      expect(ui.root.querySelector('[data-frame="print"], [data-frame="inah"]')).toBeNull();
+      ui.button('[data-frame="room"]').dispatchEvent(new Event('load'));
+      await Promise.resolve();
+      ui.screens.tickBriefing(0);
+      expect(ui.button('[data-role="briefing-cutscene"]').dataset.picture).toBe('room');
     } else {
       expect(ui.button('.chapter-loading').hidden).toBe(false);
       ui.button('.cutscene-plate.is-active').dispatchEvent(new Event(chapter === 'suffolk' ? 'error' : 'load'));
@@ -321,14 +316,26 @@ describe('mission selection', () => {
     expect(new SaveManager(storage).getUnlockedChapters()).toEqual(['prologue', 'suffolk']);
   });
 
-  it('limits Preview access to the project’s HTTPS Preview hosts', () => {
-    const alias = new URL('https://senta-a-pua-preview-jonroosevelts-projects.vercel.app/');
-    const deployment = new URL('https://senta-a-npk12wjhx-jonroosevelts-projects.vercel.app/');
-    const production = new URL('https://senta-a-pua.vercel.app/?debug=1&preview=1');
-    expect(isPrivatePreviewHost(alias)).toBe(true);
-    expect(isPrivatePreviewHost(deployment)).toBe(true);
-    expect(isPrivatePreviewHost(production)).toBe(false);
-    expect(isPrivatePreviewHost(new URL('http://localhost:4173/?preview=1'))).toBe(false);
-    expect(isPrivatePreviewHost(new URL(`${alias.origin}.example.org/`))).toBe(false);
+  it('matches only the current HTTPS deployment, Git branch and staging PWA', () => {
+    const env = {
+      VERCEL_ENV: 'preview',
+      VERCEL_GIT_COMMIT_REF: 'feature/test',
+      VERCEL_URL: 'senta-a-npk12wjhx-jonroosevelts-projects.vercel.app',
+      VERCEL_BRANCH_URL: 'senta-a-pua-git-feature-test-jonroosevelts-projects.vercel.app',
+    };
+    const hosts = previewHosts(env);
+    const allowed = (url: string) => isPrivatePreviewHost(new URL(url), hosts);
+    expect(allowed('https://' + env.VERCEL_URL)).toBe(true);
+    expect(allowed('https://' + env.VERCEL_BRANCH_URL)).toBe(true);
+    expect(allowed('https://' + STAGING_HOST)).toBe(false);
+    expect(allowed('https://senta-a-123456789-jonroosevelts-projects.vercel.app')).toBe(false);
+    expect(allowed('https://senta-a-pua.vercel.app/?debug=1&preview=1')).toBe(false);
+    expect(allowed('http://' + env.VERCEL_URL)).toBe(false);
+    expect(allowed('https://' + env.VERCEL_URL + '.example.org')).toBe(false);
+    expect(allowed('https://' + env.VERCEL_URL + ':8443')).toBe(false);
+    expect(previewHosts({ ...env, VERCEL_GIT_COMMIT_REF: 'staging' })).toContain(STAGING_HOST);
+    expect(previewHosts({ ...env, VERCEL_GIT_COMMIT_REF: 'main' })).toEqual([]);
+    expect(previewHosts({ ...env, VERCEL_ENV: 'production' })).toEqual([]);
+    expect(previewHosts({ ...env, VERCEL_URL: undefined, VERCEL_BRANCH_URL: 'other.vercel.app' })).toEqual([]);
   });
 });

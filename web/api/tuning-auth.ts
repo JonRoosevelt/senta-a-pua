@@ -110,6 +110,16 @@ function buildClearSessionCookie(isSecure: boolean): string {
   return parts.join('; ');
 }
 
+function isStaging(req: ApiRequestLike): boolean {
+  const { VERCEL_ENV, VERCEL_GIT_COMMIT_REF, VERCEL_URL, VERCEL_BRANCH_URL } = process.env;
+  const host = req.headers.host;
+  return VERCEL_ENV === 'preview' && VERCEL_GIT_COMMIT_REF === 'staging' &&
+    req.headers['x-forwarded-proto'] === 'https' && typeof host === 'string' &&
+    (host === 'senta-a-pua-preview-jonroosevelts-projects.vercel.app' ||
+      (host === VERCEL_URL && /^senta-a-[a-z0-9]{9}-jonroosevelts-projects\.vercel\.app$/.test(host)) ||
+      (host === VERCEL_BRANCH_URL && host === 'senta-a-pua-git-staging-jonroosevelts-projects.vercel.app'));
+}
+
 function headerValue(req: ApiRequestLike, name: string): string | undefined {
   const lower = name.toLowerCase();
   const raw = req.headers[lower] ?? req.headers[name];
@@ -183,6 +193,10 @@ export function createTuningAuthHandler(
 
   return async (req: ApiRequestLike, res: ApiResponseLike): Promise<void> => {
     const method = (req.method ?? 'GET').toUpperCase();
+    if (!isStaging(req)) {
+      sendJson(res, 404, { error: 'Não encontrado.' }, { 'Cache-Control': 'no-store' });
+      return;
+    }
     const env = getEnv();
     const configured = isConfigured(env);
     const secret = env.SESSION_SECRET ?? '';

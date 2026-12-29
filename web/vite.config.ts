@@ -2,6 +2,7 @@ import { cpSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { defineConfig, normalizePath, type Plugin } from 'vite';
+import { previewHosts } from './src/mission/previewMissions.ts';
 
 const TUNING_STUB_BODY = JSON.stringify({ tuning: {}, updatedAt: null });
 
@@ -59,12 +60,26 @@ const releaseAssets: Plugin = {
   },
 };
 
+const provenance: Plugin = {
+  name: 'sap-release-info',
+  apply: 'build',
+  generateBundle() {
+    const { VERCEL_GIT_COMMIT_SHA: sha, VERCEL_GIT_COMMIT_REF: branch, VERCEL_ENV: environment } = process.env;
+    if (!environment) return;
+    if (!sha || !/^[a-f0-9]{40}$/.test(sha) || !branch) throw new Error('Missing Git release metadata');
+    if (environment === 'production' && branch !== 'main') throw new Error('Production requires main');
+    this.emitFile({ type: 'asset', fileName: 'release.json', source: JSON.stringify({ sha, branch, environment }) });
+  },
+};
+
 export default defineConfig(({ command }) => ({
   base: './',
   define: {
     __VERCEL_PREVIEW_BUILD__: JSON.stringify(command === 'build' && process.env.VERCEL_ENV === 'preview'),
+    __PREVIEW_HOSTS__: JSON.stringify(command === 'build' ? previewHosts(process.env) : []),
+    __STAGING_BUILD__: JSON.stringify(process.env.VERCEL_GIT_COMMIT_REF === 'staging'),
   },
-  plugins: [tuningApiStubPlugin, releaseAssets],
+  plugins: [tuningApiStubPlugin, releaseAssets, provenance],
   build: {
     target: 'es2022',
     sourcemap: false,

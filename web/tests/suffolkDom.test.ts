@@ -16,6 +16,7 @@ import { MemoryStorage } from '../src/save/storage.ts';
 import { SUFFOLK_BRIEFING_SLIDES } from '../src/ui/briefingScript.ts';
 import { HudShell } from '../src/ui/hud.ts';
 import { AppScreens, type ScreenCallbacks } from '../src/ui/screens.ts';
+import { PIAVE_OPENING } from '../src/ui/piavePresentation.ts';
 import { buildSuffolkHudOverlay, getSuffolkHint } from '../src/ui/suffolkHud.ts';
 
 function makeCallbacks() {
@@ -124,18 +125,20 @@ describe('Suffolk spoken orders', () => {
     setChapter(state, 'piave');
     state.mission.screen = 'briefing';
     callbacks.onPlayBriefingAudio.mockClear();
-    screens.sync(state, null);
+    screens.sync(state, null, false, null, null, { piaveBriefing: { intro: 'opening' } });
     const cut = root.querySelector('[data-role="briefing-cutscene"]')!;
     expect(cut.querySelectorAll('.cutscene-plate[src]')).toHaveLength(0);
     expect(cut.querySelector<HTMLElement>('.piave-stage')!.style.backgroundImage).toContain('suffolk/debrief.webp');
     expect(cut.querySelector('.cutscene-tactical-key')!.textContent).toBe('');
     expect(cut.querySelector('.cutscene-caption')!.textContent).toBe('');
     screens.tickBriefing(15);
-    expect(callbacks.onPlayBriefingAudio).not.toHaveBeenCalled();
+    expect(callbacks.onPlayBriefingAudio.mock.calls[0]![0]).toBe(PIAVE_OPENING.audio);
+    screens.tickBriefing(PIAVE_OPENING.captionStartSec);
+    expect(cut.querySelector('.cutscene-caption')!.textContent).toContain('retrato');
     screens.skipCutscene();
     screens.tickBriefing(15);
     expect(cut.querySelector('.cutscene-caption')!.textContent).toContain('Pilotos');
-    expect(callbacks.onPlayBriefingAudio).toHaveBeenCalledTimes(1);
+    expect(callbacks.onPlayBriefingAudio).toHaveBeenCalledTimes(2);
     screens.skipCutscene();
     expect(root.querySelector<HTMLElement>('[data-role="briefing-card"]')!.hidden).toBe(false);
   });
@@ -227,7 +230,7 @@ describe('Suffolk tutorial debrief screen (AppScreens DOM)', () => {
     if (!alert.hidden) expect(alert.textContent).toContain(destination);
     expect(root.textContent).not.toContain('Pontuação segura');
     root.querySelector<HTMLButtonElement>('[data-action="suffolk-continue"]')!.click();
-    screens.sync(state, null);
+    screens.sync(state, null, false, null, null, { piaveBriefing: { intro: 'opening' } });
     const warning = root.querySelector<HTMLElement>('[data-role="briefing-cutscene"] .briefing-save-warning')!;
     expect(warning.closest('[hidden]')).toBeNull();
     expect(warning.textContent).toContain(destination);

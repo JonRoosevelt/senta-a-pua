@@ -1,0 +1,122 @@
+name: Web release
+on:
+  pull_request:
+    branches: [staging, main]
+  push:
+    branches: [staging, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-release-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web:
+    name: Web CI
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: web
+          lfs: true
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 26
+          package-manager-cache: false
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test -- --maxWorkers=2 --minWorkers=1 --testTimeout=30000
+      - run: npm run build:qa
+      - name: Build protected staging
+        env:
+          VERCEL_ENV: preview
+          VERCEL_GIT_COMMIT_REF: staging
+          VERCEL_GIT_COMMIT_SHA: ${{ github.sha }}
+          VERCEL_URL: senta-a-ci1234567-jonroosevelts-projects.vercel.app
+          VERCEL_BRANCH_URL: senta-a-pua-git-staging-jonroosevelts-projects.vercel.app
+        run: npm run build -- --outDir dist-preview
+      - name: Build production
+        env:
+          VERCEL_ENV: production
+          VERCEL_GIT_COMMIT_REF: main
+          VERCEL_GIT_COMMIT_SHA: ${{ github.sha }}
+        run: npm run build
+      - run: node tests/releaseAssets.mjs && node tests/releaseBoundary.mjs
+
+  staging:
+    name: ${{ github.base_ref == 'main' && 'Staging deployment' || 'Staging push verification' }}
+    needs: web
+    if: ${{ !cancelled() && (github.base_ref == 'main' || github.ref == 'refs/heads/staging') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      statuses: read
+    steps:
+      - name: Verify the current staging commit and Vercel status
+        env:
+          CI_RESULT: ${{ needs.web.result }}
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: ${{ github.event_name == 'push' && github.repository || github.event.pull_request.head.repo.full_name }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$CI_RESULT" = success
+          test "$SOURCE" = "$GITHUB_REPOSITORY"
+          test "$BRANCH" = staging
+          repo="repos/$GITHUB_REPOSITORY"
+          for attempt in {1..9}; do
+            head=$(gh api "$repo/git/ref/heads/staging" --jq .object.sha)
+            test "$head" = "$SHA"
+            state=$(gh api "$repo/commits/$SHA/statuses?per_page=100" --paginate --slurp |
+              jq -er '[.[][] | select((.context | ascii_downcase) == "vercel")][0] |
+                if . == null then "absent"
+                elif .creator.id != 35613825 then error("Unexpected Vercel status author")
+                elif .state == "pending" and .target_url == null then "pending"
+                elif (.target_url | startswith("https://vercel.com/jonroosevelts-projects/senta-a-pua/") | not)
+                then error("Unexpected Vercel project")
+                elif .state == "pending" or .state == "success" then .state
+                else error("Vercel deployment did not succeed") end')
+            if [[ "$state" == success ]]; then break; fi
+            echo "Vercel status $state for $SHA ($attempt/9)"
+            if [[ "$attempt" == 9 ]]; then exit 1; fi
+            sleep 15
+          done
+          echo "Before approval, verify https://senta-a-pua-preview-jonroosevelts-projects.vercel.app/release.json shows staging, preview and $SHA." >> "$GITHUB_STEP_SUMMARY"
+
+  approval:
+    name: ${{ github.base_ref == 'main' && needs.staging.result == 'success' && 'Production approval' || 'No production request' }}
+    needs: staging
+    if: ${{ !cancelled() && github.base_ref == 'main' && needs.staging.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    environment:
+      name: production-approval
+      url: https://senta-a-pua-preview-jonroosevelts-projects.vercel.app/
+    steps:
+      - name: Verify the approved staging revision and proposed merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          git_api="repos/$GITHUB_REPOSITORY/git"
+          tree=$(gh api "$git_api/commits/$SHA" | jq -er '.tree.sha | select(test("^[0-9a-f]{40}$"))')
+          main=$(gh api "$git_api/ref/heads/main" --jq .object.sha)
+          gh api "$git_api/commits/$GITHUB_SHA" |
+            jq -e --arg main "$main" --arg head "$SHA" --arg tree "$tree" '
+              [.parents[].sha] == [$main, $head] and .tree.sha == $tree
+              or error("The tested merge must use current main and the approved staging tree")'
+          head=$(gh api "$git_api/ref/heads/staging" --jq .object.sha)
+          test "$head" = "$SHA"
+          echo "Approved staging revision $SHA, tree $tree, against main $main for manual merge." >> "$GITHUB_STEP_SUMMARY"

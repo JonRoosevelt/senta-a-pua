@@ -415,3 +415,9 @@ A direção de arte do projeto segue o estilo **low-poly de alto contraste**:
 >
 > - [x] Recuperar os controles, o HUD, a iluminação e os modelos dos quatro capítulos da versão `DqjMNYu1` (commit `1b72868bcf`).
 > - [x] Recompilar os 512 arquivos de origem em ambiente limpo e conferir os 198 arquivos estáticos pelo SHA-256. Todos coincidiram com o manifesto de produção.
+
+> **Web release workflow · 2026-12-29**
+>
+> - [x] Add [PR checks and release instructions](docs/WEB_RELEASE.md) for staging and main. Keep the installed PWA origin, four unlocked Preview chapters and Gym Lab. Keep production tuning read-only.
+> - [ ] Verify automated staging delivery at the protected fixed address, test the current Git SHA and obtain Jonathan's approval on the staging-to-main PR.
+> - [ ] Verify the production Git rebuild against the merged main SHA and check the public game.

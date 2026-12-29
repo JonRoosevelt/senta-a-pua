@@ -14,7 +14,7 @@ import {
 } from '../core/input.ts';
 import { ControlsSettingsView } from './controlsView.ts';
 import type { GameState } from '../core/state.ts';
-import { DEBUG_GATE } from '../debug/gate.ts';
+import { DEBUG_GATE, LAB_PREVIEW, LAB_URL } from '../debug/gate.ts';
 import { CAMPAIGN_ORDER, getMissionDefById, isChapterId, type ChapterId } from '../mission/catalog.ts';
 import { saveRecoveryText } from '../mission/campaign.ts';
 import { getChapter } from '../mission/chapter.ts';
@@ -537,6 +537,13 @@ export class AppScreens {
         <small class="menu-build"></small>
       </div>`;
 
+    if (LAB_PREVIEW && LAB_URL) {
+      q(menu, '.menu-actions').insertAdjacentHTML('beforeend', `
+        <div role="group" aria-label="Prévia" style="position:fixed;right:max(12px,env(safe-area-inset-right));top:calc(44px + env(safe-area-inset-top));display:grid;width:min(40vw,200px);background:#081f32ed;border-top:2px solid var(--gold)">
+          <span style="padding-top:8px;font-size:11px;color:var(--gold)">PRÉVIA</span>
+          <button type="button" class="screen-btn" data-action="preview-gym">GYM LAB ↗</button>
+        </div>`);
+    }
     q(menu, '.menu-build').textContent = `Versão ${buildId}`;
     this.startButton = q<HTMLButtonElement>(menu, '[data-action="start"]');
     this.startButton.hidden = !callbacks.onStart;
@@ -1133,6 +1140,10 @@ export class AppScreens {
       this.controlsView.handleAction(action, button);
       return;
     }
+    if (LAB_PREVIEW && LAB_URL && this.active === 'menu' && action === 'preview-gym') {
+      window.open(LAB_URL, '_blank', 'noopener');
+      return;
+    }
     switch (action) {
       case 'confirm-cancel':
         this.closeConfirmDialog(true);
@@ -1474,7 +1485,7 @@ export class AppScreens {
       this.debriefActionsEl.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true });
       return true;
     }
-    if (this.piave.scene === 'direct' || this.piave.scene === 'quiet') {
+    if (this.piave.scene === 'opening') {
       this.enterCutsceneSlide(0);
       return true;
     }
@@ -2765,8 +2776,8 @@ export class AppScreens {
     }
     const closing = chapter === 'piave' && screen === 'debrief' && summary?.outcome === 'debrief' &&
       !state.player.isDead && (extras.piaveReturn || this.piave.scene === 'return');
-    const restoreFlight = state.mission.hasPendingRestore && state.mission.pendingCheckpointId !== 'piave_briefing';
-    const intro = extras.piaveBriefing?.intro ?? (restoreFlight ? 'orders' : 'quiet');
+    const restoreBriefing = state.mission.hasPendingRestore && state.mission.pendingCheckpointId === 'piave_briefing';
+    const intro = extras.piaveBriefing?.intro ?? (restoreBriefing ? 'opening' : 'orders');
     const piaveScene = closing ? 'return' : chapter === 'piave' && intro !== 'orders' ? intro : 0;
     const keepSettingsOnMenu = this.active === 'settings' && this.settingsOrigin === 'menu';
     const keepSettingsOnPause = this.active === 'settings' && this.settingsOrigin === 'pause';
