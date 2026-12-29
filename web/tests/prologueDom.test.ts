@@ -353,8 +353,7 @@ describe('Sprint 2 UI: chapter briefings (briefingScript -> AppScreens DOM)', ()
       'MISSÃO 01 · PONTE DO PIAVE',
     );
     expect(briefingEl.querySelectorAll('.cutscene-dot')).toHaveLength(4);
-    expect(screens.piave.scene).toBe('quiet');
-    screens.skipCutscene();
+    expect(screens.piave.scene).toBe(0);
     const room = briefingEl.querySelector<HTMLImageElement>('[data-frame="room"]')!;
     expect(room.src).toMatch(/\/briefing\/slide_01_briefing_room\.webp$/);
     room.dispatchEvent(new Event('load'));

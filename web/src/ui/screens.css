@@ -3026,7 +3026,10 @@
   object-fit: cover;
 }
 
-.piave-stage [data-frame="print"] { object-position: 50% 100%; }
+[data-piave="opening"] :is([data-frame="room"], .cutscene-stamp) {
+  opacity: var(--room-opacity, 0);
+}
+
 [data-piave][data-picture="room"] .cutscene-stamp {
   max-width: calc(100% - 44px);
   bottom: calc(var(--strip) + 10px);
@@ -3037,12 +3040,21 @@
 [data-piave="return"]:not([data-picture]) {
   background: transparent;
 }
-.piave-stage [data-frame="inah"] { object-position: 50% 25%; }
 .piave-stage [data-frame="return"] { object-position: 50% 0%; }
-.piave-stage [data-frame="chart"] { object-fit: contain; }
+.piave-stage :is([data-frame="print"], [data-frame="inah"], [data-frame="chart"]) { object-fit: contain; }
 
 [data-piave]:not([data-piave="orders"]) .cutscene-topbar {
   justify-content: flex-end;
+}
+
+[data-piave="opening"] .cutscene-topbar .cutscene-controls .cutscene-ctrl-btn[data-action]:is(:hover, :focus-visible, .is-gamepad-focus) {
+  background: #14191e;
+}
+
+[data-piave="opening"] .cutscene-ctrl-btn.is-gamepad-focus,
+body:not(.input-gamepad-nav) [data-piave="opening"] .cutscene-ctrl-btn:focus-visible {
+  outline: 2px solid #fff6dc;
+  outline-offset: -3px;
 }
 
 [data-piave] .cutscene-bottom {
@@ -3086,8 +3098,6 @@
 [data-slide="2"] .piave-stage.pair .pair { opacity: 1; }
 
 @media (prefers-reduced-motion: no-preference) {
-  .piave-stage [data-frame="room"] { animation: piave-room .32s ease-out; }
-  .piave-paused .piave-stage [data-frame="room"] { animation-play-state: paused; }
   [data-slide="1"] .piave-stage:not(.bend) .outbound,
   [data-slide="1"] .piave-stage.bend .rail,
   [data-slide="3"] .piave-stage .home {
@@ -3097,11 +3107,6 @@
     stroke-dasharray: 1;
     stroke-dashoffset: calc(1 - var(--trace, 0));
   }
-}
-
-@keyframes piave-room {
-  from { clip-path: inset(100% 0 0); }
-  to { clip-path: inset(0); }
 }
 
 @media (max-width: 920px) {

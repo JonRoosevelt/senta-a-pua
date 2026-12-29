@@ -1,5 +1,7 @@
 // @vitest-environment happy-dom
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { list, put } from '@vercel/blob';
+import { STAGING_HOST, previewHosts } from '../src/mission/previewMissions.ts';
 import { mountAdminTuning } from '../src/ui/adminTuning.ts';
 import { createLiveTuningController, registerLiveTuningController } from '../src/tuning/liveTuningController.ts';
 import {
@@ -14,6 +16,7 @@ import {
 import type { ApiRequestLike, ApiResponseLike } from '../api/_http.ts';
 import { createTuningAuthHandler } from '../api/tuning-auth.ts';
 import {
+  createBlobTuningStore,
   createTuningHandler,
   normalizeStoredSnapshot,
   type TuningSnapshot,
@@ -59,7 +62,7 @@ function makeReq(
     headers?: Record<string, string>;
   } = {},
 ): ApiRequestLike {
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = { host: STAGING_HOST, 'x-forwarded-proto': 'https' };
   if (opts.cookie) headers.cookie = opts.cookie;
   if (opts.headers) Object.assign(headers, opts.headers);
   return { method, url: opts.url ?? '/api/tuning', headers, body: opts.body };
@@ -79,6 +82,79 @@ function createMemoryStore(initial: TuningSnapshot = { tuning: {}, updatedAt: nu
   };
   return { store, writes, peek: () => current };
 }
+
+vi.mock('@vercel/blob', () => ({ list: vi.fn(), put: vi.fn() }));
+
+const staging = {
+  VERCEL_ENV: 'preview',
+  VERCEL_GIT_COMMIT_REF: 'staging',
+  VERCEL_URL: 'senta-a-123456789-jonroosevelts-projects.vercel.app',
+  VERCEL_BRANCH_URL: 'senta-a-pua-git-staging-jonroosevelts-projects.vercel.app',
+};
+beforeEach(() => {
+  for (const [key, value] of Object.entries(staging)) vi.stubEnv(key, value);
+});
+afterEach(() => { vi.unstubAllEnvs(); });
+
+describe('Release boundary', () => {
+  const secret = 'test-secret';
+  const cookie = 'sap_admin=' + signAdminSession(secret, Date.now());
+  const auth = createTuningAuthHandler({ getEnv: () => ({ ADMIN_PASSWORD: 'test', SESSION_SECRET: secret }) });
+
+  it('keeps staging writes separate from production reads in the same Blob store', async () => {
+    vi.stubEnv('BLOB_READ_WRITE_TOKEN', 'mock-only');
+    const snapshot = { tuning: {}, updatedAt: null };
+    await createBlobTuningStore().write(snapshot);
+    expect(put).toHaveBeenCalledWith('staging/live-tuning.json', JSON.stringify(snapshot), expect.anything());
+    vi.stubEnv('VERCEL_ENV', 'production');
+    vi.mocked(list).mockResolvedValue({ blobs: [], hasMore: false });
+    await createBlobTuningStore().read();
+    expect(list).toHaveBeenCalledWith({ prefix: 'live-tuning.json', limit: 1 });
+  });
+
+  it.each(previewHosts(staging))('allows admin only on a trusted staging host %s', async (host) => {
+    const { store, writes } = createMemoryStore();
+    const handler = createTuningHandler({ store, getSessionSecret: () => secret });
+    const options = { cookie, headers: { host } };
+    const res = createMockRes();
+    await auth(makeReq('GET', options), res.res);
+    expect(res.json().authenticated).toBe(true);
+    await handler(makeReq('PUT', options), res.res);
+    expect(writes).toHaveLength(1);
+  });
+
+  it.each([
+    ['production', 'staging', STAGING_HOST, 'https'],
+    [undefined, 'staging', STAGING_HOST, 'https'],
+    ['preview', 'main', STAGING_HOST, 'https'],
+    ['preview', 'feature', staging.VERCEL_URL, 'https'],
+    ['preview', 'staging', 'senta-a-pua.vercel.app', 'https'],
+    ['preview', 'staging', staging.VERCEL_URL + '.example.org', 'https'],
+    ['preview', 'staging', STAGING_HOST, 'http'],
+  ] as const)('keeps tuning read-only on %s %s %s %s', async (environment, branch, host, protocol) => {
+    vi.stubEnv('VERCEL_ENV', environment);
+    vi.stubEnv('VERCEL_GIT_COMMIT_REF', branch);
+    const headers = { host, 'x-forwarded-proto': protocol };
+    const { store, writes } = createMemoryStore({ tuning: { fogNear: 420 }, updatedAt: null });
+    const handler = createTuningHandler({ store, getSessionSecret: () => secret });
+    for (const method of ['GET', 'POST', 'DELETE']) {
+      const mock = createMockRes();
+      await auth(makeReq(method, { cookie, headers, body: { password: 'test' } }), mock.res);
+      expect(mock.status()).toBe(404);
+      expect(mock.header('set-cookie')).toBeUndefined();
+    }
+    for (const method of ['PUT', 'DELETE']) {
+      const mock = createMockRes();
+      await handler(makeReq(method, { cookie, headers }), mock.res);
+      expect(mock.status()).toBe(405);
+      expect(mock.header('allow')).toBe('GET');
+    }
+    expect(writes).toHaveLength(0);
+    const mock = createMockRes();
+    await handler(makeReq('GET', { headers }), mock.res);
+    expect(mock.json().tuning).toEqual({ fogNear: 420 });
+  });
+});
 
 describe('Wave 15 admin auth helpers', () => {
   it('verifies admin passwords with constant-time SHA-256 digests', () => {
@@ -204,7 +280,7 @@ describe('Wave 15 tuning-auth handler', () => {
     mock = createMockRes();
     await handler(makeReq('POST', { body: { password: 'piave-1944' } }), mock.res);
     expect(mock.status()).toBe(200);
-    expect(mock.header('set-cookie')).not.toContain('Secure');
+    expect(mock.header('set-cookie')).toContain('Secure');
   });
 
   it('DELETE clears the cookie and returns unauthenticated', async () => {
@@ -507,7 +583,7 @@ describe('Wave 15 admin live tuning UI (DOM)', () => {
       expect(calls.some((call) => call.method === 'PUT')).toBe(false);
       drawerButtons[0]!.click();
       await waitFor(() =>
-        document.querySelector('.sap-admin-banner')?.textContent === 'Salvo ao vivo para todos os jogadores!',
+        document.querySelector('.sap-admin-banner')?.textContent === 'Ajustes salvos na prévia.',
       );
       const putCall = calls.find((c) => c.url === '/api/tuning' && c.method === 'PUT');
       expect(putCall).toBeDefined();

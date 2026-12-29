@@ -1,6 +1,7 @@
 node_modules/
 dist/
 dist-qa/
+dist-preview/
 *.tsbuildinfo
 .vercel/
 .vercel

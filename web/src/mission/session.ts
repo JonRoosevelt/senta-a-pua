@@ -146,7 +146,7 @@ export interface CheckpointHudView {
 }
 
 export interface PiaveBriefing {
-  intro: 'direct' | 'quiet' | 'orders';
+  intro: 'opening' | 'orders';
 }
 
 export interface DebriefSummary {
@@ -281,7 +281,7 @@ export class MissionSession {
   private piaveFinalSaved = false;
   private piavePointAwardedThisRun: { before: number; after: number } | null = null;
   piaveRunwaySpawnRevision = 0;
-  piaveBriefing: PiaveBriefing = { intro: 'quiet' };
+  piaveBriefing: PiaveBriefing = { intro: 'orders' };
 
   constructor(state: GameState, options: MissionSessionOptions = {}) {
     this.state = state;
@@ -425,7 +425,7 @@ export class MissionSession {
     this.suppressHeldInput();
     this.prologue.active = false;
     this.suffolk.active = false;
-    this.piaveBriefing = { intro: chapter === MISSION_ID_PIAVE ? 'direct' : 'quiet' };
+    this.piaveBriefing = { intro: 'orders' };
     startNewGame(this.state, this.save, chapter);
     clearPendingCheckpoint(this.state);
     this.state.mission.paused = false;
@@ -453,7 +453,7 @@ export class MissionSession {
 
   private prepareChapterReplay(chapter: ChapterId, fromPicker = false): void {
     const m = this.state.mission;
-    this.piaveBriefing = { intro: fromPicker ? 'direct' : 'orders' };
+    this.piaveBriefing = { intro: 'orders' };
     this.campaignBeforeReplay ??= { chapter: getChapter(this.state), mission: { ...m }, fromPicker };
     this.suppressHeldInput();
     this.prologue.active = false;
@@ -497,7 +497,7 @@ export class MissionSession {
     this.piavePointAwardedThisRun = null;
     refreshSaveRuntime(this.state, this.save, !this.previewMissions);
     this.state.mission.paused = false;
-    this.piaveBriefing = { intro: snapshot.checkpoint_id === 'piave_briefing' ? 'quiet' : 'orders' };
+    this.piaveBriefing = { intro: snapshot.checkpoint_id === 'piave_briefing' ? 'opening' : 'orders' };
     if (snapshot.mission_id === MISSION_ID_SUFFOLK) this.state.save.lastWriteOk = null;
     if (snapshot.mission_id === MISSION_ID_SUFFOLK && snapshot.checkpoint_id === 'suffolk_takeoff' &&
         snapshot.progress?.phase === 'SUFFOLK_FINAL') {
@@ -742,7 +742,7 @@ export class MissionSession {
       return true;
     }
     const m = this.state.mission;
-    this.piaveBriefing = { intro: 'quiet' };
+    this.piaveBriefing = { intro: 'opening' };
     m.state = 'PIAVE_BRIEFING';
     m.stateLabel = getStateLabel('PIAVE_BRIEFING');
     m.checkpointId = 'piave_briefing';

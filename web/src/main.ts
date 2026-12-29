@@ -35,7 +35,7 @@ import {
   createInitialGameState,
   type SimulationHooks,
 } from './core/state.ts';
-import { DEBUG_GATE, LAB_ACTIVE, PIAVE_GYM, PRIVATE_PREVIEW, SUFFOLK_GYM, SUZZARA_GYM } from './debug/gate.ts';
+import { ADMIN_ENABLED, DEBUG_GATE, LAB_ACTIVE, PIAVE_GYM, PRIVATE_PREVIEW, SUFFOLK_GYM, SUZZARA_GYM } from './debug/gate.ts';
 import type { DebugHandle } from './debug/install.ts';
 import { FlightArrival } from './ui/flightArrival.ts';
 import { getChapter } from './mission/chapter.ts';
@@ -1654,9 +1654,9 @@ async function boot(): Promise<void> {
     requestAnimationFrame(frame);
   };
 
-  const adminRoute =
+  const adminRoute = ADMIN_ENABLED && (
     window.location.pathname === '/admin' || window.location.pathname === '/admin/' ||
-    new URLSearchParams(window.location.search).get('admin') === '1';
+    params.get('admin') === '1');
   if (!gym && !chapterGym && adminRoute) void import('./ui/adminTuning.ts').then((mod) => mod.mountAdminTuning());
 
   requestAnimationFrame(frame);

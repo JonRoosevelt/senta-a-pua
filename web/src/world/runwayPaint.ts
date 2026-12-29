@@ -11,10 +11,13 @@ export interface MarkingRect {
 export function applyRunwayPaint(
   material: THREE.MeshStandardMaterial, color: number, width: number,
   startZ: number, endZ: number, markings: MarkingRect[],
+  pavement?: (pixels: Uint8Array, cols: number, rows: number) => void,
 ): void {
   const cols = 256;
   const rows = 2048;
-  const pixels = new Uint8Array(cols * rows);
+  const channels = pavement ? 2 : 1;
+  const pixels = new Uint8Array(cols * rows * channels);
+  pavement?.(pixels, cols, rows);
   const u = (x: number) => Math.round((x / width + 0.5) * cols);
   const v = (z: number) => Math.round((endZ - z) / (endZ - startZ) * rows);
   for (const { x, z, w, l } of markings) {
@@ -22,10 +25,10 @@ export function applyRunwayPaint(
     const right = u(x + w / 2);
     const bottom = v(z - l / 2);
     for (let row = v(z + l / 2); row < bottom; row++) {
-      pixels.fill(255, row * cols + left, row * cols + right);
+      for (let col = left; col < right; col++) pixels[(row * cols + col) * channels] = 255;
     }
   }
-  const mask = new THREE.DataTexture(pixels, cols, rows, THREE.RedFormat);
+  const mask = new THREE.DataTexture(pixels, cols, rows, pavement ? THREE.RGFormat : THREE.RedFormat);
   mask.generateMipmaps = true;
   mask.minFilter = THREE.LinearMipmapLinearFilter;
   mask.magFilter = THREE.LinearFilter;
@@ -34,7 +37,7 @@ export function applyRunwayPaint(
   material.map = mask;
   const compile = material.onBeforeCompile;
   const key = material.customProgramCacheKey();
-  material.customProgramCacheKey = () => key + '|runway-paint-v1';
+  material.customProgramCacheKey = () => key + (pavement ? '|runway-concrete-v1' : '|runway-paint-v1');
   material.onBeforeCompile = (shader, renderer) => {
     compile.call(material, shader, renderer);
     shader.uniforms.uRunwayPaint = { value: new THREE.Color(color) };
@@ -42,7 +45,9 @@ export function applyRunwayPaint(
       .replace('#include <common>', '#include <common>\nuniform vec3 uRunwayPaint;')
       .replace('#include <map_fragment>', '')
       .replace('#include <roughnessmap_fragment>', `
-        diffuseColor.rgb = mix(diffuseColor.rgb, uRunwayPaint, texture2D(map, vMapUv).r);
+        vec2 runway = texture2D(map, vMapUv).rg;
+        ${pavement ? 'diffuseColor.rgb *= runway.g * (255.0 / 128.0);' : ''}
+        diffuseColor.rgb = mix(diffuseColor.rgb, uRunwayPaint, runway.r);
         #include <roughnessmap_fragment>`);
   };
 }

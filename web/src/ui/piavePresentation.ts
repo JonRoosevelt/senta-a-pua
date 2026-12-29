@@ -1,12 +1,23 @@
 import { CAST } from '../audio/characters.ts';
+import { smoothstep } from '../core/math.ts';
 import { BRIEFING_SLIDES, getCaptionAtTime } from './briefingScript.ts';
 import type { ScreenCallbacks } from './screens.ts';
 
-export type PiaveScene = 'direct' | 'quiet' | 'return' | number;
+export type PiaveScene = 'opening' | 'return' | number;
 
 const orders = BRIEFING_SLIDES;
 const chart = orders[1]!;
-const opening = { audio: '/audio/piave/ramos-inah.mp3', durationSec: 4.9 };
+const imageWaitSec = 15;
+export const PIAVE_OPENING = {
+  audio: '/audio/piave/ramos-retrato.mp3',
+  captionStartSec: 0.526,
+  beachSec: 3.04,
+  printSec: 4.4,
+  durationSec: 4.9,
+  printHoldSec: 0.30,
+  dissolveSec: 0.60,
+  roomHoldSec: 0.35,
+} as const;
 const closing = { audio: '/audio/piave/ramos-return.mp3', durationSec: 5.8 };
 
 export class PiavePresentation {
@@ -14,7 +25,9 @@ export class PiavePresentation {
   private readonly caption: HTMLElement;
   private readonly pause: HTMLButtonElement;
   private readonly images = new Map<string, HTMLImageElement>();
+  private readonly reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   private elapsed = 0;
+  private handoffSec: number | null = null;
   private waiting = false;
   private ended = false;
   private suspended = false;
@@ -45,8 +58,9 @@ export class PiavePresentation {
 
   get prop(): number | undefined {
     if (this.scene === null || typeof this.scene === 'number') return undefined;
-    const duration = this.scene === 'return' ? closing.durationSec : opening.durationSec;
-    return this.waiting ? 0 : Math.max(0, Math.min(1, this.elapsed / 0.15, (duration - this.elapsed) / 0.5));
+    const duration = this.scene === 'return' ? closing.durationSec : PIAVE_OPENING.durationSec;
+    if (this.waiting || this.handoffSec !== null) return 0;
+    return Math.max(0, Math.min(1, this.elapsed / 0.15, (duration - this.elapsed) / 0.5));
   }
 
   togglePause(): void {
@@ -92,8 +106,6 @@ export class PiavePresentation {
     if (image?.dataset.ready !== 'yes' || !image.hidden) return;
     const prior = this.images.get(this.root.dataset.picture ?? '');
     this.stage.style.backgroundImage = name === 'room' && prior ? `url("${prior.src}")` : '';
-    this.stage.style.backgroundSize = name === 'room' ? 'cover' : 'contain';
-    this.stage.style.backgroundPosition = prior?.dataset.frame === 'inah' ? '50% 25%' : name === 'room' ? 'center bottom' : 'center';
     for (const other of this.images.values()) other.hidden = other !== image;
     this.root.dataset.picture = name;
   }
@@ -105,6 +117,8 @@ export class PiavePresentation {
     this.waiting = true;
     this.ended = false;
     this.elapsed = 0;
+    this.handoffSec = null;
+    this.root.style.removeProperty('--room-opacity');
     this.caption.textContent = '';
     this.caption.setAttribute('aria-label', typeof scene === 'number' ? CAST.commander.name : CAST.ramos.name);
     this.root.dataset.piave = typeof scene === 'number' ? 'orders' : scene;
@@ -126,31 +140,48 @@ export class PiavePresentation {
     this.tick(0);
   }
 
+  private handoff(t: number): boolean {
+    const { printHoldSec, dissolveSec, roomHoldSec } = PIAVE_OPENING;
+    const room = this.images.get('room')!;
+    if (!room.dataset.ready && t > printHoldSec) {
+      this.elapsed += t - printHoldSec;
+      if (this.elapsed < imageWaitSec) t = printHoldSec;
+      else room.dataset.ready = 'failed';
+    }
+    this.handoffSec = t;
+    if (t <= printHoldSec) return false;
+    const fade = t - printHoldSec;
+    const opacity = this.reducedMotion.matches
+      ? Number(fade >= dissolveSec / 2) : smoothstep(0, dissolveSec, fade);
+    if (opacity > 0) this.display('room');
+    this.root.style.setProperty('--room-opacity', String(opacity));
+    return t >= printHoldSec + dissolveSec + roomHoldSec;
+  }
+
   tick(dt: number): boolean {
     const scene = this.scene;
     if (scene === null || this.paused) return false;
+    if (this.handoffSec !== null) return this.handoff(this.handoffSec + dt);
     const slide = typeof scene === 'number' ? orders[scene]! : null;
-    const cue = slide ?? (scene === 'return' ? closing : opening);
+    const cue = slide ?? (scene === 'return' ? closing : PIAVE_OPENING);
     if (this.waiting) {
       this.elapsed += dt;
       const frame = slide ? scene === 0 ? 'room' : 'chart' : scene === 'return' ? 'return' : 'print';
       const pending = (name: string) => !this.images.get(name)?.dataset.ready;
-      if (this.elapsed < 15 && (pending(frame) || (frame === 'print' && pending('inah')))) return false;
+      if (this.elapsed < imageWaitSec && (pending(frame) || (frame === 'print' && pending('inah')))) return false;
       this.elapsed = 0;
       this.waiting = false;
       this.display(frame);
-      if (scene !== 'quiet') {
-        const generation = this.generation;
-        this.callbacks.onPlayBriefingAudio?.(this.url(cue.audio),
-          () => { if (generation === this.generation) this.ended = true; },
-          () => { if (generation === this.generation) this.callbacks.onStopBriefingAudio?.(); },
-          () => {});
-      }
+      const generation = this.generation;
+      this.callbacks.onPlayBriefingAudio?.(this.url(cue.audio),
+        () => { if (generation === this.generation) this.ended = true; },
+        () => { if (generation === this.generation) this.callbacks.onStopBriefingAudio?.(); },
+        () => {});
       const next = typeof scene === 'number' ? orders[scene + 1] : scene === 'return' ? null : orders[0];
       if (next) this.callbacks.onPreloadBriefingAudio?.(this.url(next.audio));
       dt = 0;
     }
-    const audio = scene === 'quiet' ? null : this.callbacks.onGetBriefingAudioTime?.();
+    const audio = this.callbacks.onGetBriefingAudioTime?.();
     if (audio === 'pending') return false;
     const t = this.ended ? cue.durationSec : audio ?? this.elapsed + dt;
     this.elapsed = t;
@@ -167,11 +198,15 @@ export class PiavePresentation {
     } else if (scene === 'return') {
       text = t < 2.688 ? 'Subi fazendo a curva.' : t < 5.103 ? 'Lá embaixo, vi as explosões.' : '';
     } else {
-      this.display(t >= 2.52 && t < 4.4 ? 'inah' : 'print');
-      if (scene === 'direct' && t >= 0.165 && t < 4.4) text = 'Em 1941, casei com Maria Inah.';
+      const { captionStartSec, beachSec, printSec } = PIAVE_OPENING;
+      this.display(t >= beachSec && t < printSec ? 'inah' : 'print');
+      if (t >= captionStartSec && t < printSec) text = 'Eu olhava pro retrato e quase ouvia a voz dela.';
     }
     if (this.caption.textContent !== text) this.caption.textContent = text;
-    return this.ended || (audio == null && t >= cue.durationSec);
+    const finished = this.ended || (audio == null && t >= cue.durationSec);
+    if (scene !== 'opening' || !finished) return finished;
+    this.elapsed = 0;
+    return this.handoff(t - cue.durationSec);
   }
 
   cancel(): void {
@@ -184,6 +219,7 @@ export class PiavePresentation {
     this.root.classList.remove('piave-paused');
     this.caption.textContent = '';
     this.scene = null;
+    this.root.style.removeProperty('--room-opacity');
     delete this.root.dataset.piave;
     delete this.root.dataset.picture;
     this.stage.removeAttribute('style');

@@ -1,7 +1,8 @@
 import { isPrivatePreviewHost } from '../mission/previewMissions.ts';
 
 const QA_BUILD = import.meta.env.MODE === 'qa' && import.meta.env.VITE_QA === '1';
-export const PRIVATE_PREVIEW = __VERCEL_PREVIEW_BUILD__ && isPrivatePreviewHost(window.location);
+export const PRIVATE_PREVIEW = __VERCEL_PREVIEW_BUILD__ && isPrivatePreviewHost(window.location, __PREVIEW_HOSTS__);
+export const ADMIN_ENABLED = import.meta.env.DEV || QA_BUILD || (__STAGING_BUILD__ && PRIVATE_PREVIEW);
 export const DEBUG_GATE: boolean =
   import.meta.env.DEV ||
   (QA_BUILD && typeof location !== 'undefined' && new URLSearchParams(location.search).get('debug') === '1');

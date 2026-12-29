@@ -244,7 +244,7 @@ class AdminTuningPanel {
         }
       }
       if (res.status === 503) {
-        error.textContent = 'Admin não configurado no servidor (ADMIN_PASSWORD / SESSION_SECRET).';
+        error.textContent = 'Admin não configurado neste ambiente.';
       } else if (res.status === 401) {
         error.textContent = 'Senha incorreta.';
       } else {
@@ -447,7 +447,7 @@ class AdminTuningPanel {
       this.updatedAt = typeof data.updatedAt === 'string' ? data.updatedAt : null;
       this.updateMeta();
       this.refreshRows();
-      this.showBanner('Salvo ao vivo para todos os jogadores!', 'success');
+      this.showBanner('Ajustes salvos na prévia.', 'success');
     } catch {
       this.showBanner('Falha ao salvar ao vivo. Tente novamente.', 'error');
     } finally {
@@ -480,7 +480,7 @@ class AdminTuningPanel {
       this.updatedAt = updatedAt;
       this.updateMeta();
       this.refreshRows();
-      this.showBanner('Padrão restaurado para todos os jogadores.', 'success');
+      this.showBanner('Padrão restaurado na prévia.', 'success');
     } catch {
       this.showBanner('Falha ao restaurar o padrão.', 'error');
     } finally {

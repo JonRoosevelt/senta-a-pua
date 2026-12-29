@@ -2,7 +2,9 @@ import * as THREE from 'three';
 import { SEGUNDA_DEFENSE } from '../combat/segundaDefense.ts';
 import { segundaCanalX as wetX, SEGUNDA_POLES, SEGUNDA_RAIL, SEGUNDA_WEST_RAIL, segundaRailPoseAt, segundaWestRailPoseAt } from '../combat/segundaRail.ts';
 import { SEGUNDA_TRAIN } from '../combat/segundaTrain.ts';
+import { localPoint, segmentBoxT } from '../core/math.ts';
 import { createRng } from '../core/rng.ts';
+import { PISA_RUNWAY } from '../mission/segundaRunway.ts';
 import type { AssetLoader, InstancedAssetTransform } from '../render/assetLoader.ts';
 import { applyGroundDetail, treeFloor } from './groundDetail.ts';
 import { rushClump, winterCrown, winterWater } from './segundaWinter.ts';
@@ -315,8 +317,32 @@ export function createSegundaLandscape(loader?: AssetLoader, onReady?: (updates:
       if (clear && farms.next() < 0.52) reeds(x + 1, z, 0, (b.x - a.x) / (b.y - a.y));
     } else {
       const ridge = Math.min(0.15, margin * 0.14);
-      quad(at(0, 0), at(1, 0), at(1, margin / 2, ridge), at(0, margin / 2, ridge), 0x756f47);
-      quad(at(0, margin / 2, ridge), at(1, margin / 2, ridge), at(1, margin), at(0, margin), 0x625e3d);
+      const { center, headingDeg, width, length: runwayLength } = PISA_RUNWAY;
+      const local = (t: number) => {
+        const [x, y, z] = at(t, margin / 2);
+        return localPoint({ x, y, z }, center, THREE.MathUtils.degToRad(-headingDeg));
+      };
+      // Include both slopes when clipping the crest to the pavement.
+      const w = (width + margin) / 2, d = (runwayLength + margin) / 2;
+      const start = local(0), end = local(1);
+      const enter = segmentBoxT(start, end, -w, w, -Infinity, Infinity, -d, d);
+      function bank(from: number, to: number, h0: number, h1: number) {
+        if (to <= from) return;
+        const p = at(from, margin / 2, h0), q = at(to, margin / 2, h1);
+        quad(at(from, 0), at(to, 0), q, p, 0x756f47);
+        quad(p, q, at(to, margin), at(from, margin), 0x625e3d);
+      }
+      if (enter === Infinity) {
+        bank(0, 1, ridge, ridge);
+      } else {
+        const exit = 1 - segmentBoxT(end, start, -w, w, -Infinity, Infinity, -d, d);
+        const before = Math.max(0, enter - 2 / length), after = Math.min(1, exit + 2 / length);
+        bank(0, before, ridge, ridge);
+        bank(before, enter, ridge, 0);
+        bank(enter, exit, 0, 0);
+        bank(exit, after, 0, ridge);
+        bank(after, 1, ridge, ridge);
+      }
     }
     const east = x > -950 && x < 820 && z > -1240 && z < 320;
     const inbound = x > 2680 && x < 4310 && z > -690 && z < 430;

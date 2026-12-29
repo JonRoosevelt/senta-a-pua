@@ -167,6 +167,24 @@ it('keeps the church lane above both drain banks', () => {
   }
 });
 
+it('keeps the field ridge below Pisa paint across the west edge, center dash and east side', () => {
+  const loader = new AssetLoader();
+  vi.spyOn(loader, 'loadInstancedAsset').mockResolvedValue(null);
+  const pisa = createPisa(loader);
+  pisa.updateMatrixWorld();
+  const pavement = pisa.getObjectByName('pisa_pavement') as Mesh;
+  const banks = createSegundaLandscape().getObjectByName('segunda_banks_and_rail') as Mesh;
+  const ray = new Raycaster(new Vector3(), new Vector3(0, -1, 0));
+  for (const [x, z] of [[3482.1, -1560], [3500, -1725], [3511, -1835]] as const) {
+    ray.ray.origin.set(x, 2, z);
+    const surface = ray.intersectObject(pavement)[0]!;
+    expect(ray.intersectObject(banks)[0]!.point.y).toBeLessThanOrEqual(surface.point.y + 1e-6);
+  }
+  ray.ray.origin.set(3480, 2, -1540);
+  expect(ray.intersectObject(banks)[0]!.point.y).toBeGreaterThan(0.1);
+  loader.dispose();
+});
+
 it('leaves both Pisa approaches clear of crowns and water', () => {
   const loader = new AssetLoader();
   vi.spyOn(loader, 'loadInstancedAsset').mockResolvedValue(null);
