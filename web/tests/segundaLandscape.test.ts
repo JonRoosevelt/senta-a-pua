@@ -396,12 +396,16 @@ it('keeps cargo bounds and one visible model per winter site across close passes
   for (const batch of [houses, distant]) {
     const material = batch.material as MeshStandardMaterial;
     expect(material.transparent).toBe(false);
+    expect(material.color.r).toBeCloseTo(0.81);
+    expect(material.customProgramCacheKey()).toContain('winter-masonry');
+    expect(material.vertexColors).toBe(false);
+    expect(batch.geometry.hasAttribute('color')).toBe(false);
     expect(batch.castShadow && batch.receiveShadow).toBe(true);
     batch.geometry.computeBoundingBox();
     expect(batch.geometry.boundingBox!.min.toArray()).toEqual([-5, 0, -3.625]);
     expect(batch.geometry.boundingBox!.max.toArray()).toEqual([5, 7, 3.625]);
   }
-  for (const batch of [houses, mesh('farmhouse-lod'), mesh('outbuilding'), mesh('smoking-farmhouse')]) {
+  for (const batch of [houses, distant, mesh('farmhouse-lod'), mesh('outbuilding'), mesh('smoking-farmhouse')]) {
     const paint = batch.material as MeshStandardMaterial;
     const textures = [paint.map, paint.normalMap, paint.roughnessMap];
     expect(textures.every(texture => texture instanceof Texture), batch.name).toBe(true);
@@ -409,8 +413,6 @@ it('keeps cargo bounds and one visible model per winter site across close passes
     expect(batch.geometry.hasAttribute('uv')).toBe(true);
     expect(paint.transparent).toBe(false);
   }
-  expect((distant.material as MeshStandardMaterial).vertexColors).toBe(true);
-  expect(distant.geometry.hasAttribute('color')).toBe(true);
   expect(distant.geometry.index!.count).toBeLessThan(houses.geometry.index!.count);
   expect(distant.instanceMatrix.array.slice(0, houses.count * 16)).toEqual(houses.instanceMatrix.array);
   const matrix = new Matrix4();
@@ -446,6 +448,9 @@ it('keeps cargo bounds and one visible model per winter site across close passes
   const sites = positions(houses);
   const hamlets = positions(distant).slice(houses.count);
   expect(hamlets.every(pos => pos.y === 0)).toBe(true);
+  expect(sites.every(pos => Math.abs(pos.y - 0.18) < 0.001)).toBe(true);
+  const houseTriangles = (houses.geometry.index!.count * houses.count + distant.geometry.index!.count * hamlets.length) / 3;
+  expect(houseTriangles * 2).toBeLessThanOrEqual(42_000);
   const village = villageSites(houses);
   expect(village).toHaveLength(13);
   expect(villageSites(distant)).toEqual(village);
@@ -533,7 +538,7 @@ it('keeps cargo bounds and one visible model per winter site across close passes
     [segundaCanalX(-690) - 36, -690]] as const) {
     const site = new Vector3(x, 0.18, z);
     expect(sites.some(pos => pos.distanceTo(site) < 0.001)).toBe(true);
-    for (const distance of [301, 300, 299]) {
+    for (const distance of [301, 300, 299, 300, 301]) {
       frame(site.clone().add(new Vector3(0, distance, 0)));
       const near = positions(houses);
       const far = positions(distant);

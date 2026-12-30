@@ -1,3 +1,4 @@
 *.glb -filter -diff -merge binary
 public/assets/winter-farm-*.png -filter -diff -merge binary
 public/assets/field-*.png -filter -diff -merge binary
+public/assets/cerea-*.png -filter -diff -merge binary

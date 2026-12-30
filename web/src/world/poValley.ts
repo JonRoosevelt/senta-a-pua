@@ -4,7 +4,7 @@ import { applyGroundDetail } from './groundDetail.ts';
 import { LIVE_EVENTS_CONFIG, TARGETS_CONFIG, TRUCKS_CONFIG } from '../combat/config.ts';
 import { railXAtZ } from '../combat/railPath.ts';
 import { WORLD_CONFIG } from '../core/config.ts';
-import type { InstancedAssetTransform } from '../render/assetLoader.ts';
+import { setAssetMatrices, type InstancedAssetTransform } from '../render/assetLoader.ts';
 import { getSunDirectionTuple, PALETTE } from '../render/palette.ts';
 import {
   distanceToCreeks,
@@ -46,6 +46,28 @@ export const PIAVE_BUILDING_FIT = {
   church01: [11.65 / 9.68, 15 / 17.99, 9.27 / 12.27],
   village_building: [9.78 / 10, 10.729 / 7, 11 / 7.25],
 } as const;
+
+export function addCereaFallback(parent: THREE.Group, sites: InstancedAssetTransform[], name: string) {
+  const geometry = new THREE.BoxGeometry(10, 5, 7.25, 1, 1, 2).translate(0, 2.5, 0);
+  const position = geometry.getAttribute('position');
+  const normal = geometry.getAttribute('normal');
+  const colors: number[] = [];
+  const wall = new THREE.Color(0xc7af88), roof = new THREE.Color(0x92533e);
+  for (let i = 0; i < position.count; i++) {
+    if (position.getY(i) > 0 && position.getZ(i) === 0) position.setY(i, 7);
+    (normal.getY(i) > 0 ? roof : wall).toArray(colors, i * 3);
+  }
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geometry.computeVertexNormals();
+  const material = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true });
+  applyValleyMist(material);
+  const mesh = new THREE.InstancedMesh(geometry, material, sites.length);
+  mesh.name = name + '_fallback';
+  mesh.castShadow = mesh.receiveShadow = true;
+  setAssetMatrices(mesh, sites);
+  parent.add(mesh);
+  return mesh;
+}
 
 export function piaveScenery(key: keyof WorldPropPlacements, placements: WorldPropPlacements) {
   const buildings: Partial<Record<keyof WorldPropPlacements, string>> = ITALIAN_BUILDINGS;

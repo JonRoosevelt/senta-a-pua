@@ -119,6 +119,7 @@ it('waits for the trainer and renders four aircraft together before revealing th
   await vi.waitFor(() => expect(document.body.textContent).not.toContain('…'));
   const counts = {
     Structures: 4,
+    Houses: 2,
     Airfield: 3,
     'Pisa tower': 1,
     'Suzzara depot': 1,
@@ -136,6 +137,28 @@ it('waits for the trainer and renders four aircraft together before revealing th
     const view = document.querySelector<HTMLSelectElement>('[aria-label="View"]')!;
     const depot = document.querySelector<HTMLSelectElement>('[aria-label="Depot state"]')!;
     const camera: T.PerspectiveCamera = render.mock.calls.at(-1)![1];
+    if (name === 'Structures') {
+      expect(tags()).toEqual(['Cerea · full', 'Cerea · LOD', 'Winter farm', 'Piave farm']);
+    }
+    if (name === 'Houses') {
+      const pair = scene.children.filter(g => Math.abs(g.position.x - camera.position.x) === 7);
+      expect(pair.map(g => g.children[0]?.name)).toEqual(['segunda-house', 'suffolk-house']);
+      for (const g of pair) {
+        expect(g.position.z).toBe(0);
+        expect(g.children[0]!.scale.toArray()).toEqual([1, 1, 1]);
+        expect(g.children[0]!.rotation.y).toBe(0);
+      }
+      expect(depot.hidden).toBe(true);
+      expect(view.hidden).toBe(false);
+      for (const angle of ['+Z', '−Z', 'Top']) {
+        view.value = angle;
+        view.dispatchEvent(new Event('change'));
+        frame();
+        expect(tags()).toEqual(['Cerea', 'Suffolk']);
+        if (angle === 'Top') expect(camera.getWorldDirection(new T.Vector3()).y).toBeLessThan(-0.99);
+        else expect(Math.sign(camera.position.z)).toBe(angle === '+Z' ? 1 : -1);
+      }
+    }
     if (name === 'Pisa tower') {
       const tower = scene.getObjectByName('pisa-tower')!;
       expect(tags()).toEqual(['Pisa tower']);
@@ -302,4 +325,22 @@ it.each(['p47', 'bf109', 'cadet_trainer'])('warns when %s fails without substitu
     expect(plane.getObjectsByProperty('name', 'gear')).toHaveLength(1);
     expect(plane.getObjectByName('gear')!.visible).toBe(plane.parent!.position.y < 8);
   }
+});
+
+it('marks a missing Suffolk house without showing another Cerea', async () => {
+  const frame = setup();
+  vi.spyOn(AssetLoader.prototype, 'loadAssetOrProxy').mockImplementation(async id => {
+    if (id === 'suffolk-house') throw new Error('offline');
+    return asset(id);
+  });
+  await startLab();
+  await vi.waitFor(() => expect(document.body.textContent).toContain('Suffolk · missing'));
+  const focus = document.querySelector<HTMLSelectElement>('[aria-label="Focus"]')!;
+  focus.value = 'Houses';
+  focus.dispatchEvent(new Event('change'));
+  frame();
+  expect(document.querySelector('footer b')?.textContent).toBe('Missing suffolk-house');
+  const scene: T.Scene = render.mock.calls[0]![0];
+  const camera: T.Camera = render.mock.calls[0]![1];
+  expect(scene.children.find(g => g.position.x === camera.position.x + 7)!.children).toHaveLength(0);
 });

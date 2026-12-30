@@ -23,10 +23,14 @@ const vec = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z);
 type Fit = readonly [number, number, number];
 const scenery: Partial<Record<TestName, [id: string, x: number, z: number, tag: string, fit?: Fit][]>> = {
   Structures: [
-    ['segunda-house', -28, 0, 'House · full'],
-    ['segunda-house-lod', -14, 0, 'House · LOD'],
+    ['segunda-house', -28, 0, 'Cerea · full'],
+    ['segunda-house-lod', -14, 0, 'Cerea · LOD'],
     ['winter-smoking-farmhouse', 4, 0, 'Winter farm'],
     ['winter-farmhouse-lod', 25, 0, 'Piave farm'],
+  ],
+  Houses: [
+    ['segunda-house', -7, 0, 'Cerea'],
+    ['suffolk-house', 7, 0, 'Suffolk'],
   ],
   Airfield: [
     ['hangar01', -20, 0, 'Hangar 1'],
@@ -251,7 +255,7 @@ export async function startLab() {
     } else if (e.name === 'Pisa tower') {
       if (ui.view.value === 'West') direction.set(-1, 0.1, 0);
       else direction.set(0, 0.1, 1);
-    } else if (e.name === 'Suzzara depot') {
+    } else if (e.name === 'Suzzara depot' || e.name === 'Houses') {
       if (ui.view.value === 'Top') direction.set(0, 1, 0.035);
       else direction.set(0, 0.5, ui.view.value === '−Z' ? -0.87 : 0.87);
     } else if (scenery[e.name] || e.name === 'Flight line') {
@@ -594,9 +598,11 @@ export async function startLab() {
     for (const { el } of pending) el.hidden = false;
     if (candidates.length) panel ??= document.getElementById('lab-tools')!.getBoundingClientRect();
     for (const { el } of pending) widths.set(el.textContent!, el.getBoundingClientRect().width);
-    for (const { point, el } of candidates) {
+    for (const { point, el, owner } of candidates) {
       if (!panel) continue;
-      projected.copy(point).project(camera);
+      projected.copy(point);
+      if (owner === e && e.name === 'Houses' && ui.view.value === 'Top') projected.z -= 4.25;
+      projected.project(camera);
       const half = widths.get(el.textContent!)! / 2;
       if (
         Math.abs(projected.x) > 1 ||

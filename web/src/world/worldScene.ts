@@ -18,6 +18,7 @@ import { createP47, poseP47 } from './p47.ts';
 import { createPiaveRiverAndBridge, updatePiaveWater } from './piave.ts';
 import { preparePiaveBatch } from './piaveStatic.ts';
 import {
+  addCereaFallback,
   createEmptyWorldPropPlacements,
   createGermanScrambleStrip,
   createItalianVillages,
@@ -229,6 +230,7 @@ export class PoValleyWorldScene {
     const sceneryLoads = new Map<keyof WorldPropPlacements, Promise<THREE.InstancedMesh | null>>();
     for (const key of INSTANCED_SCENERY_KEYS) {
       const { id, sites } = piaveScenery(key, propPlacements);
+      const proxy = id === 'segunda-house' ? addCereaFallback(instancedScenery, sites, `scenery_${key}`) : null;
       sceneryLoads.set(
         key,
         assetLoader.loadInstancedAsset(id, sites, instancedScenery, undefined, {
@@ -239,6 +241,7 @@ export class PoValleyWorldScene {
           matteClamp: key !== 'piave-truck',
           localMaterial: id !== key || key === 'piave-truck',
           onLoaded: (mesh) => {
+            retireFallbackObject(proxy);
             applyValleyMist(mesh.material);
             batches.push(preparePiaveBatch(mesh, undefined, undefined, sunDir));
           },
