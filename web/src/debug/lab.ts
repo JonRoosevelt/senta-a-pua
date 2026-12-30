@@ -1,6 +1,7 @@
 import * as T from 'three';
 import { PIAVE_BUILDING_FIT } from '../world/poValley.ts';
 import { FLIGHT_CONFIG } from '../flight/config.ts';
+import { createMunitionsHangar } from '../world/prologueWorld.ts';
 import { poseP47 } from '../world/p47.ts';
 import { createP47Proxy } from '../world/p47Proxy.ts';
 import { rushClump, winterCrown } from '../world/segundaWinter.ts';
@@ -32,6 +33,7 @@ const scenery: Partial<Record<TestName, [id: string, x: number, z: number, tag: 
     ['tower', 0, 0, 'Tower'],
     ['hangar02', 20, 0, 'Hangar 2'],
   ],
+  'Pisa tower': [['pisa-tower', 0, 0, 'Pisa tower']],
   Village: [
     ['seconda-church', -19, 0, 'Church'],
     ['segunda-house', 0, 0, 'Town house', PIAVE_BUILDING_FIT.village_building],
@@ -246,6 +248,12 @@ export async function startLab() {
       const span = direction.copy(a!.p.pos).distanceTo(b!.p.pos);
       distance = Math.max(43, span * 0.89);
       direction.set(0.78, 0.53, 0.34);
+    } else if (e.name === 'Pisa tower') {
+      if (ui.view.value === 'West') direction.set(-1, 0.1, 0);
+      else direction.set(0, 0.1, 1);
+    } else if (e.name === 'Suzzara depot') {
+      if (ui.view.value === 'Top') direction.set(0, 1, 0.035);
+      else direction.set(0, 0.5, ui.view.value === '−Z' ? -0.87 : 0.87);
     } else if (scenery[e.name] || e.name === 'Flight line') {
       direction.set(0, 0.5, 0.87);
     }
@@ -259,6 +267,8 @@ export async function startLab() {
       if (e.name === 'Formation') out.addScaledVector(vec().copy(e.state.planes[1]!.p.pos).sub(out), 0.45);
       else if (e.state.planes[1]) out.lerp(e.state.planes[1].p.pos, 0.45);
     } else if (e.name === 'Flight line') out.set(3, 3, -5);
+    else if (e.name === 'Pisa tower') out.set(e.x, 32, e.z);
+    else if (e.name === 'Suzzara depot') out.set(e.x, 6, e.z);
     else {
       const high = e.name === 'Village' || e.name === 'Rail yard' || e.name === 'Gunnery';
       out.set(e.x, high ? 9 : scenery[e.name] && e.name !== 'Supplies' ? 6 : 3, e.z);
@@ -313,6 +323,22 @@ export async function startLab() {
     for (const [id, dx, dz, tag, fit] of scenery[name] ?? []) {
       const top = vec(x + dx, 5, z + dz);
       load(id, x + dx, z + dz, tag ? { tag: label(e, tag + ' …', top), point: top, text: tag, fit } : undefined);
+    }
+    if (name === 'Suzzara depot') {
+      const hangar = createMunitionsHangar(x, z, model);
+      scene.add(hangar.intact, hangar.ruin);
+      const top = vec(x, 12, z);
+      const tag = label(e, 'Bay', top);
+      return () => {
+        const state = ui.depot.value;
+        const destroyed = state !== 'Intact';
+        hangar.setDestroyed(destroyed);
+        hangar.ember.visible = state === 'Embers' || state === 'Both';
+        if (state === 'Smoke' || state === 'Both') smoke(x, 0.5, z, e.state.time, false);
+        const text = destroyed ? 'Ruin' : 'Bay';
+        if (tag.textContent !== text) tag.textContent = text;
+        top.set(x, destroyed ? 5 : 12, z - (ui.view.value === 'Top' ? 16 : 0));
+      };
     }
     if (name === 'Farm') {
       for (const [tag, geometry, dx, dz, scale, color] of [

@@ -6,7 +6,7 @@ import { ITALIAN_BUILDINGS } from './poValley.ts';
 import { preparePiaveBatch } from './piaveStatic.ts';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import type { AssetLoader, InstancedAssetTransform } from '../render/assetLoader.ts';
+import { retireFallbackObject, type AssetLoader, type InstancedAssetTransform } from '../render/assetLoader.ts';
 import {
   PROLOGUE_LAYOUT,
   PROLOGUE_TERRAIN_SEGMENTS,
@@ -841,7 +841,7 @@ function createCompoundPerimeterWall(): THREE.Mesh {
   return mesh;
 }
 
-function createHangarRuinGroup(): THREE.Group {
+function createHangarRuinGroup() {
   const ruin = new THREE.Group();
   ruin.name = 'prologue_munitions_hangar_ruin';
   const parts: THREE.BufferGeometry[] = [];
@@ -895,9 +895,8 @@ function createHangarRuinGroup(): THREE.Group {
   ember.position.y = 0.42;
   ruin.add(ember);
 
-  ruin.position.set(PROLOGUE_LAYOUT.munitionsHangarPos.x, 0, PROLOGUE_LAYOUT.munitionsHangarPos.z);
   ruin.visible = false;
-  return ruin;
+  return { ruin, mesh, ember };
 }
 
 function createHangarFallbackMesh(): THREE.Mesh {
@@ -979,26 +978,11 @@ function createSupplyTruckMesh() {
   return mesh;
 }
 
-export function createPrologueWorld(assetLoader?: AssetLoader): PrologueWorld {
-  const group = new THREE.Group();
-  const sceneryBatches: PrologueWorld['sceneryBatches'] = [];
-  group.name = 'prologue_world';
-
-  const { mesh: roadMesh, segmentCount: roadSegments, counts, trees } = buildPrologueRoadNetwork(group, sceneryBatches);
-  const terrainMesh = createPrologueTerrain(trees);
-  group.add(terrainMesh, roadMesh, createFieldBanks());
-
-  group.add(createCompoundPerimeterWall());
-
-  const hangarSlot = new THREE.Group();
-  hangarSlot.name = 'prologue_munitions_hangar';
-  hangarSlot.position.set(
-    PROLOGUE_LAYOUT.munitionsHangarPos.x,
-    0.004,
-    PROLOGUE_LAYOUT.munitionsHangarPos.z,
-  );
-  // Keep the entire footprint inside the 22 m bomb radius.
-  hangarSlot.scale.set(1.76, 1.28, 1.6);
+export function createMunitionsHangar(x: number, z: number, load: (id: string) => Promise<THREE.Object3D | null>) {
+  const intact = new THREE.Group();
+  intact.name = 'prologue_munitions_hangar';
+  intact.position.set(x, 0.004, z);
+  intact.scale.set(1.76, 1.28, 1.6);
   const bay: THREE.BufferGeometry[] = [];
   for (const end of [-1, 1]) {
     pushColoredBox(bay, 15, 5.9, 0.5, 0, 2.95, end * 6.43, 0x15191b);
@@ -1010,33 +994,57 @@ export function createPrologueWorld(assetLoader?: AssetLoader): PrologueWorld {
   const facade = new THREE.Mesh(mergeGeometries(bay), new THREE.MeshStandardMaterial({ vertexColors: true }));
   for (const part of bay) part.dispose();
   applyValleyMist(facade.material);
-  hangarSlot.add(facade);
-  const hangarFallback = createHangarFallbackMesh();
-  hangarSlot.add(hangarFallback);
-  group.add(hangarSlot);
+  const hall = createHangarFallbackMesh();
+  intact.add(hall, facade);
+  const { ruin, mesh, ember } = createHangarRuinGroup();
+  ruin.position.set(x, 0, z);
 
-  const hangarRuin = createHangarRuinGroup();
-  group.add(hangarRuin);
-
-  if (assetLoader) {
-    void assetLoader
-      .loadAssetOrProxy('hangar01', () => new THREE.Group())
-      .then((loaded) => {
-        if (loaded.source !== 'glb') return;
-        hangarSlot.remove(hangarFallback);
-        hangarFallback.geometry.dispose();
-        (hangarFallback.material as THREE.Material).dispose();
-        loaded.object.traverse(child => {
+  for (const [id, fallback, parent] of [
+    ['hangar01', hall, intact], ['bay', facade, intact], ['ruin', mesh, ruin],
+  ] as const) {
+    void load(id).then(object => {
+      if (!object) return;
+      if (id === 'hangar01') {
+        object.traverse(child => {
           if (child instanceof THREE.Mesh && child.material instanceof THREE.MeshStandardMaterial) {
             child.material = child.material.clone();
             delete child.material.userData.valleyMistPatched;
             child.material.color.setHex(0x9ca981);
-            applyValleyMist(child.material);
           }
         });
-        hangarSlot.add(loaded.object);
-      });
+      }
+      applyValleyMistToObject(object);
+      retireFallbackObject(fallback);
+      parent.add(object);
+    });
   }
+
+  return {
+    intact, ruin, ember,
+    setDestroyed(destroyed: boolean) {
+      intact.visible = !destroyed;
+      ruin.visible = destroyed;
+    },
+  };
+}
+
+export function createPrologueWorld(assetLoader?: AssetLoader): PrologueWorld {
+  const group = new THREE.Group();
+  const sceneryBatches: PrologueWorld['sceneryBatches'] = [];
+  group.name = 'prologue_world';
+
+  const { mesh: roadMesh, segmentCount: roadSegments, counts, trees } = buildPrologueRoadNetwork(group, sceneryBatches);
+  const terrainMesh = createPrologueTerrain(trees);
+  group.add(terrainMesh, roadMesh, createFieldBanks());
+
+  group.add(createCompoundPerimeterWall());
+
+  const site = PROLOGUE_LAYOUT.munitionsHangarPos;
+  const hangar = createMunitionsHangar(site.x, site.z, async id => {
+    const loaded = await assetLoader?.loadAssetOrProxy(id, () => new THREE.Group());
+    return loaded?.source === 'glb' ? loaded.object : null;
+  });
+  group.add(hangar.intact, hangar.ruin);
 
   const destroyedIds = new Set<string>();
   const targets = new Map<string, { intact: THREE.Object3D; wrecked: THREE.Object3D }>();
@@ -1450,8 +1458,7 @@ export function createPrologueWorld(assetLoader?: AssetLoader): PrologueWorld {
       blastTriggered = true;
       blastElapsed = 0;
       destroyedIds.add('munitions_hangar');
-      hangarSlot.visible = false;
-      hangarRuin.visible = true;
+      hangar.setDestroyed(true);
       if (pilotView) return;
       fireMesh.visible = true;
       smokeMesh.visible = true;
@@ -1465,8 +1472,7 @@ export function createPrologueWorld(assetLoader?: AssetLoader): PrologueWorld {
     blastTriggered = false;
     blastElapsed = 0;
     destroyedIds.clear();
-    hangarSlot.visible = true;
-    hangarRuin.visible = false;
+    hangar.setDestroyed(false);
     fireMesh.visible = false;
     smokeMesh.visible = false;
     sparkMesh.visible = false;

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { applyRunwayPaint, type MarkingRect } from './runwayPaint.ts';
 import { createRng } from '../core/rng.ts';
-import { PISA_BASE, PISA_RUNWAY } from '../mission/segundaRunway.ts';
+import { PISA_RUNWAY, PISA_TOWER_Z } from '../mission/segundaRunway.ts';
 import type { AssetLoader } from '../render/assetLoader.ts';
 import { buildHangarProxyGroup, createRedWhiteWindsockMesh } from './airfieldProps.ts';
 import { applyDecemberMist, shadeDecemberAsset } from './segundaHorizon.ts';
@@ -53,17 +53,21 @@ export function createPisa(loader: AssetLoader, updates: UpdateBatch[] = []) {
   applyDecemberMist(pavement.material);
   group.add(pavement);
 
-  const props = batch(group, 'pisa_landmarks', new THREE.BoxGeometry());
-  const towerZ = PISA_BASE.z - center.z - 140;
-  props.add(-760, 19, towerZ, 12, 38, 12, 0xe7d9bb);
-  props.add(-760, 39, towerZ, 22, 10, 22, 0x9c3828);
-  props.add(-760, 45, towerZ, 23, 2, 23, 0xf4e6c6);
-  props.add(-764, 51, towerZ - 4, 0.86, 10, 0.86, 0x473d35);
-  for (const y of [51, 54]) props.add(-764, y, towerZ - 4, 6, 0.48, 0.48, 0x493c34);
+  const tower = batch(group, 'pisa_tower_fallback', new THREE.BoxGeometry());
+  const towerZ = PISA_TOWER_Z - center.z;
+  tower.add(-760, 19, towerZ, 12, 38, 12, 0xe7d9bb);
+  tower.add(-760, 39, towerZ, 22, 10, 22, 0x9c3828);
+  tower.add(-760, 45, towerZ, 23, 2, 23, 0xf4e6c6);
+  tower.add(-764, 51, towerZ - 4, 0.86, 10, 0.86, 0x473d35);
+  for (const y of [51, 54]) tower.add(-764, y, towerZ - 4, 6, 0.48, 0.48, 0x493c34);
   for (const side of [-1, 1]) {
-    props.add(-760, 33.8, towerZ + side * 11, 25, 0.65, 1.4, 0x604e3e);
-    props.add(-760 + side * 12, 33.8, towerZ, 1.4, 0.65, 23, 0x604e3e);
+    tower.add(-760, 33.8, towerZ + side * 11, 25, 0.65, 1.4, 0x604e3e);
+    tower.add(-760 + side * 12, 33.8, towerZ, 1.4, 0.65, 23, 0x604e3e);
   }
+  void loader.loadInstancedAsset('pisa-tower', [{ pos: { x: -760, y: 0, z: towerZ }, rotY: 0 }], group, tower.finish(), {
+    name: 'pisa_tower', matteClamp: false, frustumCulled: true, onLoaded: shadeDecemberAsset,
+  });
+  const props = batch(group, 'pisa_landmarks', new THREE.BoxGeometry());
   const sock = createRedWhiteWindsockMesh();
   sock.name = 'pisa_windsock';
   sock.position.set(-edge - 21, 9, near - 148);

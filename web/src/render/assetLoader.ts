@@ -46,10 +46,9 @@ interface QueuedLoadTask {
   reject: (err: unknown) => void;
 }
 
+// These small, uncompressed models share maps. A stalled map must not block mission trains.
+const INDEPENDENT_LOADS = new Set(['p47', 'hangar01', 'hangar02', 'tower', 'pisa-tower', 'bay', 'ruin']);
 const ASSET_LOAD_PRIORITY: Readonly<Record<string, number>> = {
-  hangar01: 1,
-  hangar02: 2,
-  tower: 3,
   'piave-railway-bridge': 4,
   flak88: 6,
   'piave-truck': 7,
@@ -199,7 +198,7 @@ export class AssetLoader {
   private readonly mobile: boolean;
   private manifestPromise: Promise<AssetManifest | null> | null = null;
   private readonly templateCache = new Map<string, Promise<THREE.Object3D>>();
-  private readonly farmTextures = new Map<string, Promise<THREE.Texture>>();
+  private readonly sharedTextures = new Map<string, Promise<THREE.Texture>>();
   private readonly loadQueue: QueuedLoadTask[] = [];
   private isDraining = false;
 
@@ -216,21 +215,21 @@ export class AssetLoader {
     this.gltfLoader.setDRACOLoader(this.dracoLoader);
     this.gltfLoader.setMeshoptDecoder(MeshoptDecoder);
     this.gltfLoader.register(parser => ({
-      name: 'shared-farm-maps',
+      name: 'shared-scenery-maps',
       loadTexture: index => {
         const uri = parser.json.images?.[parser.json.textures[index].source]?.uri;
-        if (!/^winter-farm-(clay|relief|matte)\.png$/.test(uri)) return null;
+        if (!/^(winter-farm-(clay|relief|matte)|field-(paint|normal|orm))\.png$/.test(uri)) return null;
         const key = parser.options.path + uri;
-        const cached = this.farmTextures.get(key);
+        const cached = this.sharedTextures.get(key);
         if (cached) return cached;
         const request = parser.loadTexture(index).then(texture => {
           // GLTFLoader resolves failed image requests with null. Keep the proxy until a retry succeeds.
-          if (!texture) throw new Error('Missing farm map ' + key);
+          if (!texture) throw new Error('Missing scenery map ' + key);
           if (uri !== 'winter-farm-matte.png') texture.userData.keepMipmaps = true;
           return texture;
         });
-        this.farmTextures.set(key, request);
-        request.catch(() => this.farmTextures.delete(key));
+        this.sharedTextures.set(key, request);
+        request.catch(() => this.sharedTextures.delete(key));
         return request;
       },
     }));
@@ -345,8 +344,7 @@ export class AssetLoader {
     try {
       let templateReq = this.templateCache.get(id);
       if (!templateReq) {
-        // A stalled P-47 request must not hold up the train assets required to start Segunda.
-        templateReq = id === 'p47' ? this.loadGlbTemplate(id, entry) : this.enqueueTemplateLoad(id, entry);
+        templateReq = INDEPENDENT_LOADS.has(id) ? this.loadGlbTemplate(id, entry) : this.enqueueTemplateLoad(id, entry);
         this.templateCache.set(id, templateReq);
       }
       return await templateReq;
@@ -439,10 +437,10 @@ export class AssetLoader {
   dispose(): void {
     this.dracoLoader.dispose();
     this.templateCache.clear();
-    for (const request of this.farmTextures.values()) {
+    for (const request of this.sharedTextures.values()) {
       void request.then(texture => texture.dispose(), () => {});
     }
-    this.farmTextures.clear();
+    this.sharedTextures.clear();
     this.loadQueue.length = 0;
   }
 }

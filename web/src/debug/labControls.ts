@@ -14,6 +14,10 @@ export function controls(
     <nav><strong>GAMEPLAY GYM</strong>
     <select aria-label="Focus">${world.map((e) => `<option>${e.name}</option>`).join('')}</select>
     <button data-focus>Center</button><select aria-label="Aircraft"></select>
+    <select aria-label="View" hidden></select>
+    <select aria-label="Depot state" hidden>
+      <option>Intact</option><option>Ruin</option><option>Embers</option><option>Smoke</option><option>Both</option>
+    </select>
     <button data-fly>Fly</button><button data-reset>Reset</button><button data-more>Tools</button>
     <button data-hide>Hide</button></nav>
     <aside hidden>
@@ -35,11 +39,9 @@ export function controls(
       <button data-key="Space">Gun</button><button data-key="KeyB">Bomb</button>
       <button data-key="KeyQ">−</button><button data-key="KeyE">+</button></div></div>`;
   document.body.append(panel);
-  const [area, plane, rate] = Array.from(panel.querySelectorAll('select')) as [
-    HTMLSelectElement,
-    HTMLSelectElement,
-    HTMLSelectElement,
-  ];
+  const select = (name: string) => panel.querySelector<HTMLSelectElement>(`select[aria-label="${name}"]`)!;
+  const area = select('Focus'), plane = select('Aircraft'), rate = select('Test speed');
+  const view = select('View'), depot = select('Depot state');
   const [sun, shadow, audio] = Array.from(panel.querySelectorAll('input')) as [
     HTMLInputElement,
     HTMLInputElement,
@@ -56,6 +58,8 @@ export function controls(
     hidden: false,
     tracking: true,
     sun,
+    view,
+    depot,
     shadow,
     input,
     dx: 0,
@@ -73,6 +77,11 @@ export function controls(
         .map((a, i) => `<option>${i + 1} · ${types[a.model]}</option>`)
         .join('');
       plane.hidden = button('fly').hidden = !e.state.planes.length;
+      const views = e.name === 'Pisa tower' ? ['+Z', 'West']
+        : e.name === 'Suzzara depot' ? ['+Z', '−Z', 'Top'] : [];
+      view.hidden = !views.length;
+      view.innerHTML = views.map(name => `<option>${name}</option>`).join('');
+      depot.hidden = e.name !== 'Suzzara depot';
       button('blast').hidden = e.name !== 'Convoy';
       rate.value = String(e.rate);
       panel.querySelector('footer span')!.textContent = e.detail;
@@ -144,6 +153,7 @@ export function controls(
     document.body.classList.toggle('lab-clean', ui.hidden);
   }
   area.onchange = () => ui.select(world[area.selectedIndex]!);
+  view.onchange = center;
   button('focus').onclick = () => {
     release();
     center();
@@ -152,6 +162,7 @@ export function controls(
   button('reset').onclick = () => {
     release();
     ui.current.reset();
+    if (!depot.hidden) depot.selectedIndex = 0;
     center();
   };
   button('suzzara').onclick = () => location.assign(LAB_URL + '&exercise=suzzara');

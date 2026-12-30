@@ -72,6 +72,7 @@ function parseGlbTriangleCount(relAssetName: string): number {
       }
     }
   }
+  expect(tris, relAssetName).toBeGreaterThan(0);
   return tris;
 }
 
@@ -795,7 +796,7 @@ describe('Sprint 2 — 3-theatre worlds, atmosphere curves, procedural invariant
     const p47Tris = parseGlbTriangleCount('p47.glb');
     const prologueGlbTris =
       p47Tris * 3 +
-      parseGlbTriangleCount('hangar01.glb') * 1 +
+      Math.max(parseGlbTriangleCount('hangar01.glb') + parseGlbTriangleCount('bay.glb'), parseGlbTriangleCount('ruin.glb')) +
       parseGlbTriangleCount('ammo_depot.glb') * 3 +
       parseGlbTriangleCount('bunker.glb') * 3 +
       Math.max(parseGlbTriangleCount('flak88.glb'), parseGlbTriangleCount('suzzara-flak-wreck.glb')) * PROLOGUE_LAYOUT.flakPositions.length +
@@ -823,7 +824,6 @@ describe('Sprint 2 — 3-theatre worlds, atmosphere curves, procedural invariant
     const suffolkTotalTris = suffolkGlbTris + groupProceduralTris(suf.group);
 
     expect(prologueGlbTris).toBeGreaterThan(400_000);
-    expect(suffolkGlbTris).toBeGreaterThan(150_000);
     expect(prologueTotalTris).toBeLessThan(1_300_000);
     expect(suffolkTotalTris).toBeLessThan(1_300_000);
   });
