@@ -407,6 +407,60 @@ describe('December campaign entry and replay', () => {
     expect(ui.callbacks.onPlayBriefingAudio).toHaveBeenCalledTimes(SEGUNDA_BRIEFING_SLIDES.length);
   });
 
+  it('keeps a slow defense load recoverable across menu visits without launching or saving', ({ onTestFinished }) => {
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+    onTestFinished(() => { clock.mockRestore(); });
+    const storage = new MemoryStorage();
+    const save = new SaveManager(storage);
+    expect(save.saveSnapshot(legacyPiaveSave(save, 0))).toBe(true);
+    const bytes = storage.getItem(save.key);
+    let status: SegundaLaunchStatus = 'idle';
+    const session = createMissionSession(createInitialGameState(), {
+      saveManager: save, previewMissions: true, getSegundaLaunchStatus: () => status,
+    });
+    session.bootToMenu();
+    const ui = mountScreens(session);
+    const open = () => {
+      ui.click('open-missions');
+      ui.root.querySelector<HTMLButtonElement>('[data-action="select-chapter"][data-chapter="segunda"]')!.click();
+      ui.render();
+      ui.screens.skipCutscene();
+      ui.screens.skipCutscene();
+    };
+    open();
+    const notice = ui.root.querySelector<HTMLElement>('[data-role="segunda-launch-status"]')!;
+    status = 'loading';
+    clock.mockReturnValue(9_999);
+    ui.render();
+    expect(notice.textContent).toBe('Carregando os recursos da missão…');
+    clock.mockReturnValue(10_000);
+    ui.render();
+    expect(notice.textContent).toContain('Verifique a conexão');
+    expect(notice.textContent).toContain('recarregue a página');
+    expect(ui.button('launch').disabled).toBe(true);
+    ui.click('launch');
+    expect(session.state.mission.screen).toBe('briefing');
+    ui.click('back');
+    expect(session.state.mission.screen).toBe('menu');
+    open();
+    expect(notice.textContent).toBe('Carregando os recursos da missão…');
+    clock.mockReturnValue(20_000);
+    ui.render();
+    expect(notice.textContent).toContain('Ainda carregando');
+    const text = notice.firstChild;
+    clock.mockReturnValue(30_000);
+    ui.render();
+    expect(notice.firstChild).toBe(text);
+    status = 'ready';
+    ui.render();
+    expect(notice.hidden).toBe(true);
+    expect(ui.button('launch').disabled).toBe(false);
+    expect(session.state.mission.screen).toBe('briefing');
+    expect(storage.getItem(save.key)).toBe(bytes);
+    ui.click('launch');
+    expect(session.segunda.defenses).toBeDefined();
+  });
+
   it('lets a failed Mission Select load return to the menu with campaign save bytes intact', () => {
     const storage = new MemoryStorage();
     const save = new SaveManager(storage);
@@ -424,6 +478,9 @@ describe('December campaign entry and replay', () => {
     ui.screens.skipCutscene();
     expect(ui.button('launch').disabled).toBe(true);
     expect(ui.root.querySelector('[data-role="segunda-launch-status"]')?.textContent).toContain('recarregue a página');
+    session.state.save.lastWriteOk = false;
+    ui.render();
+    expect(ui.root.querySelector('[data-role="segunda-launch-status"]')?.textContent).toContain('progresso não salvo');
     ui.click('launch');
     expect(session.state.mission.screen).toBe('briefing');
     ui.click('back');
