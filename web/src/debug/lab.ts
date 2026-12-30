@@ -1,5 +1,5 @@
 import * as T from 'three';
-import { PIAVE_BUILDING_FIT } from '../world/poValley.ts';
+import { BARREL_AXIS, PIAVE_BUILDING_FIT } from '../world/poValley.ts';
 import { FLIGHT_CONFIG } from '../flight/config.ts';
 import { createMunitionsHangar } from '../world/prologueWorld.ts';
 import { poseP47 } from '../world/p47.ts';
@@ -64,9 +64,10 @@ const scenery: Partial<Record<TestName, [id: string, x: number, z: number, tag: 
     ['segunda-open-wagon', 21, 10, 'Open wagon'],
   ],
   Supplies: [
-    ['barrel01', -7, 0, 'Barrels'],
-    ['boxes01', 0, 0, 'Crates'],
+    ['barrel01', -7, 0, 'Barrel'],
+    ['boxes01', 0, 0, 'Stack'],
     ['barricade01', 7, 0, 'Barricade'],
+    ['crate', 14, 0, 'Single crate'],
   ],
 };
 
@@ -272,10 +273,11 @@ export async function startLab() {
       else if (e.state.planes[1]) out.lerp(e.state.planes[1].p.pos, 0.45);
     } else if (e.name === 'Flight line') out.set(3, 3, -5);
     else if (e.name === 'Pisa tower') out.set(e.x, 32, e.z);
+    else if (e.name === 'Supplies') out.set(e.x + 3.5, 2, e.z);
     else if (e.name === 'Suzzara depot') out.set(e.x, 6, e.z);
     else {
       const high = e.name === 'Village' || e.name === 'Rail yard' || e.name === 'Gunnery';
-      out.set(e.x, high ? 9 : scenery[e.name] && e.name !== 'Supplies' ? 6 : 3, e.z);
+      out.set(e.x, high ? 9 : scenery[e.name] ? 6 : 3, e.z);
     }
   }
   const particles = new T.InstancedMesh(new T.IcosahedronGeometry(1, 0), new T.MeshBasicMaterial(), 1600);
@@ -462,7 +464,7 @@ export async function startLab() {
         if (c.flaks[0]!.destroyed) smoke(gun.position.x, gun.position.y, gun.position.z, t);
       }
       if (name === 'Effects') {
-        smoke(x - 8, 1, z, t);
+        smoke(x - 8 + BARREL_AXIS.x, 1, z + BARREL_AXIS.z, t);
         smoke(x, 1, z, t, false);
       }
       trucks.forEach((m, i) => {

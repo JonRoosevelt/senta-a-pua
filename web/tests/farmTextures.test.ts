@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import * as T from 'three';
+import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { afterEach, expect, it, vi } from 'vitest';
 import { PoValleyWorldScene } from '../src/world/worldScene.ts';
@@ -331,4 +332,177 @@ it.each(houses)('retries %s independently after a failed GLB request', async id 
   expect((await load(houses.find(key => key !== id)!)).source).toBe('glb');
   expect((await load(id)).source).toBe('glb');
   loader.dispose();
+});
+
+const stores = ['ammo_depot', 'bunker', 'boxes01', 'barrel01', 'barricade01', 'crate'];
+
+function storesLoader(mobile: boolean) {
+  // Node has no Draco worker. Keep the GLB parser and material requests real.
+  vi.spyOn(DRACOLoader.prototype, 'preload').mockReturnThis();
+  const decoder = DRACOLoader.prototype as DRACOLoader & { decodeGeometry(): Promise<T.BufferGeometry> };
+  vi.spyOn(decoder, 'decodeGeometry').mockImplementation(async () => new T.BoxGeometry());
+  return sceneryLoader(mobile, stores);
+}
+
+it.each([true, false])('shares six mipmapped store maps across missions and Gym (mobile %s)', async mobile => {
+  const { loader, images } = storesLoader(mobile);
+  const world = new PoValleyWorldScene(loader);
+  world.getPrologueWorld();
+  world.getSuffolkWorld();
+  const gym = await Promise.all(stores.map(id => loader.loadAssetOrProxy(id, () => { throw new Error(id); })));
+  const textures = new Map<string, T.Texture>();
+  const counts = [[5, 5, 12, 12, 8, 0], [3, 3, 10, 12, 7, 12], [0, 0, 10, 10, 0, 0]];
+  for (const [i, id] of stores.entries()) {
+    const mesh = gym[i]!.object.getObjectByProperty('isMesh', true) as T.Mesh;
+    const paint = mesh.material as T.MeshStandardMaterial;
+    const family = id === 'ammo_depot' || id === 'bunker' ? 'defense' : 'stores';
+    for (const [slot, map] of [['map', 'paint'], ['normalMap', 'normal'], ['roughnessMap', 'orm']] as const) {
+      const url = `./assets/${family}-${map}.png`;
+      const texture = paint[slot]!;
+      if (!textures.has(url)) textures.set(url, texture);
+      expect(texture).toBe(textures.get(url));
+      expect(texture).toMatchObject({
+        colorSpace: slot === 'map' ? T.SRGBColorSpace : T.NoColorSpace,
+        generateMipmaps: true, minFilter: T.LinearMipmapLinearFilter,
+      });
+    }
+    for (const [j, prefix] of ['scenery_', 'prologue_', 'suffolk_'].entries()) {
+      const batch = world.scene.getObjectByName(prefix + id) as T.InstancedMesh;
+      expect(batch?.count ?? 0, prefix + id).toBe(counts[j]![i]);
+      if (batch) {
+        expect(batch.geometry).toBe(mesh.geometry);
+        expect((batch.material as T.MeshStandardMaterial).map).toBe(paint.map);
+      }
+    }
+  }
+  expect(images.mock.calls.map(([url]) => url).sort()).toEqual([...textures.keys()].sort());
+  const crates = world.scene.getObjectByName('prologue_crate') as T.InstancedMesh;
+  const wall = world.scene.getObjectByName('prologue_compound_wall')!;
+  const ray = new T.Raycaster(new T.Vector3(), new T.Vector3(0, -1, 0));
+  const transform = new T.Matrix4();
+  crates.geometry.computeBoundingBox();
+  let index = 0;
+  for (const side of [-1, 1]) for (const pad of [74, 112]) {
+    for (const [i, height] of [1.5, 2.8, 1.5].entries()) {
+      const x = side * (pad - 4 + 3.1 * i);
+      ray.ray.origin.set(x, 10, 1871);
+      expect(ray.intersectObject(wall)[0]!.point.y).toBeCloseTo(1.1);
+      crates.getMatrixAt(index++, transform);
+      const bounds = crates.geometry.boundingBox!.clone().applyMatrix4(transform);
+      expect(bounds.min.y).toBeCloseTo(1.1);
+      expect(bounds.max.y).toBeCloseTo(1.1 + height);
+      expect(bounds.min.x).toBeCloseTo(x - 1.4);
+      expect(bounds.max.x).toBeCloseTo(x + 1.4);
+      expect(bounds.min.z).toBeCloseTo(1869.4);
+      expect(bounds.max.z).toBeCloseTo(1872.6);
+    }
+  }
+  loader.dispose();
+});
+
+it.each(['defense', 'stores'])('retries only the failed %s map without losing the other atlas', async failed => {
+  const { loader, images } = storesLoader(true);
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  const load = images.getMockImplementation()!;
+  const missing = failed + '-normal.png';
+  images.mockImplementation((url, ready, progress, fail) => {
+    if (!url.endsWith(missing)) return load(url, ready, progress, fail);
+    fail?.(new Error('offline'));
+    return new T.Texture();
+  });
+  const request = (id: string) => loader.loadAssetOrProxy(id, () => new T.Group());
+  const id = failed === 'defense' ? 'bunker' : 'crate';
+  expect((await request(id)).source).toBe('proxy');
+  expect((await request(id === 'crate' ? 'bunker' : 'crate')).source).toBe('glb');
+  images.mockImplementation(load);
+  expect((await request(id)).source).toBe('glb');
+  expect(images).toHaveBeenCalledTimes(7);
+  expect(images.mock.calls.filter(([url]) => url.endsWith(missing))).toHaveLength(2);
+  loader.dispose();
+});
+
+it.each([
+  ...[false, true].flatMap(reverse => [
+    { reverse, failed: ['ammo_depot', 'barrel01'] },
+    { reverse, failed: ['bunker', 'boxes01', 'barricade01', 'crate'] },
+  ]),
+  { reverse: false, failed: stores },
+  { reverse: true, failed: [] },
+])('retires only successful Piave and Suzzara families through reset, reverse=$reverse failed=$failed', async ({ reverse, failed }) => {
+  const { loader } = storesLoader(false);
+  const release = new Map<string, () => void>();
+  const load = vi.mocked(GLTFLoader.prototype.loadAsync);
+  const parse = load.getMockImplementation()!;
+  load.mockImplementation(async function (this: GLTFLoader, url) {
+    const id = url.split('/').pop()!.replace('.glb', '');
+    await new Promise<void>(resolve => release.set(id, resolve));
+    if (failed.includes(id)) throw new Error('offline');
+    return parse.call(this, url);
+  });
+  const calls = vi.spyOn(loader, 'loadInstancedAsset');
+  const world = new PoValleyWorldScene(loader);
+  world.setTheatre('prologue');
+  const yard = world.getPrologueWorld();
+  const proxies = world.scene.getObjectsByProperty('isInstancedMesh', true)
+    .filter(node => stores.some(id => node.name.endsWith('_' + id + '_fallback'))) as T.InstancedMesh[];
+  expect(proxies).toHaveLength(11);
+  await vi.waitFor(() => expect([...release.keys()]).toEqual(stores));
+  const loaded = new Set<string>();
+  yard.triggerMunitionsHangarBlast();
+  const order = reverse ? [...stores].reverse() : stores;
+  for (const id of order) {
+    release.get(id)!();
+    await Promise.all(calls.mock.calls.flatMap(([key], i) => key === id ? [calls.mock.results[i]!.value] : []));
+    if (!failed.includes(id)) loaded.add(id);
+    for (const proxy of proxies) {
+      const name = proxy.name.replace(/_fallback$/, '');
+      const batch = world.scene.getObjectByName(name) as T.InstancedMesh;
+      const ready = [...loaded].some(key => name.endsWith('_' + key));
+      expect(proxy.visible, name).toBe(!ready);
+      expect(proxy.parent === null, name).toBe(ready);
+      expect(!!batch, name).toBe(ready);
+      if (ready) expect(batch.instanceMatrix.array).toEqual(proxy.instanceMatrix.array);
+    }
+    expect(yard.isBlastTriggered()).toBe(id === order[0]);
+    if (id === order[0]) {
+      world.resetPrologueBlast();
+      world.setTheatre('piave');
+    }
+  }
+  world.setTheatre('prologue');
+  expect(yard.group.getObjectByName('prologue_munitions_hangar')!.visible).toBe(true);
+  loader.dispose();
+});
+
+it('dispatches trains before queued stores and lets a later train pass a stalled defense atlas', async () => {
+  const { loader, images } = storesLoader(true);
+  const { assets } = (await loader.loadManifest())!;
+  const trains = ['segunda-engine', 'segunda-boxcar'];
+  for (const id of trains) assets[id] = { url: id };
+  const load = vi.mocked(GLTFLoader.prototype.loadAsync);
+  const parse = load.getMockImplementation()!;
+  load.mockImplementation(async function (this: GLTFLoader, url) {
+    if (trains.includes(url)) return { scene: new T.Group() } as Awaited<ReturnType<typeof parse>>;
+    return parse.call(this, url);
+  });
+  const image = images.getMockImplementation()!;
+  let release!: () => void;
+  images.mockImplementation((url, ready, progress, fail) => {
+    if (!url.endsWith('defense-paint.png')) return image(url, ready, progress, fail);
+    release = () => image(url, ready, progress, fail);
+    return new T.Texture();
+  });
+  const request = (id: string) => loader.loadAssetOrProxy(id, () => { throw new Error(id); });
+  const first = request('bunker');
+  await vi.waitFor(() => expect(release).toBeDefined());
+  try {
+    await Promise.all(['segunda-engine', 'crate', 'barrel01', 'segunda-boxcar'].map(request));
+    expect(load.mock.calls.map(([url]) => url)).toEqual([
+      './assets/bunker.glb', 'segunda-engine', 'segunda-boxcar', './assets/barrel01.glb', './assets/crate.glb',
+    ]);
+  } finally {
+    release();
+    await first;
+    loader.dispose();
+  }
 });

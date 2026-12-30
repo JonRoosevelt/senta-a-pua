@@ -808,6 +808,7 @@ describe('Sprint 2 — 3-theatre worlds, atmosphere curves, procedural invariant
       parseGlbTriangleCount('barrel01.glb') * 12 +
       parseGlbTriangleCount('boxes01.glb') * 10 +
       parseGlbTriangleCount('barricade01.glb') * 7 +
+      parseGlbTriangleCount('crate.glb') * 12 +
       parseGlbTriangleCount('piave-truck.glb') * PROLOGUE_LAYOUT.truckPositions.length +
       parseGlbTriangleCount('segunda-house.glb') * pro.ecologicalCounts.hamletHouses +
       parseGlbTriangleCount('winter-farmhouse-lod.glb') * pro.ecologicalCounts.slopeFarmhouses;

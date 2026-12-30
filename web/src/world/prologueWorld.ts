@@ -2,7 +2,7 @@ import { PROLOGUE_CONFIG } from '../mission/prologueConfig.ts';
 import { createFlakGunGeometry, createTruckGeometry } from './combatVisuals.ts';
 import { applyGroundDetail } from './groundDetail.ts';
 import { landscapeBatch } from './landscape.ts';
-import { addCereaFallback, ITALIAN_BUILDINGS } from './poValley.ts';
+import { addSceneryFallback, CRATE_SIZE, ITALIAN_BUILDINGS } from './poValley.ts';
 import { preparePiaveBatch } from './piaveStatic.ts';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
@@ -769,7 +769,7 @@ function buildPrologueRoadNetwork(group: THREE.Group, batches: PrologueWorld['sc
   return { mesh, segmentCount, counts, trees };
 }
 
-function createCompoundPerimeterWall(): THREE.Mesh {
+function createCompoundPerimeterWall(crates: InstancedAssetTransform[]): THREE.Mesh {
   const parts: THREE.BufferGeometry[] = [];
   const wallColor = 0xb29f80;
   const sandbagColor = 0x9b866c;
@@ -794,7 +794,11 @@ function createCompoundPerimeterWall(): THREE.Mesh {
       pushColoredBox(parts, 13, 1.1, 6, side * x, 0.55, 1871, 0x766751);
       for (let i = 0; i < 3; i++) {
         const height = 1.5 + (i % 2) * 1.3;
-        pushColoredBox(parts, 2.8, height, 3.2, side * (x - 4 + i * 3.1), 1.1 + height / 2, 1871, 0x927146);
+        crates.push({
+          pos: { x: side * (x - 4 + i * 3.1), y: 1.1, z: 1871 },
+          rotY: 0,
+          scale: { x: 2.8 / CRATE_SIZE.x, y: height / CRATE_SIZE.y, z: 3.2 / CRATE_SIZE.z },
+        });
       }
     }
   }
@@ -1037,7 +1041,8 @@ export function createPrologueWorld(assetLoader?: AssetLoader): PrologueWorld {
   const terrainMesh = createPrologueTerrain(trees);
   group.add(terrainMesh, roadMesh, createFieldBanks());
 
-  group.add(createCompoundPerimeterWall());
+  const crates: InstancedAssetTransform[] = [];
+  group.add(createCompoundPerimeterWall(crates));
 
   const site = PROLOGUE_LAYOUT.munitionsHangarPos;
   const hangar = createMunitionsHangar(site.x, site.z, async id => {
@@ -1169,7 +1174,6 @@ export function createPrologueWorld(assetLoader?: AssetLoader): PrologueWorld {
     { pos: { x: 69, y: 0, z: 1878 }, rotY: -0.45 },
   ];
 
-  // barricade01 minY = +0.001 -> y = groundY - 0.001.
   const barricadeTransforms: InstancedAssetTransform[] = [
     { pos: { x: -16, y: -0.001, z: 1684 }, rotY: 0.08 },
     { pos: { x: 16, y: -0.001, z: 1684 }, rotY: -0.08 },
@@ -1183,81 +1187,37 @@ export function createPrologueWorld(assetLoader?: AssetLoader): PrologueWorld {
   const houseTransforms = farms.flatMap(farm => farm.cottages);
   const farmhouseTransforms = farms.map(farm => farm.farmhouse);
 
-  // Lightweight procedural fallback for compound depots & bunkers until GLBs stream in.
-  const fallbackParts: THREE.BufferGeometry[] = [];
-  for (const t of ammoTransforms) {
-    const scale = typeof t.scale === 'number' ? t.scale : 1;
-    pushColoredBox(fallbackParts, 13.8 * scale, 7.2 * scale, 11.4 * scale, t.pos.x, t.pos.y + 3.6 * scale, t.pos.z, 0x5c5347, t.rotY);
-  }
-  for (const t of bunkerTransforms) {
-    pushColoredBox(fallbackParts, 8.6, 4.6, 8.6, t.pos.x, t.pos.y + 2.3, t.pos.z, 0x62605a, t.rotY);
-  }
-  const fallbackMerged = mergeGeometries(fallbackParts, false);
-  for (const p of fallbackParts) p.dispose();
-  const compoundFallback = fallbackMerged
-    ? new THREE.Mesh(
-        fallbackMerged,
-        new THREE.MeshStandardMaterial({
-          vertexColors: true,
-          roughness: 0.92,
-          metalness: 0.04,
-          flatShading: true,
-        }),
-      )
-    : null;
-  if (compoundFallback) {
-    applyValleyMist(compoundFallback.material);
-    compoundFallback.name = 'prologue_compound_fallback';
-    compoundFallback.castShadow = true;
-    compoundFallback.receiveShadow = true;
-    group.add(compoundFallback);
-  }
-
   const instancedRoot = new THREE.Group();
   instancedRoot.name = 'prologue_instanced_scenery';
   group.add(instancedRoot);
 
-  if (assetLoader) {
-    const loadList: Array<[string, InstancedAssetTransform[]]> = [
-      ['ammo_depot', ammoTransforms],
-      ['bunker', bunkerTransforms],
-      ['barrel01', barrelTransforms],
-      ['boxes01', boxesTransforms],
-      ['barricade01', barricadeTransforms],
-      ['house01', houseTransforms],
-      ['farmhouse', farmhouseTransforms],
-    ];
-    const depotBunkerLoads: Array<Promise<THREE.InstancedMesh | null>> = [];
-    for (const [key, list] of loadList) {
-      const building = key === 'house01' || key === 'farmhouse';
-      const proxy = key === 'house01' ? addCereaFallback(instancedRoot, list, 'prologue_house01') : null;
-      const p = assetLoader.loadInstancedAsset(building ? ITALIAN_BUILDINGS[key] : key, list, instancedRoot, undefined, {
-        localMaterial: building,
-        name: `prologue_${key}`,
-        castShadow: true,
-        receiveShadow: true,
-        frustumCulled: true,
-        matteClamp: true,
-        onLoaded: (mesh) => {
-          retireFallbackObject(proxy);
-          applyValleyMist(mesh.material);
-          if (building) sceneryBatches.push(preparePiaveBatch(mesh));
-        },
-      });
-      if (key === 'ammo_depot' || key === 'bunker') {
-        depotBunkerLoads.push(p);
-      }
-    }
-    if (compoundFallback) {
-      void Promise.all(depotBunkerLoads).then((res) => {
-        if (res.every((m) => m !== null)) {
-          compoundFallback.visible = false;
-          compoundFallback.parent?.remove(compoundFallback);
-          compoundFallback.geometry.dispose();
-          (compoundFallback.material as THREE.Material).dispose();
-        }
-      });
-    }
+  const loadList: Array<[string, InstancedAssetTransform[]]> = [
+    ['ammo_depot', ammoTransforms],
+    ['bunker', bunkerTransforms],
+    ['barrel01', barrelTransforms],
+    ['boxes01', boxesTransforms],
+    ['barricade01', barricadeTransforms],
+    ['crate', crates],
+    ['house01', houseTransforms],
+    ['farmhouse', farmhouseTransforms],
+  ];
+  for (const [key, list] of loadList) {
+    const building = key === 'house01' || key === 'farmhouse';
+    const id = building ? ITALIAN_BUILDINGS[key] : key;
+    const proxy = addSceneryFallback(instancedRoot, id, list, `prologue_${key}`);
+    void assetLoader?.loadInstancedAsset(id, list, instancedRoot, undefined, {
+      localMaterial: building,
+      name: `prologue_${key}`,
+      castShadow: true,
+      receiveShadow: true,
+      frustumCulled: true,
+      matteClamp: true,
+      onLoaded: (mesh) => {
+        retireFallbackObject(proxy);
+        applyValleyMist(mesh.material);
+        if (building) sceneryBatches.push(preparePiaveBatch(mesh));
+      },
+    });
   }
 
   // Pooled colossal multi-stage munitions blast VFX (3 DC: fireball spheres + oily soot + sparks).
