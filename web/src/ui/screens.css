@@ -287,6 +287,14 @@
 
 /* ---------- Briefing Cutscene & Compact Card (Wave 5) ---------- */
 
+.screen--briefing [data-action="launch"]:disabled {
+  background: #394049;
+  border-color: #9ca4ab;
+  color: #d3d8da;
+  cursor: not-allowed;
+}
+
+.briefing-column > [data-role="segunda-launch-status"],
 .briefing-save-warning {
   flex-shrink: 0;
   background: #291b10;
@@ -2421,6 +2429,12 @@
 @media (orientation: landscape) and (max-height: 400px) {
   .briefing-card.illustrated-card {
     grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  }
+
+  .briefing-card.illustrated-card [data-action="launch"]:disabled {
+    min-width: 80px;
+    padding-inline: 5px;
+    letter-spacing: 0;
   }
 
   .debrief-card.illustrated-card .screen-rule {

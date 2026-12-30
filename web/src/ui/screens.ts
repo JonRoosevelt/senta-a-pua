@@ -112,6 +112,7 @@ export interface ScreenSyncExtras {
   blastCue?: 'hit' | 'metal';
   suffolkDebrief?: SuffolkDebriefView | null;
   segundaDebrief?: SegundaDebriefView | null;
+  worldPreparation?: 'loading' | 'failed';
   segundaLaunchStatus?: SegundaLaunchStatus;
   segundaMemoryReplay?: boolean;
   replay?: boolean;
@@ -650,8 +651,8 @@ export class AppScreens {
             </details>
             <div class="briefing-pilot-line" data-role="pilot-line"></div>
             <p class="briefing-pilot-line" data-role="briefing-pause-hint"></p>
-            <p class="briefing-pilot-line" data-role="segunda-launch-status" role="status" hidden></p>
           </div>
+          <div data-role="segunda-launch-status" role="status" hidden></div>
           <div class="briefing-save-warning" role="alert" hidden></div>
           <div class="screen-btn-row briefing-btn-row" data-nav-layout="row">
             <button type="button" class="screen-btn screen-btn--primary" data-action="launch">DECOLAR</button>
@@ -1207,6 +1208,7 @@ export class AppScreens {
         this.show('farewell');
         break;
       case 'launch':
+        if (this.active !== 'briefing' || button.matches(':disabled')) return;
         if (button === this.cutsceneLaunchBtn && this.chapter === 'prologue' && !this.slideRevealShown) return;
         this.callbacks.onStopBriefingAudio?.();
         this.callbacks.onLaunch();
@@ -1563,7 +1565,7 @@ export class AppScreens {
       this.revealFinalSlideCallout();
       return true;
     }
-    if (allowLaunchOnLast) {
+    if (allowLaunchOnLast && !this.cutsceneLaunchBtn.disabled) {
       this.callbacks.onStopBriefingAudio?.();
       this.callbacks.onLaunch();
       return true;
@@ -2101,7 +2103,7 @@ export class AppScreens {
     this.cutsceneEyebrowEl.textContent = CHAPTER_EYEBROW[chapter];
     q<HTMLElement>(this.screens.debrief, '[data-role="debrief-eyebrow"]').textContent =
       chapter === 'segunda' ? CHAPTER_EYEBROW.segunda : 'DEBRIEFING OPERACIONAL · MISSÃO 01';
-    this.cutsceneLaunchBtn.textContent = this.briefingCardLaunchBtn.textContent =
+    this.cutsceneLaunchBtn.textContent =
       segunda || chapter === 'prologue' ? 'INICIAR VOO' : 'DECOLAR';
     q<HTMLButtonElement>(this.briefingCardEl, '[data-action="replay-briefing"]').hidden = this.cutsceneSlides.length === 0;
     // Rebuild dots to match chapter slide count.
@@ -2849,8 +2851,9 @@ export class AppScreens {
       else this.skipCutscene();
       this.lastKey = '';
     }
+    const preparation = name === 'briefing' ? extras.worldPreparation : undefined;
     const launchStatus = chapter === 'segunda' ? extras.segundaLaunchStatus : undefined;
-    const baseKey = `${this.buildKey(name, state, summary, muted, ordnance, modeUi)}|${this.replay}|${launchStatus ?? ''}|${saveWarning}`;
+    const baseKey = `${this.buildKey(name, state, summary, muted, ordnance, modeUi)}|${this.replay}|${preparation ?? ''}|${launchStatus ?? ''}|${saveWarning}`;
     const key =
       name === 'suffolk_debrief' && extras.suffolkDebrief
         ? `${baseKey}|${JSON.stringify(extras.suffolkDebrief)}`
@@ -2897,10 +2900,14 @@ export class AppScreens {
     else if (name === 'out_of_ordnance') this.updateOrdnance(ordnance, extras.prologueMiss);
     this.updateAllPrompts();
     if (name === 'briefing' || name === 'debrief') {
-      const message = launchStatus === 'failed'
-        ? 'Não foi possível carregar os recursos da missão. Verifique a conexão e recarregue a página para tentar voar.'
-        : launchStatus === 'idle' || launchStatus === 'loading' ? 'Carregando os recursos da missão…' : '';
+      const loadingAssets = launchStatus === 'idle' || launchStatus === 'loading';
+      const message = preparation === 'failed' ? 'Falha ao preparar o cenário. Volte ao menu e tente de novo.'
+        : preparation === 'loading' ? 'Preparando o cenário…'
+        : launchStatus === 'failed'
+          ? 'Não foi possível carregar os recursos da missão. Verifique a conexão e recarregue a página para tentar voar.'
+          : loadingAssets ? 'Carregando os recursos da missão…' : '';
       const notice = q<HTMLElement>(this.screens[name], '[data-role="segunda-launch-status"]');
+      const becameReady = !notice.hidden && !message;
       notice.hidden = !message;
       notice.textContent = message;
       for (const button of this.screens[name].querySelectorAll<HTMLButtonElement>(
@@ -2908,6 +2915,15 @@ export class AppScreens {
       )) {
         button.disabled = Boolean(message);
       }
+      if (name === 'briefing') {
+        const failed = preparation === 'failed';
+        const loading = preparation === 'loading' || (!failed && loadingAssets);
+        this.briefingCardLaunchBtn.textContent = loading ? 'PREPARANDO…' : this.cutsceneLaunchBtn.textContent;
+        q<HTMLButtonElement>(this.briefingCardEl, '[data-action="replay-briefing"]').disabled = failed;
+        if (failed && this.isCutsceneActive()) this.showBriefingCard();
+      }
+      if (becameReady && name === 'briefing' && !this.isCutsceneActive() &&
+          !this.briefingCardEl.contains(document.activeElement)) this.focusElement(this.briefingCardLaunchBtn);
     }
   }
 

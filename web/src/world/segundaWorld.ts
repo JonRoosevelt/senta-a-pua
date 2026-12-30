@@ -1,3 +1,4 @@
+import { finishBuild } from './worldBuild.ts';
 import * as THREE from 'three';
 import { WEAPONS_CONFIG } from '../combat/config.ts';
 import { SEGUNDA_TRAIN, SEGUNDA_WEST_TRAIN, segundaCarPoseAt, type SegundaTrainId } from '../combat/segundaTrain.ts';
@@ -10,9 +11,9 @@ import { quatFromEulerYXZDeg, quatSlerp } from '../core/math.ts';
 import { computePropSpinRate } from '../flight/flightModel.ts';
 import { createP47 } from './p47.ts';
 import { winterFlock } from './segundaWinter.ts';
-import { bakeWinterShadows, createWinterMask, winterGroundShadow } from './segundaShadows.ts';
-import { createPisa } from './segundaPisa.ts';
-import { createSegundaLandscape, type UpdateBatch } from './segundaLandscape.ts';
+import { bakeWinterShadows, buildWinterShadows, createWinterMask, winterGroundShadow } from './segundaShadows.ts';
+import { buildPisa } from './segundaPisa.ts';
+import { buildSegundaLandscape, type UpdateBatch } from './segundaLandscape.ts';
 import { createEmberSparkGeometry, createSmokeBillboardGeometry, createSmokePlumeMaterial, getSoftCloudTexture } from './vfxLook.ts';
 
 const puffs = 28;
@@ -81,9 +82,68 @@ function bindGun(root: THREE.Object3D) {
 
 type DefenseStatus = 'unconfigured' | 'loading' | 'ready' | 'failed';
 
+function* indexProps(nodes: THREE.Object3D[], obstacles: THREE.Box3[]) {
+  obstacles.length = 0;
+  const matrix = new THREE.Matrix4();
+  for (const props of nodes) {
+    if (!(props instanceof THREE.InstancedMesh)) continue;
+    props.geometry.computeBoundingBox();
+    for (let i = 0; i < props.count; i++) {
+      if (i % 1024 === 0) yield;
+      props.getMatrixAt(i, matrix);
+      const box = props.geometry.boundingBox!.clone().applyMatrix4(matrix);
+      // The fixed railway uses world coordinates. Sleepers and terrain stay below both endpoints.
+      if (box.max.y > 1.5) obstacles.push(box);
+    }
+  }
+}
+
+export function* buildSegundaEnvironment(loader: AssetLoader) {
+  const shade = createWinterMask();
+  // Slice cached swaps only while detached. Late swaps must finish before the next culling pass.
+  let pending: Generator<void, void>[] | null = [];
+  function schedule(work: Generator<void, void>) {
+    if (pending) pending.push(work);
+    else finishBuild(work);
+  }
+  const { group: landscape, loadAssets } = yield* buildSegundaLandscape(loader, schedule);
+  const obstacles: THREE.Box3[] = [];
+  yield* indexProps(landscape.children, obstacles);
+  const updates: UpdateBatch[] = [];
+  function shadeGround(root: THREE.Group) {
+    for (const mesh of root.children) {
+      if (mesh instanceof THREE.Mesh && mesh.receiveShadow && !mesh.castShadow &&
+          mesh.material instanceof THREE.MeshStandardMaterial) winterGroundShadow(mesh.material, shade);
+    }
+  }
+  shadeGround(landscape);
+  // Until the assets settle, a single tree in the light volume would submit the entire valley.
+  const waiting: THREE.InstancedMesh[] = [];
+  for (const mesh of landscape.children) {
+    if (mesh instanceof THREE.InstancedMesh && mesh.castShadow) {
+      waiting.push(mesh);
+      mesh.castShadow = false;
+    }
+  }
+  function* install(batches: UpdateBatch[], nodes: THREE.InstancedMesh[]) {
+    for (const batch of waiting) batch.castShadow = true;
+    yield* buildWinterShadows(shade, landscape);
+    yield* indexProps(nodes, obstacles);
+    updates.push(...batches);
+  }
+  loadAssets((batches, nodes) => schedule(install(batches, nodes)));
+  const pisa = yield* buildPisa(loader, updates);
+  bakeWinterShadows(shade, pisa);
+  shadeGround(pisa);
+  yield;
+  for (const work of pending) yield* work;
+  pending = null;
+  return { landscape, pisa, obstacles, updates };
+}
+
 export class SegundaWorld {
   readonly group = new THREE.Group();
-  readonly sceneryBatches: UpdateBatch[] = [];
+  readonly sceneryBatches: UpdateBatch[];
   private readonly flock = winterFlock();
   private readonly landscape: THREE.Group;
   private readonly railway = new THREE.Group();
@@ -134,25 +194,7 @@ export class SegundaWorld {
   private showDefenses?: (state?: SegundaDefenses) => void;
 
   private readonly loads: Record<SegundaTrainId, THREE.Object3D[]> = { opening: [], west: [] };
-  private readonly obstacles: THREE.Box3[] = [];
-
-  private indexProps(nodes: THREE.Object3D[] = this.landscape.children): void {
-    this.obstacles.length = 0;
-    for (const node of nodes) {
-      if (node instanceof THREE.InstancedMesh) this.indexBatch(node);
-    }
-  }
-
-  private indexBatch(props: THREE.InstancedMesh): void {
-    const matrix = new THREE.Matrix4();
-    props.geometry.computeBoundingBox();
-    for (let i = 0; i < props.count; i++) {
-      props.getMatrixAt(i, matrix);
-      const box = props.geometry.boundingBox!.clone().applyMatrix4(matrix);
-      // The fixed railway uses world coordinates. Sleepers and terrain stay below both endpoints.
-      if (box.max.y > 1.5) this.obstacles.push(box);
-    }
-  }
+  private readonly obstacles: THREE.Box3[];
 
   cargoVisible(id: SegundaTrainId, camera: THREE.PerspectiveCamera, player: THREE.Object3D,
     cssHeight: number, paused: boolean, covered?: (x: number, y: number) => boolean): boolean {
@@ -395,35 +437,15 @@ export class SegundaWorld {
     }
   }
 
-  constructor(loader: AssetLoader, sunDir: THREE.Vector3) {
+  constructor(loader: AssetLoader, sunDir: THREE.Vector3, environment = finishBuild(buildSegundaEnvironment(loader))) {
     this.cast.uniforms.sun!.value = sunDir;
 
     this.group.name = 'segunda_world_root';
     this.railway.name = 'segunda_railway';
-    const shade = createWinterMask();
-    const waiting: THREE.InstancedMesh[] = [];
-    this.landscape = createSegundaLandscape(loader, (updates, obstacles) => {
-      for (const batch of waiting) batch.castShadow = true;
-      bakeWinterShadows(shade, this.landscape);
-      this.indexProps(obstacles);
-      this.sceneryBatches.push(...updates);
-    });
-    this.indexProps();
-    this.pisa = createPisa(loader, this.sceneryBatches);
-    bakeWinterShadows(shade, this.pisa);
-    for (const root of [this.landscape, this.pisa]) {
-      for (const mesh of root.children) {
-        if (mesh instanceof THREE.Mesh && mesh.receiveShadow && !mesh.castShadow &&
-            mesh.material instanceof THREE.MeshStandardMaterial) winterGroundShadow(mesh.material, shade);
-      }
-    }
-    // Until the assets settle, a single tree in the light volume would submit the entire valley.
-    for (const mesh of this.landscape.children) {
-      if (mesh instanceof THREE.InstancedMesh && mesh.castShadow) {
-        waiting.push(mesh);
-        mesh.castShadow = false;
-      }
-    }
+    this.landscape = environment.landscape;
+    this.pisa = environment.pisa;
+    this.obstacles = environment.obstacles;
+    this.sceneryBatches = environment.updates;
     this.landscape.add(this.flock.mesh);
     this.group.add(this.landscape, this.railway, this.pisa);
     for (let i = 0; i < 3; i++) {

@@ -9,6 +9,45 @@ import { preparePiaveBatch } from '../src/world/piaveStatic.ts';
 import { THEATRE_ATMOSPHERE } from '../src/world/theatreHeights.ts';
 import { PoValleyWorldScene } from '../src/world/worldScene.ts';
 
+it('keeps unfinished briefings detached and reuses completed worlds after cached assets settle', async () => {
+  const loader = new AssetLoader();
+  vi.spyOn(loader, 'loadManifest').mockResolvedValue(null);
+  const world = new PoValleyWorldScene(loader);
+  const roots = () => world.scene.children.filter(node => ['prologue_world', 'segunda_world_root'].includes(node.name));
+  expect(world.prepareTheatre('piave')).toBeNull();
+  for (const chapter of ['prologue', 'segunda'] as const) {
+    const cancelled = world.prepareTheatre(chapter)!;
+    expect(cancelled.next().done).toBe(false);
+    cancelled.return();
+  }
+  expect(roots()).toHaveLength(0);
+  for (const [i, chapter] of (['segunda', 'prologue'] as const).entries()) {
+    const build = world.prepareTheatre(chapter)!;
+    let steps = 0;
+    while (!build.next().done) {
+      expect(roots()).toHaveLength(i);
+      await Promise.resolve();
+      steps++;
+    }
+    expect(steps).toBeGreaterThan(1);
+    expect(roots()).toHaveLength(i + 1);
+    expect(roots()[i]!.visible).toBe(false);
+    expect(world.getTheatre()).toBe('piave');
+    expect(world.prepareTheatre(chapter)).toBeNull();
+    world.setTheatre(chapter);
+    expect(roots()[i]!.visible).toBe(true);
+    if (chapter === 'segunda') {
+      const winter = world['segundaWorld']!;
+      expect(winter['obstacles'].length).toBeGreaterThan(0);
+      expect(winter.sceneryBatches.length).toBeGreaterThan(3);
+      expect(winter.group.getObjectByName('winter_pollards')!.castShadow).toBe(true);
+    }
+    world.setTheatre('piave');
+    expect(roots()[i]!.visible).toBe(false);
+  }
+  loader.dispose();
+});
+
 it('keeps the aircraft and the approach in a stable light grid and restores the Piave settings', () => {
   const loader = new AssetLoader();
   vi.spyOn(loader, 'loadManifest').mockResolvedValue(null);

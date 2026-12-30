@@ -102,7 +102,7 @@ export function applyDecemberMist(material: THREE.MeshStandardMaterial) {
   };
 }
 
-export function shadeDecemberAsset(mesh: THREE.InstancedMesh) {
+export function shadeDecemberAsset(mesh: THREE.InstancedMesh, schedule?: (work: Generator<void, void>) => void) {
   if (!(mesh.material instanceof THREE.MeshStandardMaterial)) return;
   const local = mesh.material.clone();
   // Cloning preserves flags but drops the other chapter's shader hook.
@@ -130,5 +130,5 @@ export function shadeDecemberAsset(mesh: THREE.InstancedMesh) {
     `);
   };
   mesh.material = local;
-  return winterSceneryShadow(local, mesh.name === 'winter_poplar' ? undefined : mesh);
+  return winterSceneryShadow(local, mesh.name === 'winter_poplar' ? undefined : mesh, schedule);
 }

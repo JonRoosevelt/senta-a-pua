@@ -1,3 +1,4 @@
+import { finishBuild } from './worldBuild.ts';
 import * as THREE from 'three';
 import { SEGUNDA_DEFENSE } from '../combat/segundaDefense.ts';
 import { segundaCanalX as wetX, SEGUNDA_POLES, SEGUNDA_RAIL, SEGUNDA_WEST_RAIL, segundaRailPoseAt, segundaWestRailPoseAt } from '../combat/segundaRail.ts';
@@ -72,6 +73,12 @@ type Point = [number, number, number];
 export type UpdateBatch = (view: THREE.Frustum, light: THREE.Frustum | null, eye: THREE.Vector3) => void;
 
 export function createSegundaLandscape(loader?: AssetLoader, onReady?: (updates: UpdateBatch[], obstacles: THREE.InstancedMesh[]) => void) {
+  const { group, loadAssets } = finishBuild(buildSegundaLandscape(loader));
+  loadAssets(onReady);
+  return group;
+}
+
+export function* buildSegundaLandscape(loader?: AssetLoader, schedule?: (work: Generator<void, void>) => void) {
   const group = new THREE.Group();
   group.name = 'segunda_world_root';
   const rng = createRng(10121944);
@@ -398,6 +405,7 @@ export function createSegundaLandscape(loader?: AssetLoader, onReady?: (updates:
 
   for (let i = 0; i < corners.length - 1; i++) {
     for (let j = 0; j < corners[i]!.length - 1; j++) {
+      yield;
       const across = cuts(farms.int(2, 5));
       const edge = (row: number, u: number) => corners[i]![row]!.clone().lerp(corners[i + 1]![row]!, u);
       for (let k = 1; k < across.length; k++) {
@@ -420,6 +428,7 @@ export function createSegundaLandscape(loader?: AssetLoader, onReady?: (updates:
   const canal: number[] = [];
   const waterColors: number[] = [];
   for (let z = -4500; z < 4500; z += 15) {
+    if (z % 450 === 0) yield;
     const a = wetX(z);
     const b = wetX(z + 15);
     const bank = (offset: number, y: number): Point => [a + offset, y, z];
@@ -616,8 +625,9 @@ export function createSegundaLandscape(loader?: AssetLoader, onReady?: (updates:
     return (offset: number, height: number): Point =>
       [pose.x + run * sin + offset * cos, pose.y + height, pose.z + run * cos - (extra - run) - offset * sin];
   }
-  function railway(start: number, end: number, west: boolean) {
+  function* railway(start: number, end: number, west: boolean) {
     for (let s = start - 4200; s < end + (west ? 2300 : 4200); s += 10) {
+      if ((s - start) % 500 === 0) yield;
       const a = track(s, west);
       const b = track(s + 10, west);
       quad(a(-6, -0.89), b(-6, -0.89), b(-3, -0.4), a(-3, -0.4), 0x787047);
@@ -634,8 +644,8 @@ export function createSegundaLandscape(loader?: AssetLoader, onReady?: (updates:
       box(p.x, p.y - 0.17, p.z, 3.1, 0.19, 0.34, 0x503f31, p.headingRad);
     }
   }
-  railway(0, SEGUNDA_RAIL.length, false);
-  railway(SEGUNDA_WEST_RAIL.startS, SEGUNDA_WEST_RAIL.endS, true);
+  yield* railway(0, SEGUNDA_RAIL.length, false);
+  yield* railway(SEGUNDA_WEST_RAIL.startS, SEGUNDA_WEST_RAIL.endS, true);
   for (const [west, start, side] of [[true, 290, 1], [true, 1260, -1], [false, 1730, -1]] as const) {
     for (let i = 0; i < 19; i++) {
       const at = track(start + i * 11, west);
@@ -851,6 +861,7 @@ export function createSegundaLandscape(loader?: AssetLoader, onReady?: (updates:
   ] as const;
   const buildings = Object.values(houses).flatMap(({ sites }) => sites.map(site => site.pos));
   for (const [a, b] of boundaries) {
+    yield;
     const length = a.distanceTo(b);
     const count = Math.ceil(length / 10);
     const dx = (b.x - a.x) / length, dz = (b.y - a.y) / length;
@@ -898,22 +909,27 @@ export function createSegundaLandscape(loader?: AssetLoader, onReady?: (updates:
     }
   }
 
+  yield;
   roots.finish();
   const grove = pollards.finish();
   const alders = slender.finish();
   const hedge = hedges.finish();
+  yield;
   const rush = rushes.finish(false);
   rush.material.side = THREE.DoubleSide;
   const branches = trees.fallback.finish();
   const sheds = houses.shed.fallback.finish();
   const hearth = houses.smoke.fallback.finish();
   const hamlet = houses.hamlet.fallback.finish();
+  yield;
   const structures = props.finish();
   const obstacles: THREE.InstancedMesh[] = [structures, branches, sheds, hearth, hamlet, grove, alders, hedge];
-  const updates: UpdateBatch[] = [
-    preparePiaveBatch(structures, 96), preparePiaveBatch(grove, 96),
-    preparePiaveBatch(alders, 96), preparePiaveBatch(hedge, 96),
-  ];
+  const updates: UpdateBatch[] = [];
+  for (const mesh of [structures, grove, alders, hedge]) {
+    yield;
+    updates.push(preparePiaveBatch(mesh, 96));
+  }
+  yield;
   const cullRushes = preparePiaveBatch(rush, 150);
   updates.push(view => cullRushes(view, null));
   const layers = new Map<THREE.InstancedMesh, Int32Array>();
@@ -925,7 +941,7 @@ export function createSegundaLandscape(loader?: AssetLoader, onReady?: (updates:
       name: 'winter_' + id.replace(/^winter-/, ''),
       matteClamp: false, frustumCulled: true, castShadow: true,
       onLoaded(mesh) {
-        const indices = shadeDecemberAsset(mesh);
+        const indices = shadeDecemberAsset(mesh, schedule);
         if (indices) layers.set(mesh, indices);
         if (id === 'winter-poplar') group.add(treeFloor(mesh, () => 0, 'winter', applyDecemberMist));
         if (!fallback) mesh.visible = false;
@@ -970,18 +986,23 @@ export function createSegundaLandscape(loader?: AssetLoader, onReady?: (updates:
       distant(view, light);
     });
   }
-  const loads = [
-    prop('winter-poplar', trees.sites, branches),
-    prop('winter-outbuilding', houses.shed.sites, sheds),
-    prop('winter-smoking-farmhouse', houses.smoke.sites, hearth),
-    landmark('winter-farmhouse-lod', null, houses.farmhouse.sites, houses.farmhouse.fallback.finish()),
-    landmark('house01', 'segunda-house-lod', houses.house01.sites, houses.house01.fallback.finish()),
-    landmark('church', null, [
-      { pos: { x: -380, y: 0, z: -1350 }, rotY: Math.PI, scale: 1.8 },
-      { pos: { x: 525, y: 0, z: -638 }, rotY: 0, scale: 2 },
-    ], towers.finish(), [spire, steeple]),
-  ];
-  if (onReady) void Promise.all(loads).then(() => onReady(updates, obstacles));
+  const farmhouse = houses.farmhouse.fallback.finish();
+  const house01 = houses.house01.fallback.finish();
+  const church = towers.finish();
+  function loadAssets(onReady?: (updates: UpdateBatch[], obstacles: THREE.InstancedMesh[]) => void) {
+    const loads = [
+      prop('winter-poplar', trees.sites, branches),
+      prop('winter-outbuilding', houses.shed.sites, sheds),
+      prop('winter-smoking-farmhouse', houses.smoke.sites, hearth),
+      landmark('winter-farmhouse-lod', null, houses.farmhouse.sites, farmhouse),
+      landmark('house01', 'segunda-house-lod', houses.house01.sites, house01),
+      landmark('church', null, [
+        { pos: { x: -380, y: 0, z: -1350 }, rotY: Math.PI, scale: 1.8 },
+        { pos: { x: 525, y: 0, z: -638 }, rotY: 0, scale: 2 },
+      ], church, [spire, steeple]),
+    ];
+    if (onReady) void Promise.all(loads).then(() => onReady(updates, obstacles));
+  }
   function surface(name: string, positions: number[], shades: number[], texcoords?: number[]) {
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
@@ -1026,9 +1047,12 @@ export function createSegundaLandscape(loader?: AssetLoader, onReady?: (updates:
     group.add(mesh);
     return material;
   }
+  yield;
   applyGroundDetail(surface('winter_fields', fields, fieldColors, uv), 'furrows');
+  yield;
   applyGroundDetail(surface('segunda_banks_and_rail', ground, colors), 'ballast');
+  yield;
   winterWater(surface('winter_canal', canal, waterColors));
   winterWater(surface('winter_marsh', pools, poolColors));
-  return group;
+  return { group, loadAssets };
 }

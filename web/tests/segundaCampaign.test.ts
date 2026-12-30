@@ -293,7 +293,7 @@ describe('December campaign entry and replay', () => {
     expect(ui.root.querySelector('[data-role="cutscene-stamp"]')?.textContent).toContain('10 DE DEZEMBRO');
     expect(ui.button('launch')).toBeNull();
     ui.click('cutscene-skip');
-    expect(ui.button('launch').textContent).toBe('INICIAR VOO');
+    expect(ui.button('launch').textContent).toBe('PREPARANDO…');
     const map = ui.root.querySelector<HTMLImageElement>('[data-role="segunda-map"]');
     expect(map?.hidden).toBe(false);
     expect(map?.alt).toContain('trilhos dos dois lados do canal');
@@ -319,6 +319,7 @@ describe('December campaign entry and replay', () => {
 
     status = 'ready';
     ui.render();
+    expect(ui.button('launch').textContent).toBe('INICIAR VOO');
     expect(ui.button('launch').disabled).toBe(false);
     ui.click('launch');
     expect(state.mission.screen).toBe('mission');

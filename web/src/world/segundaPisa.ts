@@ -1,3 +1,4 @@
+import { finishBuild } from './worldBuild.ts';
 import * as THREE from 'three';
 import { applyRunwayPaint, type MarkingRect } from './runwayPaint.ts';
 import { createRng } from '../core/rng.ts';
@@ -11,6 +12,10 @@ import { preparePiaveBatch } from './piaveStatic.ts';
 import { batch, type UpdateBatch, winterRoots } from './segundaLandscape.ts';
 
 export function createPisa(loader: AssetLoader, updates: UpdateBatch[] = []) {
+  return finishBuild(buildPisa(loader, updates));
+}
+
+export function* buildPisa(loader: AssetLoader, updates: UpdateBatch[]) {
   const group = new THREE.Group();
   group.name = 'segunda_pisa';
   const { center, headingDeg, width, length } = PISA_RUNWAY;
@@ -25,6 +30,7 @@ export function createPisa(loader: AssetLoader, updates: UpdateBatch[] = []) {
   const shades: number[] = [];
   const points = asphalt.getAttribute('position');
   for (let i = 0; i < points.count; i++) {
+    if (i % 4096 === 0) yield;
     const x = Math.abs(points.getX(i) * width);
     const z = points.getZ(i) * length;
     const rubber = Math.exp(-((x - 2.4) ** 2)) * (0.25 + 0.1 * Math.cos(z / 7));
@@ -64,9 +70,8 @@ export function createPisa(loader: AssetLoader, updates: UpdateBatch[] = []) {
     tower.add(-760, 33.8, towerZ + side * 11, 25, 0.65, 1.4, 0x604e3e);
     tower.add(-760 + side * 12, 33.8, towerZ, 1.4, 0.65, 23, 0x604e3e);
   }
-  void loader.loadInstancedAsset('pisa-tower', [{ pos: { x: -760, y: 0, z: towerZ }, rotY: 0 }], group, tower.finish(), {
-    name: 'pisa_tower', matteClamp: false, frustumCulled: true, onLoaded: shadeDecemberAsset,
-  });
+  const towerProxy = tower.finish();
+  yield;
   const props = batch(group, 'pisa_landmarks', new THREE.BoxGeometry());
   const sock = createRedWhiteWindsockMesh();
   sock.name = 'pisa_windsock';
@@ -110,6 +115,7 @@ export function createPisa(loader: AssetLoader, updates: UpdateBatch[] = []) {
   for (const side of [-1, 1]) {
     const ditch = (z: number) => side * drainOffset(z);
     verge.add(side * (edge + 4), 0.045, 0, 8, 1, length, 0x89724e);
+    yield;
     for (let z = -near; z < near; z += 8) {
       const wet = side > 0 || z < 190;
       const x = ditch(z);
@@ -169,6 +175,7 @@ export function createPisa(loader: AssetLoader, updates: UpdateBatch[] = []) {
       }
     }
   }
+  yield;
   updates.push(preparePiaveBatch(oaks.finish(), 120), preparePiaveBatch(willows.finish(), 120));
   roots.finish();
   applyGroundDetail(verge.finish(false).material, 'soil');
@@ -176,6 +183,7 @@ export function createPisa(loader: AssetLoader, updates: UpdateBatch[] = []) {
   const grass = tufts.finish(false);
   grass.material.side = THREE.DoubleSide;
   const grassView = new THREE.Frustum();
+  yield;
   const cullGrass = preparePiaveBatch(grass, 64);
   updates.push((view, _light, eye) => {
     const far = grassView.copy(view).planes[4]!;
@@ -204,6 +212,10 @@ export function createPisa(loader: AssetLoader, updates: UpdateBatch[] = []) {
     proxy.position.copy(pos);
     group.add(proxy);
     return proxy;
+  });
+  yield;
+  void loader.loadInstancedAsset('pisa-tower', [{ pos: { x: -760, y: 0, z: towerZ }, rotY: 0 }], group, towerProxy, {
+    name: 'pisa_tower', matteClamp: false, frustumCulled: true, onLoaded: shadeDecemberAsset,
   });
   void loader.loadInstancedAsset('hangar02', hangars, group, fallback, {
     name: 'pisa_hangars', matteClamp: false, frustumCulled: true,
