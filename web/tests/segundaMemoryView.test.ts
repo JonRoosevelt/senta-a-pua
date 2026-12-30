@@ -1,5 +1,8 @@
+// @vitest-environment happy-dom
 import { expect, it, vi } from 'vitest';
 import * as THREE from 'three';
+import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { SegundaMemory } from '../src/ui/segundaMemory.ts';
 import { loadTrainer } from './trainer.ts';
 import { FIXED_DT } from '../src/core/clock.ts';
 import { createFlightInput } from '../src/core/input.ts';
@@ -63,9 +66,9 @@ it('renders independent world poses with regular chase and restores Italy on ren
           }
         },
       } as THREE.WebGLRenderer;
-      for (const t of [0, 2.6, 3.55]) view.render(renderer, { phase: 'approach', planes }, frame, t, t);
+      for (const t of [0, 2.6, 3.55]) view.render(renderer, { phase: 'approach', planes, paused: false }, frame, t, t);
       const broken = { render() { throw new Error('lost'); } } as unknown as THREE.WebGLRenderer;
-      expect(() => view.render(broken, { phase: 'italy', planes }, frame, 0, 9)).toThrow('lost');
+      expect(() => view.render(broken, { phase: 'italy', planes, paused: false }, frame, 0, 9)).toThrow('lost');
       expect(scene.children).toEqual([player, escorts]);
       expect(player.visible && joel.visible).toBe(true);
       expect(joel.position.toArray()).toEqual([-34, 15, 48]);
@@ -77,7 +80,7 @@ it('renders independent world poses with regular chase and restores Italy on ren
     const renderer = { render(world: THREE.Scene, _camera: THREE.Camera) {
       angles = world.children.at(-1)!.children.map(plane => plane.getObjectByName('propeller')!.rotation.z);
     } } as THREE.WebGLRenderer;
-    view.render(renderer, { phase, planes }, spinFrame, time, time + (phase === 'italy' ? 50 : 0));
+    view.render(renderer, { phase, planes, paused: false }, spinFrame, time, time + (phase === 'italy' ? 50 : 0));
     return angles;
   };
   const cruise = computePropSpinRate(SEGUNDA_CONFIG.approach.throttle, 38);
@@ -110,12 +113,12 @@ it('renders independent world poses with regular chase and restores Italy on ren
   } as THREE.WebGLRenderer;
   chase.updateProjection(frame.width, frame.height);
   chase.snapToPlayer(planes.ramos);
-  view.render(capture, { phase: 'join', planes }, frame, 0, 0);
+  view.render(capture, { phase: 'join', planes, paused: false }, frame, 0, 0);
   Object.assign(planes.ramos.rotationDeg, { x: 14, y: -25, z: -35 });
   Object.assign(planes.peixoto.rotationDeg, { x: 9, y: -12, z: -23 });
   planes.ramos.pos.y += 2;
   chase.update(planes.ramos, 0.05);
-  view.render(capture, { phase: 'follow', planes }, frame, 1, 0.05);
+  view.render(capture, { phase: 'follow', planes, paused: false }, frame, 1, 0.05);
   const flight = new SegundaMemoryFlight(() => {});
   flight.startDeck();
   flight.startCadets(0);
@@ -154,7 +157,7 @@ it('renders independent world poses with regular chase and restores Italy on ren
     camera.copy(eye);
     camera.updateMatrixWorld();
   } } as THREE.WebGLRenderer;
-  view.render(record, { phase: 'follow', planes: flight.planes }, frame, 5, 65);
+  view.render(record, { phase: 'follow', planes: flight.planes, paused: false }, frame, 5, 65);
   const handoff = camera.clone();
   const frozen = structuredClone(flight.planes);
   flight.setSuspended(true);
@@ -266,3 +269,139 @@ it.each([[1280, 720], [844, 390], [640, 320]])(
     }
   },
 );
+
+function memoryScene() {
+  const scene = new THREE.Scene();
+  const escorts = new THREE.Group();
+  escorts.name = 'segunda_world_root';
+  escorts.add(aircraft('Joel'));
+  scene.add(aircraft('player_aircraft'), escorts);
+  return scene;
+}
+
+it('builds Brazil across Italy and deck frames and releases each replay independently', () => {
+  const scene = memoryScene();
+  const trainer = aircraft('trainer');
+  const { planes } = new SegundaMemoryFlight(() => {});
+  const frame = { width: 640, height: 320, left: 0, right: 0, top: 0, bottom: 0 };
+  const render = vi.fn();
+  const renderer = { render } as unknown as THREE.WebGLRenderer;
+  let time = 0;
+  const clock = vi.spyOn(performance, 'now').mockImplementation(() => time += 2);
+  try {
+    const skipped = new SegundaMemoryView(scene, trainer);
+    expect(skipped['ground']).toBeUndefined();
+    skipped.render(renderer, { phase: 'approach', planes, paused: false }, frame, 1, 1);
+    expect(render.mock.calls[0]![0]).toBe(scene);
+    expect(skipped['ground']).toBeUndefined();
+    const meshes = (view: SegundaMemoryView) => view['brazil'].children.filter(node => node instanceof THREE.Mesh);
+    for (let i = 0; i < 40; i++) skipped.render(renderer, { phase: 'deck', planes, paused: false }, frame, i / 60, 15 + i / 60);
+    expect(meshes(skipped)).toHaveLength(0);
+    const release = vi.spyOn(THREE.MeshBasicMaterial.prototype, 'dispose');
+    try {
+      skipped.dispose();
+      expect(release).toHaveBeenCalledTimes(1);
+    } finally {
+      release.mockRestore();
+    }
+    expect(skipped['preparation'].next().done).toBe(true);
+
+    const replay = new SegundaMemoryView(scene, trainer);
+    for (let i = 0; i < 130; i++) replay.render(renderer, { phase: 'deck', planes, paused: false }, frame, i / 60, 15 + i / 60);
+    expect(render).toHaveBeenCalledTimes(1);
+    const parts = meshes(replay);
+    expect(parts).toHaveLength(10);
+    expect(parts.every(part => part.scale.x === 14)).toBe(true);
+    const geometries = new Set(parts.map(part => part.geometry));
+    expect(geometries.size).toBe(2);
+    const disposed = [...geometries].map(geometry => vi.spyOn(geometry, 'dispose'));
+    const ground = replay['ground'];
+    replay.render(renderer, { phase: 'join', planes, paused: false }, frame, 0, 29);
+    expect(replay['ground']).toBe(ground);
+    expect(render.mock.calls[1]![0]).toBe(replay['brazil']);
+    expect(new Set(meshes(replay).slice(1).map(part => part.position.toArray().join())).size).toBe(9);
+    replay.dispose();
+    replay.dispose();
+    expect(meshes(replay)).toHaveLength(0);
+    for (const dispose of disposed) expect(dispose).toHaveBeenCalledTimes(1);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it.each(['approach', 'deck fade'])('defers a pending scenery failure while paused during %s', async shot => {
+  vi.spyOn(HTMLImageElement.prototype, 'decode').mockResolvedValue(undefined);
+  vi.spyOn(GLTFLoader.prototype, 'loadAsync').mockResolvedValue({ scene: aircraft('trainer') } as GLTF);
+  const memory = new SegundaMemory(document.body, { sample: createFlightInput }, vi.fn());
+  const resume = vi.fn();
+  const scene = memoryScene();
+  try {
+    await memory.prepare();
+    expect(memory.start(scene, resume)).toBe(true);
+    for (let i = 0; i < 60 * 30 && (shot === 'approach' ? memory.entering : !memory.onDeck); i++) {
+      memory.tick(FIXED_DT, 'keyboard', 'generic');
+    }
+    expect(memory.entering).toBe(false);
+    expect(memory.onDeck).toBe(shot === 'deck fade');
+    const panel = document.querySelector<HTMLElement>('.segunda-memory')!;
+    Object.defineProperties(panel, { clientWidth: { value: 640 }, clientHeight: { value: 320 } });
+    const pause = panel.querySelector<HTMLButtonElement>('.segunda-memory-pause')!;
+    const failure = new Error('pending scenery failure');
+    const step = vi.spyOn(memory['view']!['preparation'], 'next').mockImplementationOnce(() => { throw failure; });
+    const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const draw = vi.fn(() => scene.children.at(-1)!.position.clone());
+    const renderer = { render: draw } as unknown as THREE.WebGLRenderer;
+    pause.click();
+    memory.render(renderer);
+    memory.tick(FIXED_DT, 'keyboard', 'generic');
+    memory.render(renderer);
+    expect(draw).toHaveBeenCalledTimes(2);
+    expect(draw.mock.results[1]!.value).toEqual(draw.mock.results[0]!.value);
+    expect(step).not.toHaveBeenCalled();
+    expect(resume).not.toHaveBeenCalled();
+    expect(memory.paused).toBe(true);
+    expect(pause.textContent).toBe('Continuar');
+
+    pause.click();
+    memory.render(renderer);
+    memory.render(renderer);
+    expect(step).toHaveBeenCalledOnce();
+    expect(report).toHaveBeenCalledExactlyOnceWith('Could not prepare Brazil scenery', failure);
+    expect(memory.active).toBe(false);
+    expect(resume).toHaveBeenCalledExactlyOnceWith(false);
+  } finally {
+    memory.cancel();
+    vi.restoreAllMocks();
+    document.body.replaceChildren();
+  }
+});
+
+it('removes partial scenery and reports a failed build before the first direct Brazil draw', () => {
+  const view = new SegundaMemoryView(memoryScene(), aircraft('trainer'));
+  const scene = view['brazil'];
+  const original = [...scene.children];
+  const failure = new Error('tile attachment failed');
+  vi.spyOn(scene, 'add').mockImplementationOnce((sky, tile) => {
+    scene.add(sky, tile);
+    throw failure;
+  });
+  const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const release = vi.spyOn(THREE.MeshBasicMaterial.prototype, 'dispose');
+  const render = vi.fn();
+  const { planes } = new SegundaMemoryFlight(() => {});
+  const frame = { width: 640, height: 320, left: 0, right: 0, top: 0, bottom: 0 };
+  try {
+    const renderer = { render } as unknown as THREE.WebGLRenderer;
+    view.render(renderer, { phase: 'join', planes, paused: true }, frame, 0, 29);
+    expect(report).not.toHaveBeenCalled();
+    expect(view.render(renderer, { phase: 'join', planes, paused: false }, frame, 0, 29)).toBe(false);
+    expect(report).toHaveBeenCalledWith('Could not prepare Brazil scenery', failure);
+    expect(render).not.toHaveBeenCalled();
+    view.dispose();
+    expect(scene.children).toEqual(original);
+    expect(release).toHaveBeenCalledTimes(2);
+  } finally {
+    release.mockRestore();
+    report.mockRestore();
+  }
+});

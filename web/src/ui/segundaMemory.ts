@@ -378,10 +378,12 @@ export class SegundaMemory {
       top: Math.min(height * 0.4, 76 + inset(style.paddingTop)),
       bottom: Math.min(height * 0.35, 64 + inset(style.paddingBottom)),
     };
-    if (this.onDeck && this.phaseSeconds < this.fade) {
-      this.view.render(renderer, { phase: 'approach', planes: this.flight.planes }, frame, this.deckCut, this.elapsed);
-    } else {
-      this.view.render(renderer, this.flight, frame, this.phaseSeconds, this.elapsed);
+    const fading = this.onDeck && this.phaseSeconds < this.fade;
+    const shot = fading
+      ? { phase: 'approach' as const, planes: this.flight.planes, paused: this.paused }
+      : this.flight;
+    if (this.view.render(renderer, shot, frame, fading ? this.deckCut : this.phaseSeconds, this.elapsed) === false) {
+      this.flight.skip();
     }
   }
 }

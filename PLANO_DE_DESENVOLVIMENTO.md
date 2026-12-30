@@ -443,4 +443,10 @@ A direção de arte do projeto segue o estilo **low-poly de alto contraste**:
 >
 > - [x] Spread shadow work across frames when scenery arrives during the climb. Keep the previous ground shadows visible until the new mask is ready.
 > - [x] Compare two pairs of simulated touch flights against `9d74eb8` in Chromium on a Mac. With the same delayed cottage download, the longest frame gaps during the climb fell from 52.0 to 19.4 ms and from 60.4 to 20.2 ms. The stick stayed active through both turns.
-> - [ ] Investigate the separate pause at the first flashback. The new build still showed gaps of 56.9 and 52.4 ms there. Check both transitions on a physical phone.
+> - [x] Investigate the separate pause at the first flashback. The new build still showed gaps of 56.9 and 52.4 ms there.
+
+> **Web staging · Segunda Passagem flashback · 2026-12-30**
+>
+> - [x] Prepare the Brazil scenery across frames during the approach and boarding. Pause preparation while the player pauses the flashback.
+> - [x] Compare one pair of simulated touch flights against `809c37d` in Chromium on a Mac. The gap between animation callbacks at entry fell from 53.7 to 21.2 ms. The fades matched in the sampled frames. Pause, skip and replay preserved the chapter and save bytes.
+> - [ ] Profile the first Rio draw under the wake and the return to rail flight. Gaps still reached 53.2 and 59.6 ms respectively. Check the Pisa climb and flashback transitions on a physical phone.
