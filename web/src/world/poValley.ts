@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { applyGroundDetail } from './groundDetail.ts';
 import { LIVE_EVENTS_CONFIG, TARGETS_CONFIG, TRUCKS_CONFIG } from '../combat/config.ts';
-import { railXAtZ } from '../combat/railPath.ts';
+import { railXAtZ, SOUTH_GRADE_Z } from '../combat/railPath.ts';
 import { WORLD_CONFIG } from '../core/config.ts';
 import { setAssetMatrices, type InstancedAssetTransform } from '../render/assetLoader.ts';
 import { getSunDirectionTuple, PALETTE } from '../render/palette.ts';
@@ -542,6 +542,11 @@ export const ROGGIA_WEST = [-460, convoyZAtX(-460)] as const;
 export const ROGGIA_EAST = [-262, convoyZAtX(-262)] as const;
 const villageSlope = (-165 + 215) / (2155 - 1740);
 const villageTurn = [-165 - (2155 - 2134) * villageSlope - 6.8 * Math.hypot(1, villageSlope), 2134] as const;
+function farmApproach(dx: number) {
+  const x = -15.49 + dx;
+  return [x, 1735 + (40 - x) / 51] as const;
+}
+const farmCrossing = farmApproach(0);
 const farmRoad = [
   [-84, -600], [-105, -280], [-115, 165], [-115, 360], [-255, 620], [-340, 710], [-390, 1240],
 ] as const;
@@ -675,6 +680,7 @@ const VENETO_ROAD_PATHS: ReadonlyArray<RoadPathSpec> = [
     shoulderHex: DIRT_SECONDARY_SHOULDER,
     points: [
       [-215, 1740],
+      farmApproach(-20), farmApproach(-4), farmCrossing, farmApproach(4), farmApproach(20),
       [40, 1735],
       [265, 1730],
       [330, 1950],
@@ -799,8 +805,7 @@ export function convoyZAtX(x: number): number {
 function sampleRoadY(x: number, z: number): number {
   const base = Math.max(samplePoValleyVisualY(x, z), samplePoValleyHeight(x, z));
   let lift = 0.22;
-  // Level-crossing grade over plain railway (z < 1900) so track and road never clip.
-  if (z < 1900) {
+  if (z < SOUTH_GRADE_Z) {
     const railDist = Math.abs(x - railXAtZ(z));
     if (railDist < 10) {
       lift += (1 - THREE.MathUtils.smoothstep(railDist, 3, 10)) * 0.28;
@@ -923,6 +928,7 @@ export function createWindingRoads(placements?: WorldPropPlacements): THREE.Mesh
       accumDist += segLen;
     }
 
+    const crossesRail = pts.includes(farmCrossing);
     const uOffsets = [-1.0, -0.7, 0.7, 1.0] as const;
     const ringX: number[][] = [];
     const ringZ: number[][] = [];
@@ -941,12 +947,14 @@ export function createWindingRoads(placements?: WorldPropPlacements): THREE.Mesh
       const nx = junction ? hw * villageSlope : (-dz / len) * hw;
       const nz = junction ? hw : (dx / len) * hw;
       const p = dense[i]!;
+      const farm = crossesRail && Math.abs(p.x - farmCrossing[0]) < 20;
       const rowX: number[] = [];
       const rowZ: number[] = [];
       const rowY: number[] = [];
       for (const u of uOffsets) {
-        const vx = p.x + nx * u;
         const vz = p.z + nz * u;
+        // Skew the road rows along the rails so the diagonal crossing has a level crown.
+        const vx = p.x + (farm ? railXAtZ(vz) - railXAtZ(p.z) : nx * u);
         rowX.push(vx);
         rowZ.push(vz);
         // Keep the crossing tracks flush with the convoy without lowering nearby farmyards.
@@ -954,7 +962,11 @@ export function createWindingRoads(placements?: WorldPropPlacements): THREE.Mesh
         const bank = vx > -650 && vx < -230 && vz > (vx < -285 ? 1600 : 1750) && vz < 2140;
         if (crossing) rowY.push(samplePoValleyVisualY(vx, vz) + (abutment ? 0.015 : 0.02));
         else if (bank) rowY.push(samplePoValleyVisualY(vx, vz, true) + 0.08);
-        else rowY.push(sampleRoadY(vx, vz));
+        else if (farm) {
+          const distance = Math.abs(vx - railXAtZ(vz));
+          const blend = THREE.MathUtils.smoothstep(distance, 4, Math.abs(u) === 1 ? 7 : 16);
+          rowY.push(THREE.MathUtils.lerp(0.75, sampleRoadY(vx, vz), blend));
+        } else rowY.push(sampleRoadY(vx, vz));
       }
       ringX.push(rowX);
       ringZ.push(rowZ);
@@ -1158,7 +1170,7 @@ export function createWindingRoads(placements?: WorldPropPlacements): THREE.Mesh
         if (
           !isRoadPointSafe(p.x, p.z) ||
           distanceToCreeks(p.x, p.z, getPiaveCenterZ) < 12 ||
-          (p.z >= 1900 && Math.abs(p.x - railXAtZ(p.z)) < 24)
+          (p.z >= SOUTH_GRADE_Z && Math.abs(p.x - railXAtZ(p.z)) < 24)
         ) {
           pathClear = false;
           break;

@@ -3,10 +3,10 @@ import * as T from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { beforeAll, expect, it, vi } from 'vitest';
 import { BOMB_CONFIG, TARGETS_CONFIG, TRAIN_CONFIG, WEAPONS_CONFIG } from '../src/combat/config.ts';
-import { railPitchAtS, railSurfaceYAtZ, sAtZ } from '../src/combat/railPath.ts';
+import { piaveCarPose, SOUTH_END, NORTH_END, railPitchAtS, railPoseAt, railSurfaceYAtZ, sAtZ } from '../src/combat/railPath.ts';
 import {
   predictPiaveBombImpact, createCombatState, damagePillar, damageTrainCar, getAimCandidates, isBridgeDestroyed,
-  stepBombsAndBlasts, stepPlayerBullets, stepTrain, trainCarCenter, type CombatState, type TrainCarState,
+  resetCombatState, stepBombsAndBlasts, stepPlayerBullets, stepTrain, trainCarCenter, type CombatState, type TrainCarState,
 } from '../src/combat/targets.ts';
 import { predictGunIntercept, selectGunAim, spawnBullet, spawnPlayerVolley, type AimCandidate } from '../src/combat/weapons.ts';
 import { FIXED_DT } from '../src/core/clock.ts';
@@ -17,7 +17,7 @@ import { buildHudOverlay } from '../src/ui/hudData.ts';
 import { AssetLoader } from '../src/render/assetLoader.ts';
 import { CombatVisuals } from '../src/world/combatVisuals.ts';
 import { samplePoValleyHeight } from '../src/world/poValleyHeight.ts';
-import { bridgeEndTilt } from '../src/world/railway.ts';
+import { bridgeEndTilt, createEndlessRailway } from '../src/world/railway.ts';
 
 const models = new Map<string, T.Group>();
 beforeAll(async () => {
@@ -95,6 +95,8 @@ it.each([false, true])('matches mesh intersections and gaps with motion %s', mov
   probe(false, 0.55, 6, 9.15, false, true);
   probe(false, -3.5, 1.1, -9.5, false);
   probe(true, -3.5, 1.1, -7.9, false);
+  probe(false, -3.5, 0.92, -9.5, false);
+  probe(true, -3.5, 0.92, -7.9, false);
 });
 
 it('catches a rear buffer that has already passed the round at tick end', () => {
@@ -137,6 +139,256 @@ it.each([1650, 1937, 2400, 3080, 3280])('locks on the moving body at z=%i', z =>
 function collapse(c: CombatState, north: boolean) {
   for (const i of [1, north ? 2 : 0]) damagePillar(c, c.pillars[i]!, 999, 'bomb');
 }
+
+it('brakes past the south crest only after commitment and seats the tender on the dropped rails', () => {
+  for (const z of [2280.79, 2280.81]) {
+    const c = at(z);
+    const loco = c.train.loco;
+    collapse(c, false);
+    let last = piaveCarPose(loco, c, true);
+    for (let tick = 0; tick < 240 && !c.train.stopped; tick++) {
+      stepTrain(c, FIXED_DT);
+      for (const alpha of [0.5, 1]) {
+        const pose = piaveCarPose(loco, c, true, alpha);
+        expect(pose.z).toBeGreaterThanOrEqual(last.z);
+        expect(Math.abs(pose.pitchRad - last.pitchRad)).toBeLessThan(0.004);
+        expect(Math.abs(pose.y - last.y)).toBeLessThan(0.04);
+        last = pose;
+      }
+    }
+    expect(c.train.stopped).toBe(true);
+    if (z < 2280.8) {
+      expect(loco.pos.z).toBeCloseTo(z, 5);
+      expect(last.pitchRad).toBeCloseTo(0, 6);
+    } else {
+      expect(loco.pos.z - 7.61).toBeGreaterThan(SOUTH_END.z);
+      expect(last.pitchRad).toBe(SOUTH_END.pitch);
+      expect(last.y).toBeCloseTo(new T.Vector3(80, 15.16, loco.pos.z)
+        .applyMatrix4(bridgeEndTilt(loco.pos.z, c, true)!).y, 5);
+    }
+  }
+});
+
+it.each([SOUTH_END, NORTH_END])('supports rigid cars through the hinge at $z without burying drivers', end => {
+  const c = at(end.z);
+  collapse(c, end === NORTH_END);
+  const track = createEndlessRailway();
+  track.setBridgeDown(true, c);
+  const steel = track.getObjectByName('railway_steel_rails')!;
+  const ray = new T.Raycaster(new T.Vector3(), new T.Vector3(0, -1, 0));
+  for (const car of [c.train.loco, c.train.boxcars[0]!]) {
+    const axles = car.kind === 'loco' ? [-7.61, -5.61, -3.61, -0.06, 1.9, 3.86, 5.82, 7.86] : [-4.62, 4.62];
+    let lastPitch = end === SOUTH_END ? 0 : end.pitch;
+    for (let i = -90; i <= 90; i++) {
+      car.s = sAtZ(end.z + i / 10);
+      car.pos = railPoseAt(car.s);
+      const pose = piaveCarPose(car, c, true);
+      expect(Math.abs(pose.pitchRad - lastPitch)).toBeLessThan(0.004);
+      lastPitch = pose.pitchRad;
+      const gaps = axles.map(dz => {
+        ray.ray.origin.set(80.88, 20, pose.z + dz * Math.cos(pose.pitchRad));
+        return pose.y - dz * Math.sin(pose.pitchRad) - ray.intersectObject(steel)[0]!.point.y;
+      });
+      expect(Math.min(...gaps)).toBeGreaterThan(-0.005);
+      expect(Math.min(...gaps)).toBeLessThan(0.03);
+      if (car.kind === 'boxcar') expect(Math.max(...gaps)).toBeLessThan(0.03);
+    }
+  }
+});
+
+it('keeps only adjacent live cars coupled on the same support through braking, escape and reset', () => {
+  const scene = new T.Scene();
+  const visuals = new CombatVisuals(scene);
+  const frame = buildWorldRenderState(createInitialGameState(), 1);
+  const camera = new T.PerspectiveCamera();
+  const bars = scene.getObjectByName('train_drawbars') as T.InstancedMesh;
+  const check = (c: CombatState, pairs: number[], alpha = 1) => {
+    visuals.sync(c, frame, alpha, camera, isBridgeDestroyed(c));
+    expect(bars.count).toBe(pairs.length);
+    expect(bars.visible).toBe(!!pairs.length);
+    const cars = [c.train.loco, ...c.train.boxcars];
+    for (const [slot, i] of pairs.entries()) {
+      const m = new T.Matrix4();
+      bars.getMatrixAt(slot, m);
+      const rear = new T.Vector3(0, i ? 0.97 : 1.5, i ? -6.85 : -7.75).applyMatrix4(matrix(c, cars[i]!, alpha));
+      const front = new T.Vector3(0, 0.97, 6.85).applyMatrix4(matrix(c, cars[i + 1]!, alpha));
+      expect(new T.Vector3(0, 0, 0.5).applyMatrix4(m).distanceTo(rear)).toBeLessThan(0.001);
+      expect(new T.Vector3(0, 0, -0.5).applyMatrix4(m).distanceTo(front)).toBeLessThan(0.001);
+    }
+  };
+  const all = [0, 1, 2, 3, 4];
+  const c = at(2200);
+  check(c, all);
+  c.train.loco.s += 0.1;
+  check(c, [1, 2, 3, 4]);
+  c.train.loco.s -= 0.1;
+  c.train.loco.pos.x += 2;
+  check(c, [1, 2, 3, 4]);
+  c.train.loco.pos.x -= 2;
+  c.train.loco.pos.z -= 0.8;
+  check(c, [1, 2, 3, 4]);
+  stepTrain(c, 0);
+  damageTrainCar(c, c.train.boxcars[1]!, 999, 'gun');
+  check(c, [0, 3, 4]);
+  damageTrainCar(c, c.train.loco, 999, 'gun');
+  for (let i = 0; i < 95; i++) stepTrain(c, FIXED_DT);
+  expect(c.train.stopped).toBe(true);
+  check(c, [3, 4]);
+  c.train.started = false;
+  check(c, []);
+  resetCombatState(c);
+  check(c, all);
+  const hinge = at(2289.95);
+  stepTrain(hinge, FIXED_DT);
+  collapse(hinge, false);
+  check(hinge, [1, 2, 3, 4], 0);
+  check(hinge, [1, 2, 3, 4], 0.5);
+  for (const [z, pairs] of [[2330, [0, 1, 3, 4]], [2432.6, []], [2591.32, [0, 1, 2]]] as const) {
+    const tilted = at(z);
+    collapse(tilted, z > 2500);
+    check(tilted, [...pairs]);
+  }
+  check(at(3801), all);
+  check(at(5801), [1, 2, 3, 4]);
+  check(at(5890), []);
+});
+
+it.each([
+  ['engine', true, true], ['boxcar', true, true], ['engine', false, true],
+  ['boxcar', true, false], ['engine', false, false],
+] as const)('seats drawbars with %s first, engine=%s and boxcar=%s', async (first, engine, boxcar) => {
+  const scene = new T.Scene();
+  const loader = new AssetLoader();
+  const release = new Map<string, () => void>();
+  const loaded = new Set<string>();
+  loader.loadAssetOrProxy = (id, proxy) => {
+    const model = models.get(id);
+    if (!model) return Promise.resolve({ object: proxy(), source: 'proxy' });
+    return new Promise(resolve => release.set(id, () => {
+      if (id === 'segunda-engine' ? engine : boxcar) {
+        loaded.add(id);
+        resolve({ object: model.clone(), source: 'glb' });
+      } else resolve({ object: proxy(), source: 'proxy' });
+    }));
+  };
+  const visuals = new CombatVisuals(scene, loader);
+  const frame = buildWorldRenderState(createInitialGameState(), 1);
+  frame.screen = 'mission';
+  const camera = new T.PerspectiveCamera();
+  const bars = scene.getObjectByName('train_drawbars') as T.InstancedMesh;
+  const c = at(1904);
+  const check = () => {
+    stepTrain(c, FIXED_DT);
+    visuals.sync(c, frame, 1, camera);
+    expect(bars.count).toBe(5);
+    const cars = [c.train.loco, ...c.train.boxcars];
+    for (let i = 0; i < bars.count; i++) {
+      const m = new T.Matrix4();
+      bars.getMatrixAt(i, m);
+      const van = loaded.has('segunda-boxcar');
+      const loco = loaded.has('segunda-engine');
+      const rear = i ? new T.Vector3(0, van ? 0.92 : 0.97, van ? -6.95 : -6.85)
+        : new T.Vector3(0, loco ? 0.92 : 1.5, loco ? -9.15 : -7.75);
+      const front = new T.Vector3(0, van ? 0.92 : 0.97, van ? 6.95 : 6.85);
+      expect(new T.Vector3(0, 0, 0.5).applyMatrix4(m).distanceTo(rear.applyMatrix4(matrix(c, cars[i]!)))).toBeLessThan(0.001);
+      expect(new T.Vector3(0, 0, -0.5).applyMatrix4(m).distanceTo(front.applyMatrix4(matrix(c, cars[i + 1]!)))).toBeLessThan(0.001);
+      const origin = new T.Vector3(-1, 0, 0).applyMatrix4(m);
+      expect(new T.Raycaster(origin, new T.Vector3(1, 0, 0).transformDirection(m)).intersectObject(bars)).toHaveLength(0);
+    }
+  };
+  check();
+  for (const id of [first, first === 'engine' ? 'boxcar' : 'engine']) {
+    release.get('segunda-' + id)!();
+    await Promise.resolve();
+    check();
+  }
+});
+
+it('keeps both rail heads aligned with the car pivot through the bend and grades', () => {
+  const steel = createEndlessRailway().getObjectByName('railway_steel_rails') as T.Mesh;
+  const ray = new T.Raycaster(new T.Vector3(), new T.Vector3(0, -1, 0), 0, 1);
+  for (const z of [1865.052, 1894.484, 1904.561, 1914.359, 1962.635, 1972.662, 2932.595, 3056.487]) {
+    const p = railPoseAt(sAtZ(z));
+    const y = railSurfaceYAtZ(p.z, p.y);
+    for (const x of [-1.015, -0.745, 0.745, 1.015]) {
+      ray.ray.origin.set(p.x + x * Math.cos(p.headingRad), y + 0.5, p.z - x * Math.sin(p.headingRad));
+      const hit = ray.intersectObject(steel, false)[0];
+      expect(hit?.point.y, `z=${z} x=${x}`).toBeCloseTo(y, 2);
+    }
+  }
+});
+
+it('seats every loaded axle on both rails through collapse and reset', async () => {
+  const scene = new T.Scene();
+  const track = createEndlessRailway();
+  const steel = track.getObjectByName('railway_steel_rails') as T.Mesh;
+  const ties = track.getObjectByName('railway_sleepers') as T.InstancedMesh;
+  ties.geometry.computeBoundingBox();
+  const loader = new AssetLoader();
+  loader.loadAssetOrProxy = async (id, proxy) => {
+    const model = models.get(id);
+    return model ? { object: model.clone(), source: 'glb' } : { object: proxy(), source: 'proxy' };
+  };
+  const visuals = new CombatVisuals(scene, loader);
+  const frame = buildWorldRenderState(createInitialGameState(), 1);
+  frame.screen = 'mission';
+  const camera = new T.PerspectiveCamera();
+  visuals.sync(at(2450), frame, 1, camera);
+  await Promise.resolve();
+  const engine = scene.getObjectByName('Gr740') as T.Mesh;
+  const vans = scene.getObjectByName('train_boxcars') as T.InstancedMesh;
+  const van = new T.Mesh(vans.geometry, vans.material);
+  van.matrixAutoUpdate = false;
+  for (const z of [2450, 2330, 2570, 2450]) {
+    const c = at(z);
+    if (z !== 2450) collapse(c, z === 2570);
+    const down = isBridgeDestroyed(c);
+    track.setBridgeDown(down, c);
+    visuals.sync(c, frame, 1, camera, down);
+    scene.updateMatrixWorld();
+    const live = c.train.boxcars.filter(car => !car.lostInGap);
+    expect(vans.count).toBe(live.length);
+    for (const [index, car] of [c.train.loco, ...live].entries()) {
+      const body = index ? van : engine;
+      if (index) {
+        vans.getMatrixAt(index - 1, van.matrixWorld);
+        van.matrixWorld.premultiply(vans.matrixWorld);
+      }
+      const pose = matrix(c, car);
+      const up = new T.Vector3(0, 1, 0).transformDirection(pose);
+      const point = (x: number, y: number, dz: number) => new T.Vector3(x, y, dz).applyMatrix4(pose);
+      const axles = index ? [-4.62, 4.62] : [-7.61, -5.61, -3.61, -0.06, 1.9, 3.86, 5.82, 7.86];
+      for (const dz of axles) for (const side of [-1, 1]) {
+        const label = [z, car.id, dz, side].join(' ');
+        const wheel = (x: number) => new T.Raycaster(point(side * x, -0.1, dz), up, 0, 0.2)
+          .intersectObject(body, false)[0]!.distance - 0.1;
+        const rail = (x: number) => new T.Raycaster(point(side * x, 0.1, dz), up.clone().negate(), 0, 0.2)
+          .intersectObject(steel, false)[0];
+        for (const x of [0.745, 0.88, 0.97]) {
+          const head = 0.1 - rail(x)!.distance;
+          expect(Math.abs(wheel(x) - head), label).toBeLessThan(0.005);
+        }
+        expect(rail(0.688), label).toBeUndefined();
+        const flange = wheel(0.675);
+        expect(flange, label).toBeCloseTo(-0.02, 3);
+        const tie = new T.Matrix4();
+        let nearest = Infinity, clearance = 0;
+        const bottom = point(side * 0.675, flange, dz);
+        for (let i = 0; i < ties.count; i++) {
+          ties.getMatrixAt(i, tie);
+          const top = new T.Vector3(side * 0.675, ties.geometry.boundingBox!.max.y, 0).applyMatrix4(tie);
+          const distance = top.distanceTo(bottom);
+          if (distance < nearest) {
+            nearest = distance;
+            clearance = bottom.clone().sub(top).dot(up);
+          }
+        }
+        expect(nearest, label).toBeLessThan(1.3);
+        expect(clearance, label).toBeGreaterThanOrEqual(0.015);
+      }
+    }
+  }
+});
 
 it.each([false, true])('targets only the tipped survivor on north=%s', north => {
   const c = at(north ? 2548 : 2371);

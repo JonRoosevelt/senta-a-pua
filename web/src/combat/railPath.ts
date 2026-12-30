@@ -55,21 +55,36 @@ function terrainHeight(x: number, z: number): number {
   return (lowRoll * valleyFlatMask + foothills + northernRise) * runwayMask * riverMask;
 }
 
+const BEND_START_Z = 1150;
+const BEND_LENGTH = 750;
+const ARC_START_Z = 1800;
+const joinT = (ARC_START_Z - BEND_START_Z) / BEND_LENGTH;
+const joinSlope = (BRIDGE_X - SOUTH_X) * 6 * joinT * (1 - joinT) / BEND_LENGTH;
+const joinGap = (BRIDGE_X - SOUTH_X) * (1 - smoothstep01(joinT));
+// The circle must be tangent to both the incoming bend and the bridge axis.
+const radius = joinGap / (1 - 1 / Math.hypot(1, joinSlope));
+const arcEndZ = ARC_START_Z + (radius - joinGap) * joinSlope;
+
 export function railXAtZ(z: number): number {
-  if (z <= 1150) return SOUTH_X;
-  if (z < 1900) {
-    const t = smoothstep01((z - 1150) / 750);
-    return lerp(SOUTH_X, BRIDGE_X, t);
+  if (z <= BEND_START_Z) return SOUTH_X;
+  if (z < ARC_START_Z) {
+    return lerp(SOUTH_X, BRIDGE_X, smoothstep01((z - BEND_START_Z) / BEND_LENGTH));
   }
-  return BRIDGE_X;
+  if (z >= arcEndZ) return BRIDGE_X;
+  return BRIDGE_X - radius + Math.sqrt(radius * radius - (arcEndZ - z) ** 2);
+}
+
+export const SOUTH_GRADE_Z = 1760;
+const SOUTH_CREST_Z = 1974;
+
+function southGradeWeight(z: number): number {
+  const t = (z - SOUTH_GRADE_Z) / (SOUTH_CREST_Z - SOUTH_GRADE_Z);
+  return t < 0.5 ? 2 * t * t : 1 - 2 * (1 - t) ** 2;
 }
 
 export function railYAtZ(z: number, x: number): number {
-  if (z < 1900) return terrainHeight(x, z) + 0.8;
-  if (z < 1974) {
-    const t = smoothstep01((z - 1900) / 74);
-    return lerp(terrainHeight(x, z) + 0.8, RAIL_Y, t);
-  }
+  if (z < SOUTH_GRADE_Z) return terrainHeight(x, z) + 0.8;
+  if (z < SOUTH_CREST_Z) return lerp(terrainHeight(x, z) + 0.8, RAIL_Y, southGradeWeight(z));
   if (z <= 2926) return RAIL_Y;
   const ground = terrainHeight(BRIDGE_X, z) + 1.1;
   if (z < 3250) return lerp(RAIL_Y, ground, smoothstep01((z - 2926) / 324));
@@ -185,7 +200,7 @@ export function railPoseAt(s: number): { x: number; y: number; z: number; headin
 }
 
 export const RAIL_POINTS = {
-  straightSouthZ: 1974,
+  straightSouthZ: SOUTH_CREST_Z,
   straightNorthZ: 2926,
   deckStartZ: 2280,
   deckEndZ: 2620,
@@ -209,8 +224,8 @@ export function railSurfaceYAtZ(z: number, sampleY: number): number {
   let deckWeight = 0;
   if (z >= RAIL_POINTS.straightSouthZ && z <= RAIL_POINTS.straightNorthZ) {
     deckWeight = 1;
-  } else if (z > 1900 && z < RAIL_POINTS.straightSouthZ) {
-    deckWeight = smoothstep01((z - 1900) / (RAIL_POINTS.straightSouthZ - 1900));
+  } else if (z > SOUTH_GRADE_Z && z < SOUTH_CREST_Z) {
+    deckWeight = southGradeWeight(z);
   } else if (z > RAIL_POINTS.straightNorthZ && z < 3250) {
     deckWeight = 1 - smoothstep01((z - RAIL_POINTS.straightNorthZ) / (3250 - RAIL_POINTS.straightNorthZ));
   }
@@ -228,30 +243,58 @@ export function railPitchAtS(s: number): number {
   return -Math.atan2(y1 - y0, ds);
 }
 
-export function railPose(pos: Vec3, s: number, headingRad: number, combat: CombatState, down: boolean) {
+const wheelsets = {
+  loco: [[-7.61, 0.58], [-5.61, 0.58], [-3.61, 0.58], [-0.06, 0.942],
+    [1.9, 0.942], [3.86, 0.942], [5.82, 0.942], [7.86, 0.51]],
+  boxcar: [[-4.62, 0.59], [4.62, 0.59]],
+} as const;
+
+export function railPose(pos: Vec3, s: number, headingRad: number, combat: CombatState, down: boolean,
+  kind: TrainCarState['kind']) {
   const { x, z } = pos;
   const y = railSurfaceYAtZ(z, pos.y);
-  const pitchRad = railPitchAtS(s);
-  const span = tippedSpan(z, combat, down);
-  if (!span) return { x, y, z, headingRad, pitchRad };
-  // Both hinged spans are straight, so heading is zero and pitch adds about world X.
+  const axles = wheelsets[kind];
+  const rear = axles[0][0], front = axles.at(-1)![0];
+  const span = tippedSpan(z, combat, down) ??
+    (z < SOUTH_END.z ? tippedSpan(z + front, combat, down) :
+      z > NORTH_END.z ? tippedSpan(z + rear, combat, down) : undefined);
+  if (!span) return { x, y, z, headingRad, pitchRad: railPitchAtS(s) };
+
+  const dz = z - span.z;
+  const south = span === SOUTH_END;
+  const fraction = (south ? dz + front : -dz - rear) / (front - rear);
+  const pitchRad = span.pitch * Math.min(1, fraction);
   const c = Math.cos(span.pitch), t = Math.sin(span.pitch);
-  return {
-    x, headingRad, pitchRad: pitchRad + span.pitch,
-    y: HINGE_Y + (y - HINGE_Y) * c - (z - span.z) * t,
-    z: span.z + (y - HINGE_Y) * t + (z - span.z) * c,
+  const offset = y - HINGE_Y;
+  if (fraction >= 1) return {
+    x, headingRad, pitchRad,
+    y: HINGE_Y + offset * c - dz * t,
+    z: span.z + offset * t + dz * c,
   };
+
+  // At a convex break the outer-axle chord cuts through the inner drivers.
+  // Seat the rigid frame on the highest wheel constraint across both rail planes.
+  const cos = Math.cos(pitchRad), sin = Math.sin(pitchRad);
+  const center = dz * (dz * span.pitch > 0 ? c : 1) + offset * sin;
+  let height = -Infinity;
+  for (const [axle, radius] of axles) {
+    const wheelZ = center + axle * cos + radius * sin;
+    const flat = y + radius;
+    const slope = HINGE_Y + (offset + radius - wheelZ * t) / c;
+    height = Math.max(height, Math.min(flat, slope) + axle * sin - radius * cos);
+  }
+  return { x, y: height, z: span.z + center, headingRad, pitchRad };
 }
 
 export function piaveCarPose(car: TrainCarState, combat: CombatState, down: boolean, alpha = 1) {
-  if (alpha === 1) return railPose(car.pos, car.s, car.headingRad, combat, down);
+  if (alpha === 1) return railPose(car.pos, car.s, car.headingRad, combat, down, car.kind);
   const s = lerp(car.prevS, car.s, alpha);
   const pos = {
     x: lerp(car.prevPos.x, car.pos.x, alpha),
     y: lerp(car.prevPos.y, car.pos.y, alpha),
     z: lerp(car.prevPos.z, car.pos.z, alpha),
   };
-  return railPose(pos, s, car.prevS === car.s ? car.headingRad : railPoseAt(s).headingRad, combat, down);
+  return railPose(pos, s, car.prevS === car.s ? car.headingRad : railPoseAt(s).headingRad, combat, down, car.kind);
 }
 
 export function carAnchor(pose: ReturnType<typeof railPose>, height = 2.4): Vec3 {

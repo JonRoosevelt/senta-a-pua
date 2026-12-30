@@ -245,7 +245,7 @@ export class AssetLoader {
       name: 'shared-scenery-maps',
       loadTexture: index => {
         const uri = parser.json.images?.[parser.json.textures[index].source]?.uri;
-        if (!/^(winter-farm-(clay|relief|matte)|(field|stores|defense|flak)-(paint|normal|orm)|cerea-(lime|relief|matte))\.png$/.test(uri)) return null;
+        if (!/^(winter-farm-(clay|relief|matte)|(field|stores|defense|flak|bridge)-(paint|normal|orm)|cerea-(lime|relief|matte))\.png$/.test(uri)) return null;
         const key = parser.options.path + uri;
         const cached = this.sharedTextures.get(key);
         if (cached) return cached;
@@ -380,7 +380,7 @@ export class AssetLoader {
         const task = this.loadQueue.shift()!;
         const load = this.loadGlbTemplate(task.id, task.entry).then(task.resolve, task.reject);
         // Keep dispatch priority, but a stalled atlas must not hold up the other family or a later train.
-        if (!SHARED_ATLAS_IDS.has(task.id)) await load;
+        if (task.id !== 'piave-railway-bridge' && !SHARED_ATLAS_IDS.has(task.id)) await load;
         // Yield between models so WebKit can reclaim temporary ArrayBuffers/ImageBitmaps.
         if (this.loadQueue.length > 0) {
           await new Promise<void>((r) => setTimeout(r, 0));

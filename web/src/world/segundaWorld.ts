@@ -6,7 +6,7 @@ import type { BulletPool } from '../combat/weapons.ts';
 import type { Vec3 } from '../core/state.ts';
 import type { SegundaSession } from '../mission/segundaSession.ts';
 import type { AssetLoader } from '../render/assetLoader.ts';
-import { createBoxcarGeometry, createLocoGeometry } from './combatVisuals.ts';
+import { createBoxcarGeometry, createLocoGeometry, TrainDrawbars } from './combatVisuals.ts';
 import { quatFromEulerYXZDeg, quatSlerp } from '../core/math.ts';
 import { computePropSpinRate } from '../flight/flightModel.ts';
 import { createP47 } from './p47.ts';
@@ -149,6 +149,7 @@ export class SegundaWorld {
   private readonly flock = winterFlock();
   private readonly landscape: THREE.Group;
   private readonly railway = new THREE.Group();
+  private readonly drawbars: TrainDrawbars;
   private observingRail = false;
   private readonly pisa: THREE.Group;
   private readonly trains = {
@@ -179,7 +180,7 @@ export class SegundaWorld {
       this.railway.add(node);
       const body = new THREE.Group();
       node.add(body);
-      return { trainId, car, node, body, contact, age: Infinity };
+      return { trainId, car, node, body, contact, proxy: true, age: Infinity };
     });
   }
 
@@ -367,7 +368,7 @@ export class SegundaWorld {
   private readonly densityColor = new THREE.Color();
   private readonly tint = new THREE.Color();
   private readonly direction = new THREE.Vector3();
-  private readonly chimney = new THREE.Vector3(0, 5.95, 5.4);
+  private readonly chimney = new THREE.Vector3(0, 4.89, 7.15);
   private time = 0;
   private readonly escorts: THREE.Group[] = [];
 
@@ -476,19 +477,18 @@ export class SegundaWorld {
       status => { this.status = status; },
       () => { this.status = 'failed'; },
     );
-    this.reset();
-
     const allCars = [...this.trains.opening, ...this.trains.west];
+    const paint = new THREE.MeshStandardMaterial({ vertexColors: true });
+    this.drawbars = new TrainDrawbars(allCars.length - 2, paint);
+    this.railway.add(this.drawbars);
+    this.reset();
     for (const kind of ['engine', 'wagon'] as const) {
       const engine = kind === 'engine';
       const cars = allCars.filter(entry => entry.car.kind === kind);
       const geometry = engine ? createLocoGeometry() : createBoxcarGeometry();
-      const paint = new THREE.MeshStandardMaterial({ vertexColors: true });
       const proxies = cars.map(({ body }) => {
         const proxy = new THREE.Mesh(geometry, paint);
         proxy.castShadow = proxy.receiveShadow = true;
-        proxy.rotation.y = Math.PI;
-        proxy.position.y = engine ? 2.5 : 2.22;
         body.add(proxy);
         return proxy;
       });
@@ -496,14 +496,15 @@ export class SegundaWorld {
         if (loaded.source !== 'glb') return;
         const model = loaded.object;
         if (engine) model.getObjectByName('StackLip')?.getWorldPosition(this.chimney);
-        cars.forEach(({ body, node }, i) => {
+        cars.forEach((entry, i) => {
+          const { body, node } = entry;
+          entry.proxy = false;
           body.remove(proxies[i]!);
           const car = i === cars.length - 1 ? model : model.clone();
           this.projectTrain(car, node);
           body.add(car);
         });
         geometry.dispose();
-        paint.dispose();
       });
     }
   }
@@ -517,8 +518,10 @@ export class SegundaWorld {
     for (const cars of Object.values(this.trains)) {
       for (const entry of cars) entry.age = Infinity;
     }
+    this.drawbars.begin();
     this.placeTrain('opening', SEGUNDA_TRAIN.startS, SEGUNDA_TRAIN.cruiseSpeed, 0, false);
     this.placeTrain('west', SEGUNDA_WEST_TRAIN.startS, 0, 0, false);
+    this.drawbars.finish();
   }
 
   step(session: SegundaSession, dt: number): void {
@@ -559,11 +562,13 @@ export class SegundaWorld {
       node.quaternion.set(q.x, q.y, q.z, q.w);
     }
     if (!this.railway.visible) return;
+    this.showDefenses?.(session.defenses);
+    this.drawbars.begin();
     for (const train of [session.train, session.westTrain]) {
       const { headS, speed, compression } = session.getTrainRenderSample(alpha, train.id);
       this.placeTrain(train.id, headS, speed, compression, train.engineHealth === 0, train.departed && !train.identified);
     }
-    this.showDefenses?.(session.defenses);
+    this.drawbars.finish();
     const center = this.castSurface.position;
     const opening = this.trains.opening[1]!.node.position;
     const west = this.trains.west[1]!.node.position;
@@ -609,10 +614,13 @@ export class SegundaWorld {
   private placeTrain(id: SegundaTrainId, headS: number, speed: number, compression: number, disabled: boolean,
     searching = false): void {
     const cars = this.trains[id];
-    for (const { car, node, contact, age } of cars) {
+    for (let i = 0; i < cars.length; i++) {
+      const { car, node, contact, age, body, proxy } = cars[i]!;
       const pose = segundaCarPoseAt(car, headS, compression, id);
       node.position.set(pose.x, pose.y, pose.z);
       node.rotation.y = pose.headingRad;
+      const spacing = i ? car.offset - cars[i - 1]!.car.offset : 0;
+      this.drawbars.place(node, i, body.visible && proxy, spacing);
       const engine = car.kind === 'engine';
       const t = age / (engine ? 0.19 : 0.32);
       contact.visible = t < 1;

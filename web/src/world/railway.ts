@@ -4,6 +4,7 @@ import type { CombatState } from '../combat/targets.ts';
 import { WORLD_CONFIG } from '../core/config.ts';
 import { PALETTE } from '../render/palette.ts';
 import { samplePoValleyHeight, samplePoValleyVisualY } from './poValley.ts';
+import { crossingMaterial, projectStone } from './crossings.ts';
 import { applyValleyMistToObject } from './valleyMist.ts';
 
 const ABUTMENT_SOUTH_Z = SOUTH_END.z;
@@ -38,9 +39,7 @@ interface TrackNode {
 
 function sampleTrackNodes(sStart: number, sEnd: number): TrackNode[] {
   const nodes: TrackNode[] = [];
-  let s = sStart;
-  while (s <= sEnd) {
-    const pose = railPoseAt(s);
+  function append(pose: ReturnType<typeof railPoseAt>) {
     const y = railSurfaceYAtZ(pose.z, pose.y);
     nodes.push({
       x: pose.x,
@@ -50,43 +49,21 @@ function sampleTrackNodes(sStart: number, sEnd: number): TrackNode[] {
       uz: -Math.sin(pose.headingRad),
       groundY: samplePoValleyHeight(pose.x, pose.z),
     });
-    if (s >= sEnd) break;
+  }
+  append(railPoseAt(sStart));
+  if (sStart === sEnd) return nodes;
+  let lastS = sStart;
+  for (const pose of RAIL_PATH) {
+    if (pose.s <= sStart) continue;
+    if (pose.s >= sEnd) break;
     const onCurveOrRamp =
       (pose.z >= 1120 && pose.z <= 2000) || (pose.z >= 2900 && pose.z <= 3280);
-    const step = onCurveOrRamp ? 12 : 30;
-    s = Math.min(sEnd, s + step);
+    if (!onCurveOrRamp && pose.s - lastS < 30) continue;
+    append(pose);
+    lastS = pose.s;
   }
+  append(railPoseAt(sEnd));
   return nodes;
-}
-
-function pushQuad(
-  positions: number[],
-  colors: number[],
-  ax: number,
-  ay: number,
-  az: number,
-  a1x: number,
-  a1y: number,
-  a1z: number,
-  b1x: number,
-  b1y: number,
-  b1z: number,
-  bx: number,
-  by: number,
-  bz: number,
-  col: THREE.Color,
-): void {
-  positions.push(
-    ax, ay, az,
-    a1x, a1y, a1z,
-    b1x, b1y, b1z,
-    ax, ay, az,
-    b1x, b1y, b1z,
-    bx, by, bz,
-  );
-  for (let i = 0; i < 6; i += 1) {
-    colors.push(col.r, col.g, col.b);
-  }
 }
 
 function appendColoredBox(
@@ -201,14 +178,17 @@ function buildEmbankmentAndPolesMesh(): THREE.Mesh {
     appendColoredBox(positions, colors, 0.16, 0.22, 0.16, px - ux, py + 6.1, pz - uz, pose.headingRad, insulatorCol);
   }
 
-  // Merge both stone Piave river abutments into railway_embankment (-1 DC).
-  const abutmentCol = new THREE.Color(PALETTE.bridgePier);
+  const abutmentCol = new THREE.Color(0x726958);
   const bridgeX = WORLD_CONFIG.landmarks.piaveBridgePos.x;
+  for (const z of [ABUTMENT_SOUTH_Z, ABUTMENT_NORTH_Z]) {
+    const towardBank = Math.sign(z - BRIDGE_CENTER_Z);
+    appendColoredBox(positions, colors, 5, 1.48, 2, bridgeX, 14.34, z + towardBank, 0, ballastCol, 10);
+  }
+  const bankStart = positions.length / 3;
   for (const z of [ABUTMENT_SOUTH_Z, ABUTMENT_NORTH_Z]) {
     const towardBank = Math.sign(z - BRIDGE_CENTER_Z);
     appendColoredBox(positions, colors, 13, 13.6, 12, bridgeX, 5.8, z + towardBank * 2, 0, abutmentCol, 18);
     appendColoredBox(positions, colors, 14, 1, 13, bridgeX, 13.1, z + towardBank * 2, 0, abutmentCol);
-    appendColoredBox(positions, colors, 5, 1.48, 2, bridgeX, 14.34, z + towardBank, 0, ballastCol, 10);
   }
 
   const geo = new THREE.BufferGeometry();
@@ -231,7 +211,10 @@ function buildEmbankmentAndPolesMesh(): THREE.Mesh {
     roughness: 0.93,
     metalness: 0.02,
   });
-  const mesh = new THREE.Mesh(geo, mat);
+  projectStone(geo, bankStart);
+  geo.addGroup(0, bankStart, 0);
+  geo.addGroup(bankStart, positions.length / 3 - bankStart, 1);
+  const mesh = new THREE.Mesh(geo, [mat, crossingMaterial('bank')]);
   mesh.name = 'railway_embankment';
   mesh.receiveShadow = true;
   mesh.frustumCulled = false;
@@ -240,8 +223,6 @@ function buildEmbankmentAndPolesMesh(): THREE.Mesh {
 
 function buildSteelRailsMesh() {
   const positions: number[] = [];
-  const dummyColors: number[] = [];
-  const unusedCol = new THREE.Color(0xffffff);
   const nodes = sampleTrackNodes(0, railLength);
   const { bridgeGapStartZ, bridgeGapEndZ } = RAIL_POINTS;
   for (const z of [ABUTMENT_SOUTH_Z, bridgeGapStartZ, bridgeGapEndZ, ABUTMENT_NORTH_Z]) {
@@ -250,26 +231,24 @@ function buildSteelRailsMesh() {
     if (nodes[i]!.z !== z) nodes.splice(i, 0, ...sampleTrackNodes(s, s));
   }
   const middle: number[] = [];
-  const railOffsets = [-0.88, 0.88];
-  const halfRailW = 0.14;
-
-  for (const offset of railOffsets) {
-    const oL = offset - halfRailW;
-    const oR = offset + halfRailW;
-    for (let i = 0; i < nodes.length - 1; i += 1) {
-      const n0 = nodes[i]!;
-      const n1 = nodes[i + 1]!;
-      const y0 = n0.y + 0.13;
-      const y1 = n1.y + 0.13;
-      pushQuad(
-        n0.z >= bridgeGapStartZ && n1.z <= bridgeGapEndZ ? middle : positions,
-        dummyColors,
-        n0.x + n0.ux * oL, y0, n0.z + n0.uz * oL,
-        n1.x + n1.ux * oL, y1, n1.z + n1.uz * oL,
-        n1.x + n1.ux * oR, y1, n1.z + n1.uz * oR,
-        n0.x + n0.ux * oR, y0, n0.z + n0.uz * oR,
-        unusedCol,
-      );
+  for (const offset of [-0.88, 0.88]) {
+    const left = offset - 0.14;
+    const right = offset + 0.14;
+    const faces = [[left, 0, right, 0], [left, -0.04, left, 0], [right, 0, right, -0.04]] as const;
+    for (let i = 1; i < nodes.length; i++) {
+      const a = nodes[i - 1]!;
+      const b = nodes[i]!;
+      const out = a.z >= bridgeGapStartZ && b.z <= bridgeGapEndZ ? middle : positions;
+      for (const [u, h, v, k] of faces) {
+        out.push(
+          a.x + a.ux * u, a.y + h, a.z + a.uz * u,
+          b.x + b.ux * u, b.y + h, b.z + b.uz * u,
+          b.x + b.ux * v, b.y + k, b.z + b.uz * v,
+          a.x + a.ux * u, a.y + h, a.z + a.uz * u,
+          b.x + b.ux * v, b.y + k, b.z + b.uz * v,
+          a.x + a.ux * v, a.y + k, a.z + a.uz * v,
+        );
+      }
     }
   }
 
@@ -283,10 +262,6 @@ function buildSteelRailsMesh() {
     color: 0x3a3d40,
     roughness: 0.48,
     metalness: 0.52,
-    // The rail strips sit flush with the sleeper tops.
-    polygonOffset: true,
-    polygonOffsetFactor: -1,
-    polygonOffsetUnits: -1,
     flatShading: true,
   });
   const mesh = new THREE.Mesh(geo, mat);
@@ -306,7 +281,7 @@ function buildHeroSleepersMesh() {
     const inGap = p.z > RAIL_POINTS.bridgeGapStartZ && p.z < RAIL_POINTS.bridgeGapEndZ;
     (inGap ? middle : poses).push({
       x: p.x,
-      y: railSurfaceYAtZ(p.z, p.y) + 0.025,
+      y: railSurfaceYAtZ(p.z, p.y) - 0.06,
       z: p.z,
       yaw: p.headingRad,
       pitch: railPitchAtS(s),
@@ -315,7 +290,7 @@ function buildHeroSleepersMesh() {
 
   const outsideCount = poses.length;
   poses.push(...middle);
-  const geo = new THREE.BoxGeometry(3.2, 0.21, 0.36);
+  const geo = new THREE.BoxGeometry(3.2, 0.04, 0.36);
   const mat = new THREE.MeshStandardMaterial({
     color: 0x5c4332,
     roughness: 0.94,
@@ -341,7 +316,6 @@ function buildHeroSleepersMesh() {
 }
 
 export function createEndlessRailway() {
-  void RAIL_PATH;
   const group = new THREE.Group();
   group.name = 'endless_railway';
   group.add(buildEmbankmentAndPolesMesh());

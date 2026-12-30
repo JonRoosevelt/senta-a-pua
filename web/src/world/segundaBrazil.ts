@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { crossingMaterial, timber } from './crossings.ts';
 import { finishBuild } from './worldBuild.ts';
 
 type Point = [number, number, number];
@@ -117,6 +119,28 @@ function* skyline() {
   return yield* sky.mesh(false);
 }
 
+function creekBridge(x: number) {
+  const parts: THREE.BufferGeometry[] = [];
+  for (let i = 0; i < 32; i++) {
+    parts.push(timber(0.123, 0.07, 0.84, 0, 0x815134).translate(i * 0.125 - 1.9375, 0.155, 0));
+  }
+  for (const sign of [-1, 1]) {
+    const z = sign * 0.42;
+    parts.push(timber(4, 0.1, 0.055, 1, 0x513627).translate(0, 0.17, z));
+    parts.push(timber(4, 0.05, 0.055, 1, 0x704428).translate(0, 0.415, z));
+    for (let i = 0; i < 9; i++) {
+      parts.push(timber(0.07, 0.39, 0.07, 1, 0x563925).translate(-2 + i * 0.5, 0.195, z));
+    }
+    parts.push(timber(0.024, 0.102, 0.84, 0, 0x815134).translate(sign * 2, 0.069, 0));
+  }
+  const geometry = mergeGeometries(parts)!;
+  geometry.applyMatrix4(new THREE.Matrix4().makeShear(0, -0.24, 0, 0, 0, 0));
+  const bridge = new THREE.Mesh(geometry, crossingMaterial('timber'));
+  bridge.name = 'brazil_creek_bridge';
+  bridge.position.set(x, 0, -24);
+  return bridge;
+}
+
 function* valley(crown: THREE.IcosahedronGeometry) {
   const { face, quad, mesh } = batch();
   let seed = 41;
@@ -192,7 +216,6 @@ function* valley(crown: THREE.IcosahedronGeometry) {
     [-56, -52, 0.018, 0xc79955],
     [-52, -48, 0.018, 0xc79955],
     [-48, -2, 0.018, 0xc79955],
-    [-2, 2, 0.19, 0x815134],
     [2, 24, 0.018, 0xc79955],
     [24, 28, 0.018, 0xc79955],
     [28, 32, 0.018, 0xc79955],
@@ -202,14 +225,6 @@ function* valley(crown: THREE.IcosahedronGeometry) {
     if (a === -60) face(road(a, 0), road(b, 0.42), road(b, -0.42), color);
     else if (b === 36) face(road(a, -0.42), road(a, 0.42), road(b, 0), color);
     else quad(road(a, -0.42), road(a, 0.42), road(b, 0.42), road(b, -0.42), color);
-    if (y > 0.1)
-      for (const w of [-0.42, 0.42]) {
-        const rail = (d: number, h: number): Point => [bridge + d, h, roadZ(d) + w];
-        quad(rail(a, 0.12), rail(b, 0.12), rail(b, 0.22), rail(a, 0.22), 0x513627);
-        quad(rail(a, 0.39), rail(b, 0.39), rail(b, 0.44), rail(a, 0.44), 0x704428);
-        for (let d = a; d <= b; d += 0.5)
-          quad(rail(d, 0), rail(d + 0.07, 0), rail(d + 0.07, 0.44), rail(d, 0.44), 0x563925);
-      }
   }
   quad([6, 0.01, -82], [6, 0.01, -58], [41, 0.01, -58], [41, 0.01, -82], 0xb8bc50);
   for (const x of [13, 16, 19]) {
@@ -249,7 +264,7 @@ function* valley(crown: THREE.IcosahedronGeometry) {
     tree(x + 0.42, z - 0.76, 1.08);
   }
   yield;
-  return yield* mesh(true);
+  return { land: yield* mesh(true), bridge };
 }
 
 export function brazilLandscape(scene: THREE.Scene, scale = 1) {
@@ -261,18 +276,23 @@ export function* buildBrazilLandscape(scene: THREE.Scene, scale = 1) {
   const width = tile * scale;
   const tiles: (typeof sky)[] = [];
   let land: typeof sky | undefined;
+  let crossing: ReturnType<typeof creekBridge> | undefined;
   let crown: THREE.IcosahedronGeometry | undefined;
   let attached = false;
   function dispose() {
     scene.remove(sky, ...tiles);
-    for (const part of [sky, land]) {
+    for (const part of [sky, land, crossing]) {
       part?.geometry.dispose();
       part?.material.dispose();
     }
   }
   try {
     crown = new THREE.IcosahedronGeometry(1);
-    land = yield* valley(crown);
+    const terrain = yield* valley(crown);
+    land = terrain.land;
+    yield;
+    crossing = creekBridge(terrain.bridge);
+    land.add(crossing);
     sky.scale.setScalar(scale);
     land.scale.setScalar(scale);
     for (let i = 0; i < 9; i++) tiles.push(land.clone());

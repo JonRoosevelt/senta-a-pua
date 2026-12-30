@@ -7,6 +7,7 @@ import { PoValleyWorldScene } from '../src/world/worldScene.ts';
 import { SegundaSession } from '../src/mission/segundaSession.ts';
 import { shadeDecemberAsset } from '../src/world/segundaHorizon.ts';
 import { bakeWinterShadows, createWinterMask } from '../src/world/segundaShadows.ts';
+import { createPiaveRiverAndBridge } from '../src/world/piave.ts';
 import { createSegundaLandscape } from '../src/world/segundaLandscape.ts';
 import { createCombatState, resetCombatState } from '../src/combat/targets.ts';
 import { buildWorldRenderState, createInitialGameState } from '../src/core/state.ts';
@@ -566,7 +567,7 @@ it.each([
   loader.dispose();
 });
 
-it.each([['bunker', 'defense'], ['flak88', 'flak']])('dispatches trains past a stalled %s atlas before queued stores', async (held, atlas) => {
+it.each([['bunker', 'defense'], ['flak88', 'flak'], ['piave-railway-bridge', 'bridge']])('dispatches trains past a stalled %s atlas before queued stores', async (held, atlas) => {
   const { loader, images } = atlasLoader(true, [...stores, held]);
   const { assets } = (await loader.loadManifest())!;
   const trains = ['segunda-engine', 'segunda-boxcar'];
@@ -725,5 +726,80 @@ it.each([
   expect(matrix(gun, 0).determinant()).toBeGreaterThan(0);
   for (const batch of [gun, tower, casemate]) expect(matrix(batch, 2).determinant()).toBe(0);
   expect(yard.group.getObjectByName(west.id + '_wrecked')!.visible).toBe(false);
+  loader.dispose();
+});
+
+it.each([true, false])('keeps damaged spans aligned through a failed map, retry and late swap, mobile %s', async mobile => {
+  const id = 'piave-railway-bridge';
+  const { loader, images } = atlasLoader(mobile, [id]);
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  const image = images.getMockImplementation()!;
+  let release!: () => void;
+  images.mockImplementationOnce((_, _load, _progress, fail) => {
+    fail?.(new Error('offline'));
+    return new T.Texture();
+  });
+  const failed = createPiaveRiverAndBridge(loader);
+  const gym = () => loader.loadAssetOrProxy(id, () => new T.Group());
+  expect((await gym()).source).toBe('proxy');
+  images.mockImplementationOnce((url, ready, progress, fail) => {
+    release = () => image(url, ready, progress, fail);
+    return new T.Texture();
+  });
+  const scenes = Array.from({ length: 8 }, () => createPiaveRiverAndBridge(loader));
+  await vi.waitFor(() => expect(release).toBeDefined());
+  const combat = createCombatState();
+  const color = new T.Color();
+  const matrix = new T.Matrix4();
+  const check = (scene: typeof failed, mask: number, loaded: boolean) => {
+    combat.pillars.forEach(p => { p.destroyed = !!(mask & 1 << p.index); });
+    const down = [3, 5, 6, 7].includes(mask);
+    expect(scene.syncBridge(combat)).toBe(down);
+    const spans = scene.getObjectByName(loaded ? 'piave_bridge_spans' : 'piave_proxy_spans') as T.InstancedMesh;
+    const wrecks = scene.getObjectByName('piave_sunken_spans') as T.InstancedMesh;
+    expect(scene.getObjectByName(loaded ? 'piave_proxy_spans' : 'piave_bridge_spans')).toBeUndefined();
+    expect(wrecks.geometry).toBe(spans.geometry);
+    expect(wrecks.material).toBe(spans.material);
+    expect(wrecks.visible).toBe(down);
+    const tipped = down ? [-1, 1].filter(side => mask & (side < 0 ? 1 : 4)) : [];
+    expect(spans.count).toBe(down ? 2 - tipped.length : 4);
+    expect(wrecks.count).toBe(2 + tipped.length);
+    for (const [i, side] of tipped.entries()) {
+      wrecks.getMatrixAt(i + 2, matrix);
+      const deck = (x: number) => new T.Vector3(x / 2.02, 15.08 / 1.78, 0).applyMatrix4(matrix);
+      expect(deck(-40 * side).y).toBeCloseTo(15.08);
+      expect(deck(40 * side).y).toBeCloseTo(15.08 - 80 * Math.sin(0.235));
+    }
+    if (loaded) for (const batch of [spans, wrecks]) for (let i = 0; i < batch.count; i++) {
+      batch.getColorAt(i, color);
+      expect(color.toArray()).toEqual(Array.from(new Float32Array([0.69, 0.88, 1.2])));
+    }
+    return spans;
+  };
+  scenes.forEach((scene, mask) => {
+    check(failed, mask, false);
+    check(scene, mask, false);
+  });
+  release();
+  const model = await gym();
+  expect(model.source).toBe('glb');
+  const native = model.object.getObjectByProperty('isMesh', true) as T.Mesh;
+  const paint = native.material as T.MeshStandardMaterial;
+  expect(paint.color.getHex()).toBe(0xffffff);
+  expect(paint.userData.valleyMistPatched).toBeUndefined();
+  expect(images).toHaveBeenCalledTimes(4);
+  for (const [i, map] of [paint.map, paint.normalMap, paint.roughnessMap].entries()) {
+    expect(map!.colorSpace).toBe(i ? T.NoColorSpace : T.SRGBColorSpace);
+    expect(map!.generateMipmaps).toBe(true);
+    expect(map!.minFilter).toBe(T.LinearMipmapLinearFilter);
+  }
+  scenes.forEach((scene, mask) => {
+    const spans = check(scene, mask, true);
+    expect(spans.geometry).toBe(native.geometry);
+    expect((spans.material as T.MeshStandardMaterial).map).toBe(paint.map);
+    check(scene, 0, true);
+    check(failed, mask, false);
+    check(failed, 0, false);
+  });
   loader.dispose();
 });

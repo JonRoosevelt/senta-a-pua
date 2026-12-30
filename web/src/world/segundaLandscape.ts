@@ -1,5 +1,7 @@
 import { finishBuild } from './worldBuild.ts';
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { crossingMaterial, timber } from './crossings.ts';
 import { SEGUNDA_DEFENSE } from '../combat/segundaDefense.ts';
 import { segundaCanalX as wetX, SEGUNDA_POLES, SEGUNDA_RAIL, SEGUNDA_WEST_RAIL, segundaRailPoseAt, segundaWestRailPoseAt } from '../combat/segundaRail.ts';
 import { SEGUNDA_TRAIN } from '../combat/segundaTrain.ts';
@@ -657,6 +659,7 @@ export function* buildSegundaLandscape(loader?: AssetLoader, schedule?: (work: G
   }
   const padHeight = pad.y - SEGUNDA_RAIL.groundY;
   box(pad.x, pad.y - padHeight / 2, pad.z, 11, padHeight, 10, 0x8e7451, laneYaw);
+  const boards: THREE.BufferGeometry[] = [], ramps: THREE.BufferGeometry[] = [];
   const boardY = crossing.y - 0.03;
   const laneY = SEGUNDA_RAIL.groundY + 0.28;
   const gravelEnd = new THREE.Vector2(crossing.x + 332 * laneCos, crossing.z - 332 * laneSin);
@@ -683,17 +686,33 @@ export function* buildSegundaLandscape(loader?: AssetLoader, schedule?: (work: G
       quad(bend, inside, [473, 0.15, -672], [479, 0.15, -672], 0xa48d69);
     }
     const slope = Math.atan2(laneY - boardY, 9.94);
-    const center = at(7.03 + 0.45 * Math.sin(slope), (boardY + laneY) / 2 - 0.45 * Math.cos(slope));
-    box(...center, 9.94 / Math.cos(slope), 0.9, 6, 0xb69b71, laneYaw, side * slope);
+    const centerY = (boardY + laneY) / 2 - 0.45 * Math.cos(slope);
+    const ramp = new THREE.BoxGeometry(9.94 / Math.cos(slope), 0.9, 6);
+    ramp.rotateZ(side * slope).translate(side * (7.03 + 0.45 * Math.sin(slope)), centerY, 0);
+    const p = ramp.getAttribute('position'), uv = ramp.getAttribute('uv');
+    for (let i = 0; i < p.count; i++) uv.setXY(i, p.getX(i) / 20, 0.5 + p.getZ(i) / 6);
+    ramps.push(ramp);
   }
   // Leave the rail heads and wheel flanges clear on both sides of each rail.
   for (const offset of [-1.56, 0, 1.56]) {
     for (let i = 0; i < 10; i++) {
       const along = i * 0.6 - 2.7;
-      box(crossing.x + offset * laneCos + along * laneSin, boardY - 0.11,
-        crossing.z - offset * laneSin + along * laneCos,
-        offset === 0 ? 1.3 : 1, 0.22, 0.58, i % 2 ? 0x94714e : 0xa98760, laneYaw);
+      boards.push(timber(offset === 0 ? 1.3 : 1, 0.22, 0.58, 3 - i % 2, i % 2 ? 0x94714e : 0xa98760)
+        .translate(offset, boardY - 0.11, along));
     }
+  }
+  for (const [parts, material, name] of [
+    [boards, crossingMaterial('timber'), 'segunda_crossing_boards'],
+    [ramps, crossingMaterial('dust', 0xb69b71), 'segunda_crossing_ramps'],
+  ] as const) {
+    applyDecemberMist(material);
+    winterSceneryShadow(material);
+    const mesh = new THREE.Mesh(mergeGeometries(parts)!, material);
+    mesh.name = name;
+    mesh.position.set(crossing.x, 0, crossing.z);
+    mesh.rotation.y = laneYaw;
+    mesh.castShadow = mesh.receiveShadow = true;
+    group.add(mesh);
   }
 
   function pole(x: number, z: number, headingRad: number) {

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { crossingMaterial, projectStone } from './crossings.ts';
 import { TARGETS_CONFIG } from '../combat/config.ts';
 import { railXAtZ } from '../combat/railPath.ts';
 import {
@@ -522,7 +523,7 @@ function appendStaffCar(
   }
 }
 
-function appendRoggiaCrossing(parts: THREE.BufferGeometry[]): void {
+function appendRoggiaCrossing(parts: THREE.BufferGeometry[]) {
   // The cut extends well past the water. Flare the earth approaches into the carved banks.
   const section = (west: number, east: number, width: number, offset: number, top: number, depth: number, color: number) => {
     const box = new THREE.BoxGeometry(east - west, 1, width, Math.ceil((east - west) / 5), 1, 4);
@@ -542,8 +543,10 @@ function appendRoggiaCrossing(parts: THREE.BufferGeometry[]): void {
   section(ROGGIA_WEST[0], -384, 18, 0, 0.015, 0, 0x8a6e4e);
   section(-344, ROGGIA_EAST[0], 18, 0, 0.015, 0, 0x8a6e4e);
   section(-384, -344, 18, 0, 0.015, 0.33, 0x786449);
+  const walls = parts.length;
   for (const side of [-1, 1]) section(-384, -344, 0.42, side * 8.78, 0.35, 0.42, stone);
   for (const x of [-379, -369, -359, -349]) section(x - 0.48, x + 0.48, 17, 0, -0.24, 0, stone);
+  return walls;
 }
 
 function buildRoadPropsMesh(placements?: WorldPropPlacements): THREE.Mesh {
@@ -608,8 +611,25 @@ function buildRoadPropsMesh(placements?: WorldPropPlacements): THREE.Mesh {
     appendStaffCar(parts, sx, sz, ry);
   }
 
-  appendRoggiaCrossing(parts);
-  return mergeStaticMesh(parts, 'countryside_road_props', true);
+  const road = parts.length;
+  const walls = appendRoggiaCrossing(parts);
+  const start = (end: number) => parts.slice(0, end).reduce((n, part) => n + part.getAttribute('position').count, 0);
+  const roadStart = start(road), wallStart = start(walls);
+  const mesh = mergeStaticMesh(parts, 'countryside_road_props', true);
+  const geometry = mesh.geometry;
+  projectStone(geometry, wallStart);
+  const pos = geometry.getAttribute('position'), uv = geometry.getAttribute('uv');
+  for (let i = roadStart; i < wallStart; i++) {
+    const x = pos.getX(i);
+    uv.setXY(i, (x + 364) / 20, 0.5 + (pos.getZ(i) - convoyZAtX(x)) / 18);
+  }
+  geometry.addGroup(0, roadStart, 0);
+  geometry.addGroup(roadStart, wallStart - roadStart, 1);
+  geometry.addGroup(wallStart, pos.count - wallStart, 2);
+  const surfaces = [crossingMaterial('dust'), crossingMaterial('bank')];
+  applyValleyMist(surfaces);
+  mesh.material = [mesh.material as THREE.Material, ...surfaces];
+  return mesh;
 }
 
 export function createCountryside(placements?: WorldPropPlacements): THREE.Group {

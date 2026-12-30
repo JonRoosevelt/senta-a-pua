@@ -88,6 +88,9 @@ it.each([
     expect(mission.screen).toBe('mission');
     expect(flow.state).toBe(phase);
     expect(countDestroyedPillars(combat)).toBe(pillars);
+    if (entry === 'partial' || entry === 'egress') {
+      expect(combat.pillars.map(p => p.destroyed)).toEqual([true, entry === 'egress', false]);
+    }
     expect(isBridgeDestroyed(combat)).toBe(bridgeDown);
     expect(combat.bombsRemaining).toBe(bombs);
     expect(player.ammo).toBe(ammo);
