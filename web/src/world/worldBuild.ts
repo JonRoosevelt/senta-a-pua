@@ -4,8 +4,8 @@ export function finishBuild<T>(build: Generator<void, T>): T {
   return step.value;
 }
 
-export function advanceBuild(preparation: Generator<void, void>): boolean {
-  const deadline = performance.now() + 6;
+export function advanceBuild(preparation: Generator<void, void>, budgetMs = 6): boolean {
+  const deadline = performance.now() + budgetMs;
   do {
     const step = preparation.next();
     if (step.done) return true;

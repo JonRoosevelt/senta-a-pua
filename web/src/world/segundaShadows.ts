@@ -20,13 +20,34 @@ export function createWinterMask() {
   return mask;
 }
 
-// Project the selected scenery once, before the first culling pass repacks its instances.
 export function bakeWinterShadows(mask: THREE.DataTexture, root: THREE.Group) {
   finishBuild(buildWinterShadows(mask, root));
 }
 
-export function* buildWinterShadows(mask: THREE.DataTexture, root: THREE.Group) {
-  const pixels = mask.image.data as Uint8Array;
+interface WinterCaster {
+  geometry: THREE.BufferGeometry;
+  world: THREE.Matrix4;
+  instances?: THREE.TypedArray;
+}
+
+export function buildWinterShadows(mask: THREE.DataTexture, root: THREE.Group) {
+  // Culling can repack instances as soon as the loader returns, before the first bake slice.
+  root.updateWorldMatrix(true, true);
+  const casters: WinterCaster[] = [];
+  for (const child of root.children) {
+    child.traverseVisible(mesh => {
+      if (!(mesh instanceof THREE.Mesh) || !mesh.castShadow) return;
+      const instances = mesh instanceof THREE.InstancedMesh
+        ? mesh.instanceMatrix.array.slice(0, mesh.count * 16) : undefined;
+      casters.push({ geometry: mesh.geometry, world: mesh.matrixWorld.clone(), instances });
+    });
+  }
+  return rasterizeWinterShadows(mask, casters);
+}
+
+function* rasterizeWinterShadows(mask: THREE.DataTexture, casters: WinterCaster[]) {
+  // Keep the complete Pisa mask available even on a first upload or context restore mid-bake.
+  const pixels = (mask.image.data as Uint8Array).slice();
   const local = new THREE.Matrix4();
   const projection = new THREE.Matrix4().set(
     1 / pitch, -sun.x / (sun.y * pitch), 0, width / 2,
@@ -58,29 +79,21 @@ export function* buildWinterShadows(mask: THREE.DataTexture, root: THREE.Group) 
       }
     }
   }
-  root.updateWorldMatrix(true, true);
-  const casters: THREE.Mesh[] = [];
-  for (const child of root.children) {
-    child.traverseVisible(mesh => {
-      if (mesh instanceof THREE.Mesh && mesh.castShadow) casters.push(mesh);
-    });
-  }
   let verticesSinceYield = 0;
-  for (const mesh of casters) {
-    const geometry: THREE.BufferGeometry = mesh.geometry;
+  for (const { geometry, world, instances } of casters) {
     const boughs = geometry.userData.winterBoughs as THREE.BufferAttribute | undefined;
     const vertices = boughs ?? geometry.getAttribute('position');
     const indices = boughs ? undefined : geometry.index?.array;
     const count = indices?.length ?? vertices.count;
-    for (let i = 0; i < (mesh instanceof THREE.InstancedMesh ? mesh.count : 1); i++) {
+    for (let i = 0; i < (instances?.length ?? 16); i += 16) {
       if (verticesSinceYield >= 12288) {
         yield;
         verticesSinceYield = 0;
       }
       verticesSinceYield += count;
-      if (mesh instanceof THREE.InstancedMesh) mesh.getMatrixAt(i, local);
+      if (instances) local.fromArray(instances, i);
       else local.identity();
-      local.premultiply(mesh.matrixWorld).premultiply(projection);
+      local.premultiply(world).premultiply(projection);
       for (let j = 0; j < count; j += 3) {
         project(a, vertices, indices?.[j] ?? j);
         project(b, vertices, indices?.[j + 1] ?? j + 1);
@@ -89,6 +102,7 @@ export function* buildWinterShadows(mask: THREE.DataTexture, root: THREE.Group) 
       }
     }
   }
+  mask.image.data = pixels;
   mask.needsUpdate = true;
 }
 
@@ -141,6 +155,7 @@ function bakeBuildingDepth(mesh: THREE.InstancedMesh, doubleSided: boolean) {
   const pixels = new Uint8Array(size * size * mesh.count);
   const texture = new THREE.DataArrayTexture(pixels, size, size, mesh.count);
   texture.format = THREE.RedFormat;
+  texture.source.dataReady = false;
   texture.needsUpdate = true;
 
   const geometry = mesh.geometry;
@@ -154,9 +169,11 @@ function bakeBuildingDepth(mesh: THREE.InstancedMesh, doubleSided: boolean) {
   const extent = new THREE.Vector3();
   const span = new THREE.Vector3();
   mesh.updateWorldMatrix(true, false);
+  const world = mesh.matrixWorld.clone();
+  const instances = mesh.instanceMatrix.array.slice(0, mesh.count * 16);
   function orient(i: number) {
-    mesh.getMatrixAt(i, matrix);
-    matrix.premultiply(mesh.matrixWorld).setPosition(0, 0, 0).premultiply(basis);
+    matrix.fromArray(instances, 16 * i);
+    matrix.premultiply(world).setPosition(0, 0, 0).premultiply(basis);
   }
   for (let i = 0; i < mesh.count; i++) {
     orient(i);
@@ -177,7 +194,7 @@ function bakeBuildingDepth(mesh: THREE.InstancedMesh, doubleSided: boolean) {
   const layerSize = size * size;
   function* rasterize() {
     const bakedOffsets = new Map<string, number>();
-    for (let i = 0; i < mesh.count; i++) {
+    for (let i = 0; i < texture.image.depth; i++) {
       orient(i);
       // orient removes translation. Identical projections still need separate layers for batch packing.
       const key = matrix.elements.join(',');
@@ -217,6 +234,8 @@ function bakeBuildingDepth(mesh: THREE.InstancedMesh, doubleSided: boolean) {
         }
       }
     }
+    texture.source.dataReady = true;
+    texture.needsUpdate = true;
   }
   return { rasterize, texture, center, basis: new THREE.Matrix3().setFromMatrix4(basis),
     layers: Int32Array.from({ length: mesh.count }, (_, i) => i) };

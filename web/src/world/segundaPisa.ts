@@ -15,7 +15,7 @@ export function createPisa(loader: AssetLoader, updates: UpdateBatch[] = []) {
   return finishBuild(buildPisa(loader, updates));
 }
 
-export function* buildPisa(loader: AssetLoader, updates: UpdateBatch[]) {
+export function* buildPisa(loader: AssetLoader, updates: UpdateBatch[], schedule?: (work: Generator<void, void>) => void) {
   const group = new THREE.Group();
   group.name = 'segunda_pisa';
   const { center, headingDeg, width, length } = PISA_RUNWAY;
@@ -214,12 +214,13 @@ export function* buildPisa(loader: AssetLoader, updates: UpdateBatch[]) {
     return proxy;
   });
   yield;
+  const onLoaded = (mesh: THREE.InstancedMesh) => shadeDecemberAsset(mesh, schedule);
   void loader.loadInstancedAsset('pisa-tower', [{ pos: { x: -760, y: 0, z: towerZ }, rotY: 0 }], group, towerProxy, {
-    name: 'pisa_tower', matteClamp: false, frustumCulled: true, onLoaded: shadeDecemberAsset,
+    name: 'pisa_tower', matteClamp: false, frustumCulled: true, onLoaded,
   });
   void loader.loadInstancedAsset('hangar02', hangars, group, fallback, {
     name: 'pisa_hangars', matteClamp: false, frustumCulled: true,
-    onLoaded: shadeDecemberAsset,
+    onLoaded,
   });
   return group;
 }

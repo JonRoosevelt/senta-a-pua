@@ -923,7 +923,8 @@ export function* buildSegundaLandscape(loader?: AssetLoader, schedule?: (work: G
   const hamlet = houses.hamlet.fallback.finish();
   yield;
   const structures = props.finish();
-  const obstacles: THREE.InstancedMesh[] = [structures, branches, sheds, hearth, hamlet, grove, alders, hedge];
+  const fixedObstacles = [structures, branches, sheds, hearth, hamlet, grove, alders, hedge];
+  const obstacles: THREE.InstancedMesh[] = [...fixedObstacles];
   const updates: UpdateBatch[] = [];
   for (const mesh of [structures, grove, alders, hedge]) {
     yield;
@@ -1054,5 +1055,5 @@ export function* buildSegundaLandscape(loader?: AssetLoader, schedule?: (work: G
   yield;
   winterWater(surface('winter_canal', canal, waterColors));
   winterWater(surface('winter_marsh', pools, poolColors));
-  return { group, loadAssets };
+  return { group, loadAssets, fixedObstacles };
 }
