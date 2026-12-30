@@ -1,3 +1,4 @@
+import { paintVegetation, plantTile, plantUV } from './vegetation.ts';
 import { SUFFOLK_CONFIG } from '../mission/suffolkConfig.ts';
 import { SimplexNoise } from 'three/examples/jsm/math/SimplexNoise.js';
 import { preparePiaveBatch } from './piaveStatic.ts';
@@ -6,7 +7,7 @@ import { landscapeBatch } from './landscape.ts';
 import * as THREE from 'three';
 import { applyRunwayPaint, type MarkingRect } from './runwayPaint.ts';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import type { AssetLoader, InstancedAssetTransform } from '../render/assetLoader.ts';
+import { retireFallbackObject, type AssetLoader, type InstancedAssetTransform } from '../render/assetLoader.ts';
 import { createFlagpolesGroup, createSentaAPuaPlaque } from './airfieldFlags.ts';
 import {
   SUFFOLK_LAYOUT, shoreX, sampleSuffolkHeight, suffolkRangeEdge, suffolkFarmhouses, suffolkFarmDistance,
@@ -612,6 +613,43 @@ function createBombingBullseye(): { group: THREE.Group; discMesh: THREE.Mesh } {
   return { group, discMesh };
 }
 
+export function barrensPine() {
+  const trunkGeo = new THREE.CylinderGeometry(0.24, 0.38, 2.9, 5);
+  trunkGeo.translate(0, 1.45, 0);
+  const trunkMat = new THREE.MeshStandardMaterial({
+    color: 0x624933,
+    roughness: 0.94,
+    metalness: 0.0,
+    flatShading: true,
+  });
+  applyValleyMist(trunkMat);
+
+  const tier1 = new THREE.ConeGeometry(2.6, 4.8, 6);
+  tier1.translate(0, 4.6, 0);
+  const tier2 = new THREE.ConeGeometry(1.9, 4.0, 6);
+  tier2.translate(0.19, 6.9, -0.13);
+  const tier3 = new THREE.ConeGeometry(1.2, 3.2, 6);
+  tier3.translate(-0.1, 8.9, 0.16);
+  const crownGeo = mergeGeometries([tier1, tier2, tier3], false);
+  tier1.dispose();
+  tier2.dispose();
+  tier3.dispose();
+  if (!crownGeo) throw new Error('Failed to merge Suffolk pine crown geometry');
+  const crownMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.88,
+    metalness: 0.0,
+    flatShading: true,
+  });
+  applyValleyMist(crownMat);
+
+  plantTile(trunkGeo, 0);
+  plantTile(crownGeo, 1);
+  paintVegetation(trunkMat);
+  paintVegetation(crownMat);
+  return { trunkGeo, trunkMat, crownGeo, crownMat };
+}
+
 function createSuffolkPineBarrens(): {
   group: THREE.Group;
   counts: { westPineBarrens: number; northRangeWoods: number; coastalScrub: number; totalTrees: number };
@@ -653,35 +691,7 @@ function createSuffolkPineBarrens(): {
   const group = new THREE.Group();
   group.name = 'suffolk_pine_barrens';
 
-  const trunkGeo = new THREE.CylinderGeometry(0.24, 0.38, 2.9, 5);
-  trunkGeo.translate(0, 1.45, 0);
-  const trunkMat = new THREE.MeshStandardMaterial({
-    color: 0x624933,
-    roughness: 0.94,
-    metalness: 0.0,
-    flatShading: true,
-  });
-  applyValleyMist(trunkMat);
-
-  const tier1 = new THREE.ConeGeometry(2.6, 4.8, 6);
-  tier1.translate(0, 4.6, 0);
-  const tier2 = new THREE.ConeGeometry(1.9, 4.0, 6);
-  tier2.translate(0, 6.9, 0);
-  const tier3 = new THREE.ConeGeometry(1.2, 3.2, 6);
-  tier3.translate(0, 8.9, 0);
-  const crownGeo = mergeGeometries([tier1, tier2, tier3], false);
-  tier1.dispose();
-  tier2.dispose();
-  tier3.dispose();
-  if (!crownGeo) throw new Error('Failed to merge Suffolk pine crown geometry');
-  const crownMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    roughness: 0.88,
-    metalness: 0.0,
-    flatShading: true,
-  });
-  applyValleyMist(crownMat);
-
+  const { trunkGeo, trunkMat, crownGeo, crownMat } = barrensPine();
   const count = transforms.length;
   const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, count);
   trunks.name = 'suffolk_pine_trunks';
@@ -723,11 +733,22 @@ function createSuffolkPineBarrens(): {
   };
 }
 
-function createHayStooks(): THREE.InstancedMesh {
-  const sheaf = new THREE.CylinderGeometry(0.35, 1.65, 3.6, 7);
+export function hayStook() {
+  const sheaf = new THREE.CylinderGeometry(0.35, 1.65, 3.6, 7).toNonIndexed();
+  const uv = sheaf.getAttribute('uv');
+  for (let i = 0; i < uv.count; i++) {
+    const s = i < 42 ? Math.round(uv.getX(i) * 7) - Math.floor(i / 6) : 0.5;
+    uv.setXY(i, ...plantUV(i < 42 ? 5 : 4, s, 1 - uv.getY(i)));
+  }
   sheaf.translate(0, 1.25, 0);
   const straw = new THREE.MeshStandardMaterial({ color: 0xc7994f, flatShading: true });
   applyValleyMist(straw);
+  paintVegetation(straw);
+  return { sheaf, straw };
+}
+
+function createHayStooks(): THREE.InstancedMesh {
+  const { sheaf, straw } = hayStook();
   const stooks = new THREE.InstancedMesh(sheaf, straw, suffolkFarmhouses.length * 7);
   stooks.name = 'suffolk_hay_stooks';
   stooks.receiveShadow = true;
@@ -766,6 +787,41 @@ export function fitsSuffolkCanopy(x: number, z: number, scale: number): boolean 
     previous = ring;
   }
   return true;
+}
+
+export function shadeCoast(mesh: THREE.InstancedMesh, clearingTufts: number, foundation = sampleSlopedFoundationY) {
+  if (mesh.name === 'grove-dune-grass' || mesh.name === 'grove-coastal-pine-upright') {
+    const grass = mesh.name === 'grove-dune-grass';
+    const dune = new THREE.Color(2.4, 1.94, 1.05);
+    const straw = new THREE.Color(12, 10.2, 7.6);
+    const pine = new THREE.Color(0.42, 0.56, 0.74);
+    const tint = new THREE.Color();
+    const matrix = new THREE.Matrix4();
+    for (let i = 0; i < mesh.count; i++) {
+      mesh.getMatrixAt(i, matrix);
+      const scale = matrix.elements[5];
+      if (!grass && scale < 1.7) continue;
+      mesh.getColorAt(i, tint);
+      // Clearing grass is planted last in the shared batch, before culling reorders instances.
+      const clearing = grass && i >= mesh.count - clearingTufts;
+      if (clearing) {
+        const radius = scale * 0.56;
+        matrix.elements[13] = foundation(matrix.elements[12], matrix.elements[14], radius, radius);
+        mesh.setMatrixAt(i, matrix);
+      }
+      mesh.setColorAt(i, tint.multiply(clearing ? straw : grass ? dune : pine));
+    }
+  }
+  if (mesh.name.startsWith('grove-coastal-')) {
+    mesh.geometry = mesh.geometry.clone();
+    const colors = mesh.geometry.getAttribute('color');
+    const normals = mesh.geometry.getAttribute('normal');
+    for (let i = 0; i < colors.count; i++) {
+      const light = THREE.MathUtils.smoothstep(normals.getY(i), -0.3, 0.85);
+      colors.setXYZ(i, colors.getX(i) * (0.56 + light * 0.84),
+        colors.getY(i) * (0.61 + light * 0.85), colors.getZ(i) * 0.54);
+    }
+  }
 }
 
 function dressCoast(
@@ -954,6 +1010,33 @@ function dressCoast(
   load();
 }
 
+export function addSuffolkInsignia(group: THREE.Group) {
+  const towerX = -62;
+  const towerZ = -300;
+  group.add(
+    createFlagpolesGroup(
+      [
+        { x: towerX + 8, groundY: 0, z: towerZ - 4.5, flag: 'usa_1944', yaw: 0.25, name: 'suffolk_flag_usa' },
+        { x: towerX + 8, groundY: 0, z: towerZ + 4.5, flag: 'brazil_1944', yaw: 0.25, name: 'suffolk_flag_brazil' },
+      ],
+      'suffolk_twin_flagpoles',
+    ),
+  );
+
+  group.add(
+    createSentaAPuaPlaque({
+      x: -74,
+      groundY: 0,
+      z: -375,
+      rotY: Math.PI / 2,
+      freestanding: true,
+      centerY: 3.6,
+      name: 'suffolk_senta_a_pua_billboard',
+    }),
+  );
+  return { towerX, towerZ };
+}
+
 export function createSuffolkWorld(assetLoader?: AssetLoader): SuffolkWorld {
   const group = new THREE.Group();
   group.name = 'suffolk_world';
@@ -974,37 +1057,7 @@ export function createSuffolkWorld(assetLoader?: AssetLoader): SuffolkWorld {
   group.add(foliage.group, createHayStooks());
   const sceneryBatches: SuffolkWorld['sceneryBatches'] = [];
   const register = (mesh: THREE.InstancedMesh, clearingTufts = 0) => {
-    if (mesh.name === 'grove-dune-grass' || mesh.name === 'grove-coastal-pine-upright') {
-      const grass = mesh.name === 'grove-dune-grass';
-      const dune = new THREE.Color(2.4, 1.94, 1.05);
-      const straw = new THREE.Color(12, 10.2, 7.6);
-      const pine = new THREE.Color(0.42, 0.56, 0.74);
-      const tint = new THREE.Color();
-      const matrix = new THREE.Matrix4();
-      for (let i = 0; i < mesh.count; i++) {
-        mesh.getMatrixAt(i, matrix);
-        const scale = matrix.elements[5];
-        if (!grass && scale < 1.7) continue;
-        mesh.getColorAt(i, tint);
-        // Clearing grass is planted last in the shared batch, before culling reorders instances.
-        const clearing = grass && i >= mesh.count - clearingTufts;
-        if (clearing) {
-          const radius = scale * 0.56;
-          matrix.elements[13] = sampleSlopedFoundationY(matrix.elements[12], matrix.elements[14], radius, radius);
-          mesh.setMatrixAt(i, matrix);
-        }
-        mesh.setColorAt(i, tint.multiply(clearing ? straw : grass ? dune : pine));
-      }
-    }
-    if (mesh.name.startsWith('grove-coastal-')) {
-      const colors = mesh.geometry.getAttribute('color');
-      const normals = mesh.geometry.getAttribute('normal');
-      for (let i = 0; i < colors.count; i++) {
-        const light = THREE.MathUtils.smoothstep(normals.getY(i), -0.3, 0.85);
-        colors.setXYZ(i, colors.getX(i) * (0.56 + light * 0.84),
-          colors.getY(i) * (0.61 + light * 0.85), colors.getZ(i) * 0.54);
-      }
-    }
+    shadeCoast(mesh, clearingTufts);
     const update = preparePiaveBatch(mesh, 75);
     if (mesh.name === 'grove-low-shrub' || mesh.name === 'grove-dune-grass') {
       const close = new THREE.Frustum();
@@ -1023,35 +1076,7 @@ export function createSuffolkWorld(assetLoader?: AssetLoader): SuffolkWorld {
   }
   if (assetLoader) dressCoast(group, woodland, register);
 
-  // Checkered bombing bullseye at SUFFOLK_LAYOUT.bombBullseye.
-  const bullseye = createBombingBullseye();
-  group.add(bullseye.group);
-
-  // Twin waving US (left) and 1944 Brazil (right) flagpoles flanking the USAAF tower + Senta a Pua! apron billboard.
-  const towerX = -62;
-  const towerZ = -300;
-  group.add(
-    createFlagpolesGroup(
-      [
-        { x: towerX + 8, groundY: 0, z: towerZ - 4.5, flag: 'usa_1944', yaw: 0.25, name: 'suffolk_flag_usa' },
-        { x: towerX + 8, groundY: 0, z: towerZ + 4.5, flag: 'brazil_1944', yaw: 0.25, name: 'suffolk_flag_brazil' },
-      ],
-      'suffolk_twin_flagpoles',
-    ),
-  );
-
-  // Freestanding apron signboard beside hangar02 row so it never blocks hangar02's 5.75 m doorway.
-  group.add(
-    createSentaAPuaPlaque({
-      x: -74,
-      groundY: 0,
-      z: -375,
-      rotY: Math.PI / 2,
-      freestanding: true,
-      centerY: 3.6,
-      name: 'suffolk_senta_a_pua_billboard',
-    }),
-  );
+  const { towerX, towerZ } = addSuffolkInsignia(group);
 
   const farmhouseTransforms: InstancedAssetTransform[] = suffolkFarmhouses.map(([x, z, rotY]) => {
     const scale = 1.35;
@@ -1100,32 +1125,27 @@ export function createSuffolkWorld(assetLoader?: AssetLoader): SuffolkWorld {
     { pos: { x: -68, y: 0, z: -282 }, rotY: -0.35 },
   ];
 
-  // Instant procedural fallback for hangars & tower until GLBs load.
+  const towerFallback = new THREE.Mesh(
+    new THREE.BoxGeometry(6.2, 14.8, 6.2),
+    new THREE.MeshStandardMaterial({ color: 0x9c988e, roughness: 0.9, metalness: 0.04 }),
+  );
+  towerFallback.name = 'suffolk_tower_fallback';
+  towerFallback.position.set(towerX, 7.4, towerZ);
   const fbParts: THREE.BufferGeometry[] = [];
   for (const h of hangar2Transforms) {
     const scale = typeof h.scale === 'number' ? h.scale : 1;
     pushColoredBox(fbParts, 18 * scale, 5.4 * scale, 9.6 * scale, h.pos.x, 2.7 * scale, h.pos.z, 0x878379, h.rotY);
   }
-  pushColoredBox(fbParts, 6.2, 14.8, 6.2, towerX, 7.4, towerZ, 0x9c988e);
-  const fbMerged = mergeGeometries(fbParts, false);
+  const hangarFallback = new THREE.Mesh(
+    mergeGeometries(fbParts),
+    new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0.04, flatShading: true }),
+  );
   for (const p of fbParts) p.dispose();
-  const airfieldFallback = fbMerged
-    ? new THREE.Mesh(
-        fbMerged,
-        new THREE.MeshStandardMaterial({
-          vertexColors: true,
-          roughness: 0.9,
-          metalness: 0.04,
-          flatShading: true,
-        }),
-      )
-    : null;
-  if (airfieldFallback) {
-    applyValleyMist(airfieldFallback.material);
-    airfieldFallback.name = 'suffolk_airfield_fallback';
-    airfieldFallback.castShadow = true;
-    airfieldFallback.receiveShadow = true;
-    group.add(airfieldFallback);
+  hangarFallback.name = 'suffolk_hangars_fallback';
+  for (const proxy of [hangarFallback, towerFallback]) {
+    applyValleyMist(proxy.material);
+    proxy.castShadow = proxy.receiveShadow = true;
+    group.add(proxy);
   }
 
   const instancedRoot = new THREE.Group();
@@ -1160,11 +1180,11 @@ export function createSuffolkWorld(assetLoader?: AssetLoader): SuffolkWorld {
       applyValleyMist(mesh.material);
       register(mesh);
     };
-    const farmLoad = assetLoader.loadInstancedAsset(
+    void assetLoader.loadInstancedAsset(
       'suffolk-house',
       farmhouseTransforms,
       instancedRoot,
-      undefined,
+      farmFallback ?? undefined,
       {
         name: 'suffolk_farmhouses',
         localMaterial: true,
@@ -1172,34 +1192,30 @@ export function createSuffolkWorld(assetLoader?: AssetLoader): SuffolkWorld {
         receiveShadow: true,
         frustumCulled: true,
         matteClamp: true,
-        onLoaded,
+        onLoaded(mesh) {
+          retireFallbackObject(farmFallback);
+          farmFallback = null;
+          onLoaded(mesh);
+        },
       },
     );
-    if (farmFallback) {
-      void farmLoad.then((loaded) => {
-        if (!loaded || !farmFallback) return;
-        farmFallback.visible = false;
-        farmFallback.parent?.remove(farmFallback);
-        farmFallback.geometry.dispose();
-        (farmFallback.material as THREE.Material).dispose();
-        farmFallback = null;
-      });
-    }
-    const hLoad = assetLoader.loadInstancedAsset('hangar02', hangar2Transforms, instancedRoot, undefined, {
+    void assetLoader.loadInstancedAsset('hangar02', hangar2Transforms, instancedRoot, hangarFallback, {
       name: 'suffolk_hangar02',
       castShadow: true,
       receiveShadow: true,
       frustumCulled: true,
       matteClamp: true,
-      onLoaded,
+      onLoaded(mesh) {
+        retireFallbackObject(hangarFallback);
+        onLoaded(mesh);
+      },
     });
-    const tLoad = assetLoader.loadAssetOrProxy('tower', () => new THREE.Group()).then((loaded) => {
-      if (loaded.source !== 'glb') return null;
-      loaded.object.position.set(towerX, 0.027, towerZ);
-      loaded.object.rotation.y = Math.PI / 2;
-      applyValleyMistToObject(loaded.object);
-      instancedRoot.add(loaded.object);
-      return loaded.object;
+    assetLoader.placeModel('tower', object => {
+      retireFallbackObject(towerFallback);
+      object.position.set(towerX, 0.027, towerZ);
+      object.rotation.y = Math.PI / 2;
+      applyValleyMistToObject(object);
+      instancedRoot.add(object);
     });
     void assetLoader.loadInstancedAsset('barrel01', barrelTransforms, instancedRoot, undefined, {
       name: 'suffolk_barrel01',
@@ -1217,19 +1233,36 @@ export function createSuffolkWorld(assetLoader?: AssetLoader): SuffolkWorld {
       matteClamp: true,
       onLoaded,
     });
-    if (airfieldFallback) {
-      void Promise.all([hLoad, tLoad]).then(([hRes, tRes]) => {
-        if (hRes && tRes) {
-          airfieldFallback.visible = false;
-          airfieldFallback.parent?.remove(airfieldFallback);
-          airfieldFallback.geometry.dispose();
-          (airfieldFallback.material as THREE.Material).dispose();
-        }
-      });
-    }
   }
 
-  // 6 painted canvas gunnery target panels (6 x 4 m, pitched 12 deg backward, shared CanvasTexture).
+  const range = addSuffolkRange(group);
+  const ecologicalCounts: SuffolkEcologicalCounts = {
+    ...foliage.counts,
+    coastalFarmhouses: farmhouseTransforms.length,
+    gunneryPanels: SUFFOLK_LAYOUT.gunneryTargets.length,
+    navRings: SUFFOLK_LAYOUT.navRings.length + 1,
+  };
+  group.userData.ecologicalCounts = ecologicalCounts;
+
+  return {
+    group,
+    sceneryBatches,
+    terrainMesh,
+    oceanMesh: ocean.mesh,
+    runwayMesh,
+    ecologicalCounts,
+    ...range,
+    update(dtSec, simTimeSec) {
+      ocean.uTime.value = simTimeSec;
+      range.update(dtSec, simTimeSec);
+    },
+  };
+}
+
+export function addSuffolkRange(group: THREE.Group) {
+  const bullseye = createBombingBullseye();
+  group.add(bullseye.group);
+
   const gunneryGroup = new THREE.Group();
   gunneryGroup.name = 'suffolk_gunnery_targets';
   const panelTex = createGunneryPanelTexture();
@@ -1257,8 +1290,8 @@ export function createSuffolkWorld(assetLoader?: AssetLoader): SuffolkWorld {
     frontLeg.translate(lx, 1.9, 0.15);
     legParts.push(frontLeg);
     const brace = new THREE.BoxGeometry(0.22, 3.8, 0.22);
-    brace.rotateX(0.55);
-    brace.translate(lx, 1.5, 1.15);
+    brace.rotateX(-0.55);
+    brace.translate(lx, 1.5, 0.945);
     legParts.push(brace);
   }
   const legGeo = mergeGeometries(legParts, false);
@@ -1519,22 +1552,8 @@ export function createSuffolkWorld(assetLoader?: AssetLoader): SuffolkWorld {
     }
   };
 
-  const ecologicalCounts: SuffolkEcologicalCounts = {
-    ...foliage.counts,
-    coastalFarmhouses: farmhouseTransforms.length,
-    gunneryPanels: SUFFOLK_LAYOUT.gunneryTargets.length,
-    navRings: allRings.length,
-  };
-  group.userData.ecologicalCounts = ecologicalCounts;
-
   return {
-    group,
-    sceneryBatches,
-    terrainMesh,
-    oceanMesh: ocean.mesh,
-    runwayMesh,
     bullseyeMesh: bullseye.discMesh,
-    ecologicalCounts,
     setRingState,
     getRingState,
     resetRings,
@@ -1545,7 +1564,6 @@ export function createSuffolkWorld(assetLoader?: AssetLoader): SuffolkWorld {
       spawnDustBurst(x, z, 1.35);
     },
     update(dtSec: number, simTimeSec: number): void {
-      ocean.uTime.value = simTimeSec;
       syncRingInstances(dtSec, simTimeSec);
       syncDust(dtSec);
     },

@@ -1,10 +1,9 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { applyGroundDetail } from './groundDetail.ts';
 import { LIVE_EVENTS_CONFIG, TARGETS_CONFIG, TRUCKS_CONFIG } from '../combat/config.ts';
-import { railXAtZ } from '../combat/railPath.ts';
+import { railXAtZ, SOUTH_GRADE_Z } from '../combat/railPath.ts';
 import { WORLD_CONFIG } from '../core/config.ts';
-import type { InstancedAssetTransform } from '../render/assetLoader.ts';
+import { setAssetMatrices, type InstancedAssetTransform } from '../render/assetLoader.ts';
 import { getSunDirectionTuple, PALETTE } from '../render/palette.ts';
 import {
   distanceToCreeks,
@@ -46,6 +45,68 @@ export const PIAVE_BUILDING_FIT = {
   church01: [11.65 / 9.68, 15 / 17.99, 9.27 / 12.27],
   village_building: [9.78 / 10, 10.729 / 7, 11 / 7.25],
 } as const;
+
+function cereaGeometry() {
+  const geometry = new THREE.BoxGeometry(10, 5, 7.25, 1, 1, 2).translate(0, 2.5, 0);
+  const position = geometry.getAttribute('position');
+  const normal = geometry.getAttribute('normal');
+  const colors: number[] = [];
+  const wall = new THREE.Color(0xc7af88), roof = new THREE.Color(0x92533e);
+  for (let i = 0; i < position.count; i++) {
+    if (position.getY(i) > 0 && position.getZ(i) === 0) position.setY(i, 7);
+    (normal.getY(i) > 0 ? roof : wall).toArray(colors, i * 3);
+  }
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
+export const CRATE_SIZE = { x: 1.034, y: 0.8, z: 0.956 };
+export const BARREL_AXIS = { x: -0.4305, z: -0.071 };
+
+export function addSceneryFallback(parent: THREE.Group, id: string, sites: InstancedAssetTransform[], name: string) {
+  let geometry: THREE.BufferGeometry;
+  let color = 0xffffff;
+  switch (id) {
+    case 'segunda-house':
+      geometry = cereaGeometry();
+      break;
+    case 'ammo_depot':
+      geometry = new THREE.BoxGeometry(13.8, 7.2, 11.4).translate(0, 3.6, 0);
+      color = 0x5c5347;
+      break;
+    case 'bunker':
+      geometry = new THREE.BoxGeometry(8.6, 4.6, 8.6).translate(0, 2.3, 0);
+      color = 0x62605a;
+      break;
+    case 'barrel01':
+      geometry = new THREE.CylinderGeometry(0.58, 0.58, 1.2, 8).translate(BARREL_AXIS.x, 0.6, BARREL_AXIS.z);
+      color = PALETTE.hangarDark;
+      break;
+    case 'boxes01':
+      geometry = new THREE.BoxGeometry(2.67, 1.6, 1.98).translate(0, 0.8, 0);
+      color = 0x9b7448;
+      break;
+    case 'barricade01':
+      geometry = new THREE.BoxGeometry(3.5, 0.97, 0.74).translate(0, 0.485, 0);
+      color = 0xb48b40;
+      break;
+    case 'crate':
+      geometry = new THREE.BoxGeometry(CRATE_SIZE.x, CRATE_SIZE.y, CRATE_SIZE.z).translate(0, CRATE_SIZE.y / 2, 0);
+      color = 0x927146;
+      break;
+    default:
+      return null;
+  }
+  const material = new THREE.MeshStandardMaterial({ color, vertexColors: geometry.hasAttribute('color'), flatShading: true });
+  applyValleyMist(material);
+  const mesh = new THREE.InstancedMesh(geometry, material, sites.length);
+  mesh.name = name + '_fallback';
+  mesh.castShadow = mesh.receiveShadow = true;
+  setAssetMatrices(mesh, sites);
+  parent.add(mesh);
+  return mesh;
+}
 
 export function piaveScenery(key: keyof WorldPropPlacements, placements: WorldPropPlacements) {
   const buildings: Partial<Record<keyof WorldPropPlacements, string>> = ITALIAN_BUILDINGS;
@@ -481,6 +542,11 @@ export const ROGGIA_WEST = [-460, convoyZAtX(-460)] as const;
 export const ROGGIA_EAST = [-262, convoyZAtX(-262)] as const;
 const villageSlope = (-165 + 215) / (2155 - 1740);
 const villageTurn = [-165 - (2155 - 2134) * villageSlope - 6.8 * Math.hypot(1, villageSlope), 2134] as const;
+function farmApproach(dx: number) {
+  const x = -15.49 + dx;
+  return [x, 1735 + (40 - x) / 51] as const;
+}
+const farmCrossing = farmApproach(0);
 const farmRoad = [
   [-84, -600], [-105, -280], [-115, 165], [-115, 360], [-255, 620], [-340, 710], [-390, 1240],
 ] as const;
@@ -614,6 +680,7 @@ const VENETO_ROAD_PATHS: ReadonlyArray<RoadPathSpec> = [
     shoulderHex: DIRT_SECONDARY_SHOULDER,
     points: [
       [-215, 1740],
+      farmApproach(-20), farmApproach(-4), farmCrossing, farmApproach(4), farmApproach(20),
       [40, 1735],
       [265, 1730],
       [330, 1950],
@@ -738,8 +805,7 @@ export function convoyZAtX(x: number): number {
 function sampleRoadY(x: number, z: number): number {
   const base = Math.max(samplePoValleyVisualY(x, z), samplePoValleyHeight(x, z));
   let lift = 0.22;
-  // Level-crossing grade over plain railway (z < 1900) so track and road never clip.
-  if (z < 1900) {
+  if (z < SOUTH_GRADE_Z) {
     const railDist = Math.abs(x - railXAtZ(z));
     if (railDist < 10) {
       lift += (1 - THREE.MathUtils.smoothstep(railDist, 3, 10)) * 0.28;
@@ -862,6 +928,7 @@ export function createWindingRoads(placements?: WorldPropPlacements): THREE.Mesh
       accumDist += segLen;
     }
 
+    const crossesRail = pts.includes(farmCrossing);
     const uOffsets = [-1.0, -0.7, 0.7, 1.0] as const;
     const ringX: number[][] = [];
     const ringZ: number[][] = [];
@@ -880,12 +947,14 @@ export function createWindingRoads(placements?: WorldPropPlacements): THREE.Mesh
       const nx = junction ? hw * villageSlope : (-dz / len) * hw;
       const nz = junction ? hw : (dx / len) * hw;
       const p = dense[i]!;
+      const farm = crossesRail && Math.abs(p.x - farmCrossing[0]) < 20;
       const rowX: number[] = [];
       const rowZ: number[] = [];
       const rowY: number[] = [];
       for (const u of uOffsets) {
-        const vx = p.x + nx * u;
         const vz = p.z + nz * u;
+        // Skew the road rows along the rails so the diagonal crossing has a level crown.
+        const vx = p.x + (farm ? railXAtZ(vz) - railXAtZ(p.z) : nx * u);
         rowX.push(vx);
         rowZ.push(vz);
         // Keep the crossing tracks flush with the convoy without lowering nearby farmyards.
@@ -893,7 +962,11 @@ export function createWindingRoads(placements?: WorldPropPlacements): THREE.Mesh
         const bank = vx > -650 && vx < -230 && vz > (vx < -285 ? 1600 : 1750) && vz < 2140;
         if (crossing) rowY.push(samplePoValleyVisualY(vx, vz) + (abutment ? 0.015 : 0.02));
         else if (bank) rowY.push(samplePoValleyVisualY(vx, vz, true) + 0.08);
-        else rowY.push(sampleRoadY(vx, vz));
+        else if (farm) {
+          const distance = Math.abs(vx - railXAtZ(vz));
+          const blend = THREE.MathUtils.smoothstep(distance, 4, Math.abs(u) === 1 ? 7 : 16);
+          rowY.push(THREE.MathUtils.lerp(0.75, sampleRoadY(vx, vz), blend));
+        } else rowY.push(sampleRoadY(vx, vz));
       }
       ringX.push(rowX);
       ringZ.push(rowZ);
@@ -1097,7 +1170,7 @@ export function createWindingRoads(placements?: WorldPropPlacements): THREE.Mesh
         if (
           !isRoadPointSafe(p.x, p.z) ||
           distanceToCreeks(p.x, p.z, getPiaveCenterZ) < 12 ||
-          (p.z >= 1900 && Math.abs(p.x - railXAtZ(p.z)) < 24)
+          (p.z >= SOUTH_GRADE_Z && Math.abs(p.x - railXAtZ(p.z)) < 24)
         ) {
           pathClear = false;
           break;
@@ -1201,151 +1274,80 @@ diffuseColor.rgb *= (1.0 - rutMask * 0.22 + crownLift + dirtPatch + grain);`,
   return mesh;
 }
 
-export function createGermanScrambleStrip(placements?: WorldPropPlacements): THREE.Mesh {
-  const parts: THREE.BufferGeometry[] = [];
-  const pushColored = (geo: THREE.BufferGeometry, hex: number) => {
-    const out = geo.index ? geo.toNonIndexed() : geo.clone();
-    geo.dispose();
-    out.deleteAttribute('uv');
-    out.computeVertexNormals();
-    const count = out.attributes.position!.count;
-    const col = new THREE.Color(hex);
-    const arr = new Float32Array(count * 3);
-    for (let i = 0; i < count; i += 1) {
-      arr[i * 3] = col.r;
-      arr[i * 3 + 1] = col.g;
-      arr[i * 3 + 2] = col.b;
-    }
-    out.setAttribute('color', new THREE.BufferAttribute(arr, 3));
-    parts.push(out);
-  };
-
-  const cx = 585;
-  const cz = 3015;
-
-  const huts: Array<[number, number, number, number, number]> = [
-    [cx - 35, cz - 53, 14, 5.2, 20],
-    [cx - 27, cz + 27, 12, 4.6, 17],
-  ];
-  for (const [hx, hz, w, h, d] of huts) {
-    const hy = samplePoValleyVisualY(hx, hz);
-    const wall = new THREE.BoxGeometry(w, h, d);
-    wall.translate(hx, hy + h * 0.5, hz);
-    pushColored(wall, 0x4a4138);
-    const roof = new THREE.ConeGeometry(Math.max(w, d) * 0.72, 2.8, 4);
-    roof.rotateY(Math.PI / 4);
-    roof.translate(hx, hy + h + 1.4, hz);
-    pushColored(roof, 0x353b40);
-  }
-
-  const depotX = 560;
-  const depotZ = 2980;
-  const dy = samplePoValleyVisualY(depotX, depotZ);
-  for (const [ox, oz] of [
-    [-4, -3],
-    [0, 0],
-    [4, 2],
-    [-2, 5],
-  ] as const) {
-    const box = new THREE.BoxGeometry(3.2, 2.4, 3.2);
-    box.translate(depotX + ox, dy + 1.2, depotZ + oz);
-    pushColored(box, 0x5c4a38);
-  }
-
-  if (placements) {
-    for (const col of LIVE_EVENTS_CONFIG.smokeColumns) {
-      if (col.kind !== 'depot') continue;
-      const rotY = col.id === 'depot_south' ? 0.35 : -0.45;
-      placements.ammo_depot.push({
-        pos: { x: col.pos.x, y: sampleGroundedY(col.pos.x, col.pos.z, 5.5, 0.2), z: col.pos.z },
-        rotY,
-        scale: 1.06,
-      });
-      const bx = col.pos.x + (col.id === 'depot_south' ? 8.5 : -8.5);
-      const bz = col.pos.z + 6.0;
-      placements.barrel01.push({
-        pos: { x: bx, y: sampleGroundedY(bx, bz, 1.0, 0.04), z: bz },
-        rotY: rotY + 0.5,
-        scale: 1.05,
-      });
-    }
-
-    const scrambleDepots: Array<[number, number, number, number]> = [
-      [550, 2962, -0.22, 1.12],
-      [558, 3042, -0.22 + Math.PI, 1.04],
-      [562, 2992, 0.45, 0.96],
-    ];
-    for (const [dx, dz, rotY, sc] of scrambleDepots) {
-      placements.ammo_depot.push({
-        pos: { x: dx, y: sampleGroundedY(dx, dz, 5.5, 0.2), z: dz },
-        rotY,
-        scale: sc,
-      });
-    }
-
-    const scrambleBoxes: Array<[number, number, number]> = [
-      [556, 2978, 0.25],
-      [563, 2976, -0.35],
-      [559, 2985, 0.85],
-    ];
-    for (const [bx, bz, rotY] of scrambleBoxes) {
-      placements.boxes01.push({
-        pos: { x: bx, y: sampleGroundedY(bx, bz, 1.2, 0.04), z: bz },
-        rotY,
-        scale: 1.1,
-      });
-    }
+export function createGermanScrambleStrip(placements: WorldPropPlacements): void {
+  for (const col of LIVE_EVENTS_CONFIG.smokeColumns) {
+    if (col.kind !== 'depot') continue;
+    const rotY = col.id === 'depot_south' ? 0.35 : -0.45;
+    placements.ammo_depot.push({
+      pos: { x: col.pos.x, y: sampleGroundedY(col.pos.x, col.pos.z, 5.5, 0.2), z: col.pos.z },
+      rotY,
+      scale: 1.06,
+    });
+    const bx = col.pos.x + (col.id === 'depot_south' ? 8.5 : -8.5);
+    const bz = col.pos.z + 6.0;
     placements.barrel01.push({
-      pos: { x: 566, y: sampleGroundedY(566, 2983, 1.0, 0.04), z: 2983 },
-      rotY: 0.4,
+      pos: { x: bx, y: sampleGroundedY(bx, bz, 1.0, 0.04), z: bz },
+      rotY: rotY + 0.5,
       scale: 1.05,
     });
-
-    // Flank concrete bunkers offset >= 20 m from Flak 88 towers (tower deck y = 8.4 untouched).
-    const flakBunkerSpecs: Array<[number, number, number, number]> = [
-      [-35, 2204, 0.25, 1.05],
-      [240, 2688, -0.45, 1.05],
-      [335, 2192, 0.65, 1.0],
-    ];
-    for (const [kx, kz, rotY, sc] of flakBunkerSpecs) {
-      placements.bunker.push({
-        pos: { x: kx, y: sampleGroundedY(kx, kz, 4.2, 0.18), z: kz },
-        rotY,
-        scale: sc,
-      });
-    }
-
-    const roadBarricades: Array<[number, number, number]> = [
-      [38, 2095, 0.4],
-      [-30, 2194, 0.2],
-      [132, 2800, -0.35],
-      [236, 2714, -0.5],
-    ];
-    for (const [bx, bz, rotY] of roadBarricades) {
-      placements.barricade01.push({
-        pos: { x: bx, y: sampleGroundedY(bx, bz, 1.4, 0.04), z: bz },
-        rotY,
-        scale: 1.1,
-      });
-    }
   }
 
-  const merged = mergeGeometries(parts, false);
-  for (const p of parts) p.dispose();
-  if (!merged) {
-    throw new Error('Failed to merge German scramble strip geometry');
+  const scrambleDepots: Array<[number, number, number, number]> = [
+    [550, 2962, -0.22, 1.12],
+    [558, 3042, -0.22 + Math.PI, 1.04],
+    [562, 2992, 0.45, 0.96],
+  ];
+  for (const [dx, dz, rotY, sc] of scrambleDepots) {
+    placements.ammo_depot.push({
+      pos: { x: dx, y: sampleGroundedY(dx, dz, 5.5, 0.2), z: dz },
+      rotY,
+      scale: sc,
+    });
   }
 
-  const mat = new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    roughness: 0.94,
-    metalness: 0.02,
-    flatShading: true,
+  const scrambleBoxes: Array<[number, number, number]> = [
+    [556, 2978, 0.25],
+    [563, 2976, -0.35],
+    [559, 2985, 0.85],
+  ];
+  for (const [bx, bz, rotY] of scrambleBoxes) {
+    placements.boxes01.push({
+      pos: { x: bx, y: sampleGroundedY(bx, bz, 1.2, 0.04), z: bz },
+      rotY,
+      scale: 1.1,
+    });
+  }
+  placements.barrel01.push({
+    pos: { x: 566, y: sampleGroundedY(566, 2983, 1.0, 0.04), z: 2983 },
+    rotY: 0.4,
+    scale: 1.05,
   });
-  applyValleyMist(mat);
-  const mesh = new THREE.Mesh(merged, mat);
-  mesh.name = 'scramble_procedural_fallback';
-  mesh.castShadow = true;
-  mesh.receiveShadow = true;
-  return mesh;
+
+  // Flank concrete bunkers offset >= 20 m from Flak 88 towers (tower deck y = 8.4 untouched).
+  const flakBunkerSpecs: Array<[number, number, number, number]> = [
+    [-35, 2204, 0.25, 1.05],
+    [240, 2688, -0.45, 1.05],
+    [335, 2192, 0.65, 1.0],
+  ];
+  for (const [kx, kz, rotY, sc] of flakBunkerSpecs) {
+    placements.bunker.push({
+      pos: { x: kx, y: sampleGroundedY(kx, kz, 4.2, 0.18), z: kz },
+      rotY,
+      scale: sc,
+    });
+  }
+
+  const roadBarricades: Array<[number, number, number]> = [
+    [38, 2095, 0.4],
+    [-30, 2194, 0.2],
+    [132, 2800, -0.35],
+    [236, 2714, -0.5],
+  ];
+  for (const [bx, bz, rotY] of roadBarricades) {
+    placements.barricade01.push({
+      pos: { x: bx, y: sampleGroundedY(bx, bz, 1.4, 0.04), z: bz },
+      rotY,
+      scale: 1.1,
+    });
+  }
 }

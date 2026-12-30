@@ -33,13 +33,22 @@ export function chapterGym(
       start(button.dataset.entry!);
     };
   }
+  let issues = () => '';
   const output = tools.querySelector('output')!;
   return {
+    bindAssets(retry: () => void, read: () => string) {
+      issues = read;
+      const button = document.createElement('button');
+      button.textContent = 'Tentar carregar recursos';
+      button.onclick = retry;
+      output.after(button);
+    },
     choosing() {
       if (menu.open) return true;
       const done = session.state.mission.screen === 'menu';
       if (tools.open || done) {
-        const result = readResult();
+        const missing = issues();
+        const result = readResult() + (missing ? '\nRecursos indisponíveis · ' + missing : '');
         if (output.textContent !== result) output.textContent = result;
         if (done) {
           menu.querySelector('output')!.textContent = result;

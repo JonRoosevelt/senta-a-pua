@@ -1,4 +1,5 @@
 import {
+  KEY_BINDINGS,
   createFlightInput,
   createGamepadTriggerState,
   detectControllerBrand,
@@ -14,6 +15,12 @@ import {
   type GamepadLike,
   type InputSource,
 } from '../core/input.ts';
+
+const flightKeys = new Set<string>([
+  ...KEY_BINDINGS.pitchUp, ...KEY_BINDINGS.pitchDown,
+  ...KEY_BINDINGS.rollLeft, ...KEY_BINDINGS.rollRight,
+  ...KEY_BINDINGS.throttleUp, ...KEY_BINDINGS.throttleDown,
+]);
 
 type GamepadProvider = () => ReadonlyArray<GamepadLike | null> | null | undefined;
 
@@ -228,8 +235,11 @@ export class BrowserInputSource implements InputSource {
     return { ...this.lastSources };
   }
 
-  clearHeldActions(): void {
-    this.pressed.clear();
+  clearHeldActions(keepFlight = false): void {
+    if (!keepFlight) return this.pressed.clear();
+    for (const code of this.pressed) {
+      if (!flightKeys.has(code)) this.pressed.delete(code);
+    }
   }
 
   resetTransientInput(): void {

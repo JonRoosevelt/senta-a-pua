@@ -280,6 +280,7 @@ export class MissionSession {
   private savedProgressSignature = '';
   private piaveFinalSaved = false;
   private piavePointAwardedThisRun: { before: number; after: number } | null = null;
+  piaveSpawnRevision = 0;
   piaveRunwaySpawnRevision = 0;
   piaveBriefing: PiaveBriefing = { intro: 'orders' };
 
@@ -688,6 +689,12 @@ export class MissionSession {
     saveCheckpoint(this.state, this.save, SEGUNDA_TAKEOFF.id);
     this.updateCheckpointHud(SEGUNDA_TAKEOFF);
     return true;
+  }
+
+  isContinuousPiaveFlight(previousSpawn: number): boolean {
+    const { mission, player } = this.state;
+    return getChapter(this.state) === MISSION_ID_PIAVE && mission.screen === 'mission' &&
+      !mission.paused && !player.isDead && !mission.reconActive && this.piaveSpawnRevision === previousSpawn;
   }
 
   isPrologueChapter(): boolean {
@@ -1125,6 +1132,7 @@ export class MissionSession {
     health: number,
     airborne: boolean = def.spawnAirborne,
   ): void {
+    this.piaveSpawnRevision += 1;
     copyVec(player.pos, pos);
     copyVec(player.prevPos, pos);
     copyVec(player.rotationDeg, rot);

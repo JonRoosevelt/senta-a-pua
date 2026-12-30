@@ -1735,6 +1735,12 @@ body.is-touch .hud-no-bombs .hud-gun-sight.is-low.is-central .hud-gun-sight-labe
   box-shadow: 0 0 0 2px rgba(224, 176, 32, 0.45);
 }
 
+@media (max-width: 960px) and (max-height: 430px) and (orientation: landscape) {
+  .hud-target.is-piave.is-onscreen .hud-target-diamond {
+    box-shadow: 0 0 0 2px var(--bg-canvas), inset 0 0 0 1px var(--bg-canvas);
+  }
+}
+
 /* Mobile touch lock highlights on FOGO and BOMBA */
 .touch-btn--fire.is-locked,
 .touch-btn--bomb.is-locked {

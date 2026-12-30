@@ -124,6 +124,113 @@ describe('Sprint 2 UI: chapter briefings (briefingScript -> AppScreens DOM)', ()
     root.remove();
   });
 
+  it.each(['prologue', 'segunda'] as const)('shows %s recovery before Skip and clears it on reselection', chapter => {
+    const root = makeRoot();
+    const { callbacks } = makeCallbacks();
+    const screens = new AppScreens(root, callbacks);
+    const state = briefingState('prologue');
+    setChapter(state, chapter);
+    const sync = (worldPreparation?: 'loading' | 'failed') =>
+      screens.sync(state, null, false, null, null, { worldPreparation });
+    sync('loading');
+    expect(screens.isCutsceneActive()).toBe(true);
+    const card = root.querySelector<HTMLElement>('[data-role="briefing-card"]')!;
+    const status = card.querySelector<HTMLElement>('[data-role="segunda-launch-status"]')!;
+    const launch = card.querySelector<HTMLButtonElement>('[data-action="launch"]')!;
+    const replay = card.querySelector<HTMLButtonElement>('[data-action="replay-briefing"]')!;
+    expect(status.closest('.illustrated-card-copy')).toBeNull();
+    const stops = vi.mocked(callbacks.onStopBriefingAudio!).mock.calls.length;
+    sync('failed');
+    sync('failed');
+    expect(callbacks.onStopBriefingAudio).toHaveBeenCalledTimes(stops + 1);
+    expect(screens.isCutsceneActive()).toBe(false);
+    expect(status.closest('[hidden]')).toBeNull();
+    expect(status.textContent).toContain('Volte ao menu');
+    expect(launch.disabled).toBe(true);
+    expect(replay.disabled).toBe(true);
+    card.querySelector<HTMLButtonElement>('[data-action="back"]')!.click();
+    expect(callbacks.onBackToMenu).toHaveBeenCalledOnce();
+    state.mission.screen = 'menu';
+    sync();
+    state.mission.screen = 'briefing';
+    sync('loading');
+    expect(screens.isCutsceneActive()).toBe(true);
+    expect(status.textContent).toContain('Preparando');
+    expect(launch.textContent).toBe('PREPARANDO…');
+    expect(launch.disabled).toBe(true);
+    expect(replay.disabled).toBe(false);
+    sync();
+    expect(status.hidden).toBe(true);
+    expect(launch.textContent).toBe('INICIAR VOO');
+    expect(launch.disabled).toBe(false);
+    expect(callbacks.onLaunch).not.toHaveBeenCalled();
+    root.remove();
+  });
+
+  it.each(['prologue', 'segunda'] as const)('keeps %s preparation independent of plates, skip and defense loading', chapter => {
+    const root = makeRoot();
+    const { callbacks } = makeCallbacks();
+    const screens = new AppScreens(root, callbacks);
+    const state = briefingState('prologue');
+    setChapter(state, chapter);
+    const sync = (worldPreparation?: 'loading' | 'failed', segundaLaunchStatus: 'loading' | 'failed' | 'ready' = 'ready') =>
+      screens.sync(state, null, false, null, null, { worldPreparation, segundaLaunchStatus });
+    sync('loading');
+    root.querySelector('.cutscene-plate.is-active')!.dispatchEvent(new Event('error'));
+    screens.skipCutscene();
+    if (chapter === 'segunda') screens.skipCutscene();
+    const card = root.querySelector<HTMLElement>('[data-role="briefing-card"]')!;
+    const launch = card.querySelector<HTMLButtonElement>('[data-action="launch"]')!;
+    expect(card.hidden).toBe(false);
+    expect(launch.disabled).toBe(true);
+    expect(card.textContent).toContain('Preparando o cenário');
+    const stops = vi.mocked(callbacks.onStopBriefingAudio!).mock.calls.length;
+    launch.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(callbacks.onStopBriefingAudio).toHaveBeenCalledTimes(stops);
+    sync('failed');
+    expect(launch.disabled).toBe(true);
+    expect(card.textContent).toContain('Volte ao menu');
+    expect(card.querySelector<HTMLButtonElement>('[data-action="back"]')!.disabled).toBe(false);
+    if (chapter === 'segunda') {
+      sync(undefined, 'loading');
+      expect(launch.disabled).toBe(true);
+      sync(undefined, 'failed');
+      expect(launch.disabled).toBe(true);
+      expect(card.textContent).toContain('Verifique a conexão');
+      expect(card.querySelector<HTMLButtonElement>('[data-action="retry-assets"]')?.disabled).toBe(false);
+    }
+    sync();
+    expect(callbacks.onLaunch).not.toHaveBeenCalled();
+    expect(launch.disabled).toBe(false);
+    launch.click();
+    expect(callbacks.onLaunch).toHaveBeenCalledOnce();
+    root.remove();
+  });
+
+  it.each(['prologue', 'segunda'] as const)('ignores a press that started before %s was ready', chapter => {
+    const root = makeRoot();
+    const { callbacks } = makeCallbacks();
+    const screens = new AppScreens(root, callbacks);
+    const state = briefingState('prologue');
+    setChapter(state, chapter);
+    screens.sync(state, null, false, null, null, { worldPreparation: 'loading' });
+    screens.skipCutscene();
+    if (chapter === 'segunda') screens.skipCutscene();
+    const launch = root.querySelector<HTMLButtonElement>('[data-role="briefing-card"] [data-action="launch"]')!;
+    const press = () => launch.dispatchEvent(new PointerEvent('pointerdown', { isPrimary: true, bubbles: true }));
+    const release = () => launch.dispatchEvent(new MouseEvent('click', { detail: 1, bubbles: true }));
+    expect(launch.disabled).toBe(true);
+    press();
+    screens.sync(state, null, false, null, null);
+    expect(launch.disabled).toBe(false);
+    release();
+    expect(callbacks.onLaunch).not.toHaveBeenCalled();
+    press();
+    release();
+    expect(callbacks.onLaunch).toHaveBeenCalledOnce();
+    root.remove();
+  });
+
   it('plays Pisa and Ruth, then waits for a fresh launch after both spoken orders', () => {
     const root = makeRoot();
     const { callbacks, played } = makeCallbacks();
@@ -194,6 +301,11 @@ describe('Sprint 2 UI: chapter briefings (briefingScript -> AppScreens DOM)', ()
     expect(launchBtn.hidden).toBe(true);
     screens.tickBriefing(PROLOGUE_BRIEFING_SLIDES[3]!.durationSec);
     expect(launchBtn.hidden).toBe(false);
+    screens.sync(state, null, false, null, null, { worldPreparation: 'loading' });
+    const stops = vi.mocked(callbacks.onStopBriefingAudio!).mock.calls.length;
+    screens.advanceCutscene(true);
+    expect(callbacks.onStopBriefingAudio).toHaveBeenCalledTimes(stops);
+    screens.sync(state, null, false, null, null);
     expect(callbacks.onLaunch).not.toHaveBeenCalled();
     launchBtn.click();
     expect(callbacks.onStopBriefingAudio).toHaveBeenCalled();

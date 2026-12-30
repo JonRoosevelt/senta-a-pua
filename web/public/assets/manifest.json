@@ -66,32 +66,14 @@
         0
       ]
     },
-    "flak88": {
-      "url": "./assets/flak88.glb",
-      "scale": [
-        1,
-        1,
-        1
-      ],
-      "rotationDeg": [
-        0,
-        0,
-        0
-      ]
-    },
-    "suzzara-flak-wreck": {
-      "url": "./assets/suzzara-flak-wreck.glb",
-      "scale": [
-        1,
-        1,
-        1
-      ],
-      "rotationDeg": [
-        0,
-        0,
-        0
-      ]
-    },
+    "flak88": { "url": "./assets/flak88.glb" },
+    "suzzara-flak-wreck": { "url": "./assets/suzzara-flak-wreck.glb" },
+    "suzzara-flak-pit": { "url": "./assets/suzzara-flak-pit.glb" },
+    "piave-flak-tower": { "url": "./assets/piave-flak-tower.glb" },
+    "piave-flak-casemate": { "url": "./assets/piave-flak-casemate.glb" },
+    "pisa-tower": { "url": "./assets/pisa-tower.glb" },
+    "bay": { "url": "./assets/bay.glb" },
+    "ruin": { "url": "./assets/ruin.glb" },
     "hangar01": {
       "url": "./assets/hangar01.glb",
       "scale": [
@@ -172,6 +154,19 @@
     },
     "boxes01": {
       "url": "./assets/boxes01.glb",
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "rotationDeg": [
+        0,
+        0,
+        0
+      ]
+    },
+    "crate": {
+      "url": "./assets/crate.glb",
       "scale": [
         1,
         1,

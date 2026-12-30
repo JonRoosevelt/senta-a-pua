@@ -10,6 +10,7 @@ export const PISA_RUNWAY: FlightRunway = {
 
 const { x, z } = PISA_RUNWAY.center;
 export const PISA_BASE = { x, y: 65, z: z + 1500 };
+export const PISA_TOWER_Z = PISA_BASE.z - 140;
 
 export const PISA_TAKEOFF = {
   pos: { x, y: PISA_RUNWAY.center.y + FLIGHT_CONFIG.wheelHeight, z: z + PISA_RUNWAY.length / 2 - 30 },

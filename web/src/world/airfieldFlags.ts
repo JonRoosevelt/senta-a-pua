@@ -1,3 +1,4 @@
+import { paintSurface } from '../render/assetRecovery.ts';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { applyValleyMist } from './valleyMist.ts';
@@ -32,36 +33,12 @@ const FLAG_TEXTURE_URLS: Readonly<Record<FlagKind, string>> = {
 
 const EMBLEM_SENTA_A_PUA_URL = './emblems/emblem_senta_a_pua.png';
 
-const textureCache = new Map<string, THREE.Texture>();
-
-function createSolidFallbackTexture(hex: number): THREE.DataTexture {
-  const c = new THREE.Color(hex);
-  const data = new Uint8Array([
-    Math.round(c.r * 255),
-    Math.round(c.g * 255),
-    Math.round(c.b * 255),
-    255,
-  ]);
-  const tex = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.needsUpdate = true;
-  return tex;
-}
-
-function loadEmblemTexture(url: string, fallbackHex: number): THREE.Texture {
-  const cached = textureCache.get(url);
-  if (cached) return cached;
-  if (typeof document === 'undefined' || typeof Image === 'undefined') {
-    const fallback = createSolidFallbackTexture(fallbackHex);
-    textureCache.set(url, fallback);
-    return fallback;
-  }
-  const loader = new THREE.TextureLoader();
-  const tex = loader.load(url);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
-  textureCache.set(url, tex);
-  return tex;
+function paintEmblem(material: THREE.MeshStandardMaterial, url: string) {
+  if (typeof Image === 'undefined') return;
+  paintSurface(material, url, map => {
+    map.anisotropy = 4;
+    material.color.setHex(0xffffff);
+  });
 }
 
 function normalizeColoredGeometry(geo: THREE.BufferGeometry, hex: number): THREE.BufferGeometry {
@@ -109,14 +86,14 @@ export function createWavingFlagMesh(spec: FlagpoleSpec): THREE.Mesh {
   geo.translate(1.2, 0, 0);
 
   const fallbackHex = spec.flag === 'brazil_1944' ? 0x1b7a3d : 0x243b6b;
-  const map = loadEmblemTexture(FLAG_TEXTURE_URLS[spec.flag], fallbackHex);
   const mat = new THREE.MeshStandardMaterial({
-    map,
+    color: fallbackHex,
     roughness: 0.88,
     metalness: 0.0,
     side: THREE.DoubleSide,
   });
 
+  paintEmblem(mat, FLAG_TEXTURE_URLS[spec.flag]);
   const prevKey = mat.customProgramCacheKey;
   mat.customProgramCacheKey = () => {
     const base = typeof prevKey === 'function' ? prevKey.call(mat) : '';
@@ -236,14 +213,14 @@ export function createSentaAPuaPlaque(options: PlaqueOptions): THREE.Group {
   frameMesh.receiveShadow = true;
   group.add(frameMesh);
 
-  const emblemTex = loadEmblemTexture(EMBLEM_SENTA_A_PUA_URL, 0x1b5e20);
   const emblemMat = new THREE.MeshStandardMaterial({
-    map: emblemTex,
+    color: 0x1b5e20,
     transparent: true,
     alphaTest: 0.15,
     roughness: 0.85,
     metalness: 0.0,
   });
+  paintEmblem(emblemMat, EMBLEM_SENTA_A_PUA_URL);
   applyValleyMist(emblemMat);
   const faceGeo = new THREE.PlaneGeometry(3.2, 3.2);
   const faceMesh = new THREE.Mesh(faceGeo, emblemMat);

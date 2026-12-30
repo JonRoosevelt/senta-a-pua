@@ -15,7 +15,7 @@ import {
 import { CANOPY_OIL_DURATION_SEC, CanopyOilVfx } from '../src/world/canopyOilVfx.ts';
 import { ChaseCameraController } from '../src/render/camera.ts';
 import * as landscape from '../src/world/landscape.ts';
-import { createPrologueWorld } from '../src/world/prologueWorld.ts';
+import { createPrologueWorld, marchTips } from '../src/world/prologueWorld.ts';
 import { FLIGHT_CONFIG } from '../src/flight/config.ts';
 import { SUFFOLK_RETURN } from '../src/mission/campaignRunways.ts';
 import { PROLOGUE_CONFIG } from '../src/mission/prologueConfig.ts';
@@ -72,6 +72,7 @@ function parseGlbTriangleCount(relAssetName: string): number {
       }
     }
   }
+  expect(tris, relAssetName).toBeGreaterThan(0);
   return tris;
 }
 
@@ -219,21 +220,62 @@ describe('Sprint 2 — 3-theatre worlds, atmosphere curves, procedural invariant
       const pos = mesh.geometry.getAttribute('position');
       const color = mesh.geometry.getAttribute('color');
       const feet: number[] = [];
-      let foliage = 0;
+      const foliage = species === 'broadleaf' ? marchTips.length * 60 : 0;
+      const olives = new Set<number>();
       for (let i = 0; i < pos.count; i++) {
         if (pos.getY(i) <= 0) feet.push(i);
         if (species === 'dune-grass') continue;
         if (color.getY(i) > color.getX(i)) {
           expect(pos.getY(i)).toBeGreaterThan(2);
-          foliage++;
+        }
+        if (i >= pos.count - foliage) {
+          expect(pos.getY(i)).toBeGreaterThan(2);
+          olives.add(new THREE.Color().fromBufferAttribute(color, i).getHex());
         }
         if (pos.getY(i) < 0.6 && Math.hypot(pos.getX(i), pos.getZ(i)) > 1.3) {
           expect(pos.getY(i)).toBeLessThan(0);
         }
       }
       if (species === 'broadleaf') {
-        expect(foliage).toBeGreaterThan(0);
-        expect(foliage).toBeLessThan(pos.count * 0.15);
+        expect(olives).toEqual(new Set([0x747d34, 0x929239]));
+        expect(marchTips).toHaveLength(10);
+        const pointAt = (i: number) => new THREE.Vector3().fromBufferAttribute(pos, i);
+        const wood = new Set(Array.from({ length: pos.count - foliage }, (_, i) => pointAt(i).toArray().join()));
+        for (const [k, tip] of marchTips.entries()) {
+          expect(wood.has(tip.join())).toBe(true);
+          const anchor = new THREE.Vector3(...tip), bounds = new THREE.Box3();
+          const start = pos.count - foliage + k * 60;
+          for (let i = start; i < start + 60; i += 3) {
+            const face = new THREE.Triangle(pointAt(i), pointAt(i + 1), pointAt(i + 2));
+            expect(face.getPlane(new THREE.Plane()).distanceToPoint(anchor)).toBeLessThan(0);
+            bounds.expandByPoint(face.a).expandByPoint(face.b).expandByPoint(face.c);
+          }
+          expect(bounds.max.y - bounds.min.y).toBeGreaterThan(0.69);
+          expect(bounds.max.y - bounds.min.y).toBeLessThan(1.25);
+        }
+      }
+      if (species !== 'dune-grass') {
+        const bytes = new Uint8Array(readFileSync('public/assets/wave25/' + species + '.glb'));
+        const original = (await loader.parseAsync(bytes.buffer, '')).scene.children[0] as THREE.Mesh;
+        const raw = original.geometry;
+        expect(raw.index).toBeNull();
+        const uv = raw.getAttribute('uv'), tint = raw.getAttribute('color'), xyz = raw.getAttribute('position');
+        expect(uv.normalized).toBe(true);
+        const kept: number[] = [];
+        let upperCuts = 0;
+        for (let i = 0; i < xyz.count; i += 3) {
+          const filler = Math.floor(uv.getY(i) * 4) === 0 && Math.floor(uv.getX(i) * 4) === 2;
+          if (tint.getY(i) > tint.getX(i) && (species === 'broadleaf' || xyz.getY(i) < 2 || filler)) {
+            if (xyz.getY(i) >= 2) upperCuts++;
+            continue;
+          }
+          for (let j = i; j < i + 3; j++) kept.push(uv.getX(j), uv.getY(j));
+        }
+        expect(upperCuts).toBeGreaterThan(0);
+        if (species === 'broadleaf') kept.push(...Array(2 * foliage).fill(0.875));
+        const retained = mesh.geometry.getAttribute('uv');
+        expect(retained.count).toBe(pos.count);
+        expect(retained.array).toEqual(new Float32Array(kept));
       }
       expect(feet.length).toBeGreaterThan(0);
       let clearance = -Infinity;
@@ -638,18 +680,19 @@ describe('Sprint 2 — 3-theatre worlds, atmosphere curves, procedural invariant
     expect(suf.isGunneryTargetDestroyed('gun_3')).toBe(false);
   });
 
-  it('keeps Suzzara damage and resets across a late supply truck load', async () => {
+  it.each(['early kill', 'reset during load', 'offline'])('keeps Suzzara truck state through %s', async mode => {
     const loader = new AssetLoader();
     const batches = vi.spyOn(loader, 'loadInstancedAsset').mockResolvedValue(null);
-    const model = readGlb('piave-truck.glb');
-    const position = model.accessors![model.meshes![0]!.primitives[0]!.attributes!.POSITION!]!;
-    const box = new THREE.Box3(new THREE.Vector3().fromArray(position.min!), new THREE.Vector3().fromArray(position.max!));
-    const size = box.getSize(new THREE.Vector3());
-    const center = box.getCenter(new THREE.Vector3());
-    const geometry = new THREE.BoxGeometry(size.x, size.y, size.z).translate(center.x, center.y, center.z);
-    const truck = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial());
-    vi.spyOn(loader, 'loadAssetOrProxy').mockImplementation(async (id, proxy) =>
-      id === 'piave-truck' ? { source: 'glb', object: new THREE.Group().add(truck) }
+    const bytes = readFileSync('public/assets/piave-truck.glb');
+    const gltf = new GLTFLoader().register(() => ({
+      name: 'placeholder-textures',
+      async loadTexture() { return new THREE.Texture(); },
+    }));
+    const { scene } = await gltf.parseAsync(new Uint8Array(bytes).buffer, '');
+    const source = scene.getObjectByProperty('isMesh', true) as THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
+    const color = source.material.color.clone();
+    const load = vi.spyOn(loader, 'loadAssetOrProxy').mockImplementation(async (id, proxy) =>
+      id === 'piave-truck' && mode !== 'offline' ? { source: 'glb', object: scene }
         : { source: 'proxy', object: proxy() });
     const world = createPrologueWorld(loader);
     function checkTrucks() {
@@ -668,27 +711,46 @@ describe('Sprint 2 — 3-theatre worlds, atmosphere curves, procedural invariant
       }
     }
     checkTrucks();
+    const first = world.group.getObjectByName('pro_truck_1_wrecked') as THREE.Mesh;
+    const fallback = first.geometry;
+    const retired = vi.spyOn(fallback, 'dispose');
     world.setTargetDestroyed('pro_truck_1');
+    expect(first.visible).toBe(true);
+    if (mode === 'reset during load') world.resetBlast();
     await Promise.resolve();
+    expect(load.mock.calls.filter(([id]) => id === 'piave-truck')).toHaveLength(1);
+    expect(retired).toHaveBeenCalledTimes(mode === 'offline' ? 0 : 1);
     checkTrucks();
     expect(batches.mock.calls.slice(-2).map(([id, sites]) => [id, sites.length]))
       .toEqual([['segunda-house', 20], ['winter-farmhouse-lod', 10]]);
-    for (const { id } of PROLOGUE_LAYOUT.truckPositions) {
-      const live = world.group.getObjectByName(id + '_intact') as THREE.Mesh;
-      const wreck = world.group.getObjectByName(id + '_wrecked') as THREE.Mesh;
-      expect(live.visible).toBe(id !== 'pro_truck_1');
+    for (const { id, yaw } of PROLOGUE_LAYOUT.truckPositions) {
+      const live = world.group.getObjectByName(id + '_intact') as typeof source;
+      const wreck = world.group.getObjectByName(id + '_wrecked') as typeof source;
+      expect(live.visible).toBe(mode === 'reset during load' || id !== 'pro_truck_1');
       expect(wreck.visible).toBe(!live.visible);
-      expect(wreck.geometry).toBe(live.geometry);
-      live.geometry.computeBoundingBox();
-      const bounds = live.geometry.boundingBox!;
-      expect(bounds.min.y).toBeCloseTo(0);
-      expect(bounds.min.z + bounds.max.z).toBeCloseTo(0);
-      expect(bounds.max.z - bounds.min.z).toBeCloseTo(6.05);
-      expect(wreck.material).not.toBe(live.material);
-      expect(wreck.scale.y).toBeLessThan(live.scale.y);
+      expect(wreck.rotation.toArray()).toEqual([0.08, yaw + 0.14, 0.12, 'XYZ']);
       expect(live.castShadow && live.receiveShadow && wreck.castShadow && wreck.receiveShadow).toBe(true);
       world.setTargetDestroyed(id);
-      expect(wreck.visible).toBe(true);
+      world.setTargetDestroyed(id);
+      expect(wreck.visible && !live.visible).toBe(true);
+      if (mode === 'offline') {
+        expect(wreck.geometry).toBe(fallback);
+        expect(wreck.geometry).not.toBe(live.geometry);
+        expect(wreck.scale).toEqual(live.scale);
+        expect(wreck.position).toEqual(live.position);
+      } else {
+        expect(wreck.geometry).toBe(live.geometry);
+        expect(live.geometry.boundingBox!.min.y).toBeCloseTo(0);
+        expect(wreck.material).not.toBe(live.material);
+        expect(wreck.material.map).toBe(source.material.map);
+        expect(live.material.map).toBe(source.material.map);
+        expect(wreck.material.color.getHex()).toBe(0x483a32);
+        expect(wreck.material.roughness).toBe(1);
+        expect(live.material.color).toEqual(color);
+        expect(source.material.color).toEqual(color);
+        expect(wreck.scale.y).toBeCloseTo(live.scale.y * 0.62);
+        expect(wreck.position.y).toBeCloseTo(live.position.y - 0.18);
+      }
       world.setTargetDestroyed(id, false);
       expect(live.visible && !wreck.visible).toBe(true);
     }
@@ -788,16 +850,59 @@ describe('Sprint 2 — 3-theatre worlds, atmosphere curves, procedural invariant
     }
   });
 
-  it('verifies binary GLB triangle counts keep Prologue and Suffolk well below 1.30M tris', () => {
+  it('budgets Prologue and the loaded Suffolk approach with all five plant batches', async () => {
     const pro = createPrologueWorld();
-    const suf = createSuffolkWorld();
+    const assets = new AssetLoader();
+    vi.spyOn(assets, 'loadInstancedAsset').mockResolvedValue(null);
+    vi.spyOn(assets, 'loadAssetOrProxy').mockResolvedValue({ source: 'proxy', object: new THREE.Group() });
+    const loader = new GLTFLoader();
+    const load = vi.spyOn(GLTFLoader.prototype, 'loadAsync').mockImplementation(url =>
+      loader.parseAsync(new Uint8Array(readFileSync(new URL(url))).buffer, ''));
+    vi.stubGlobal('document', {
+      baseURI: new URL('../public/', import.meta.url).href,
+      createElement: () => ({ getContext: () => null }),
+    });
+    let suf;
+    try {
+      suf = createSuffolkWorld(assets);
+      await Promise.all(load.mock.results.map(result => result.value));
+    } finally {
+      vi.unstubAllGlobals();
+      load.mockRestore();
+      assets.dispose();
+    }
+    const counts = { 'dune-grass': 3875, 'low-shrub': 843, 'coastal-canopy': 1210,
+      'coastal-pine-spread': 267, 'coastal-pine-upright': 432 };
+    let loaded = 0;
+    for (const [id, count] of Object.entries(counts)) {
+      const mesh = suf.group.getObjectByName('grove-' + id) as THREE.InstancedMesh;
+      expect(mesh.count, id).toBe(count);
+      expect(geometryTriCount(mesh.geometry)).toBe(parseGlbTriangleCount('wave25/' + id + '.glb'));
+      loaded += mesh.count * geometryTriCount(mesh.geometry);
+    }
+    expect(loaded).toBeLessThanOrEqual(1_183_633);
+    const grass = suf.group.getObjectByName('grove-dune-grass') as THREE.InstancedMesh;
+    const tint = new THREE.Color(), pose = new THREE.Matrix4();
+    let clearing = 0;
+    for (let i = 0; i < grass.count; i++) {
+      grass.getColorAt(i, tint);
+      if (tint.r <= 7) continue;
+      clearing++;
+      grass.getMatrixAt(i, pose);
+      const x = pose.elements[12], z = pose.elements[14], r = pose.elements[5] * 0.56;
+      const foundation = Math.min(sampleSuffolkVisualY(x, z), sampleSuffolkVisualY(x - r, z - r),
+        sampleSuffolkVisualY(x - r, z + r), sampleSuffolkVisualY(x + r, z - r), sampleSuffolkVisualY(x + r, z + r));
+      expect(pose.elements[13]).toBeCloseTo(foundation - 0.08, 3);
+    }
+    expect(clearing).toBe(3084);
 
     const p47Tris = parseGlbTriangleCount('p47.glb');
     const prologueGlbTris =
       p47Tris * 3 +
-      parseGlbTriangleCount('hangar01.glb') * 1 +
+      Math.max(parseGlbTriangleCount('hangar01.glb') + parseGlbTriangleCount('bay.glb'), parseGlbTriangleCount('ruin.glb')) +
       parseGlbTriangleCount('ammo_depot.glb') * 3 +
       parseGlbTriangleCount('bunker.glb') * 3 +
+      parseGlbTriangleCount('suzzara-flak-pit.glb') * PROLOGUE_LAYOUT.flakPositions.length +
       Math.max(parseGlbTriangleCount('flak88.glb'), parseGlbTriangleCount('suzzara-flak-wreck.glb')) * PROLOGUE_LAYOUT.flakPositions.length +
       parseGlbTriangleCount('wave25/broadleaf.glb') * (pro.ecologicalCounts.orchardTrees + pro.ecologicalCounts.roadsideTrees) +
       parseGlbTriangleCount('wave25/dune-grass.glb') * pro.ecologicalCounts.reedClumps +
@@ -807,6 +912,7 @@ describe('Sprint 2 — 3-theatre worlds, atmosphere curves, procedural invariant
       parseGlbTriangleCount('barrel01.glb') * 12 +
       parseGlbTriangleCount('boxes01.glb') * 10 +
       parseGlbTriangleCount('barricade01.glb') * 7 +
+      parseGlbTriangleCount('crate.glb') * 12 +
       parseGlbTriangleCount('piave-truck.glb') * PROLOGUE_LAYOUT.truckPositions.length +
       parseGlbTriangleCount('segunda-house.glb') * pro.ecologicalCounts.hamletHouses +
       parseGlbTriangleCount('winter-farmhouse-lod.glb') * pro.ecologicalCounts.slopeFarmhouses;
@@ -820,10 +926,21 @@ describe('Sprint 2 — 3-theatre worlds, atmosphere curves, procedural invariant
       parseGlbTriangleCount('boxes01.glb') * 10;
 
     const prologueTotalTris = prologueGlbTris + groupProceduralTris(pro.group);
+    const camera = new ChaseCameraController(844 / 390).camera;
+    camera.position.set(76, 25, 960);
+    camera.lookAt(76, -12, 1170);
+    camera.updateMatrixWorld();
+    const view = new THREE.Frustum().setFromProjectionMatrix(
+      new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    for (const update of suf.sceneryBatches) update(view, null);
+    expect(grass.count).toBeGreaterThan(0);
+    expect(grass.count).toBeLessThan(counts['dune-grass']);
     const suffolkTotalTris = suffolkGlbTris + groupProceduralTris(suf.group);
 
-    expect(prologueGlbTris).toBeGreaterThan(400_000);
-    expect(suffolkGlbTris).toBeGreaterThan(150_000);
+    expect(pro.ecologicalCounts.orchardTrees + pro.ecologicalCounts.roadsideTrees).toBe(67);
+    expect(pro.ecologicalCounts.bankTrees + pro.ecologicalCounts.pitPoplars).toBe(33);
+    expect(pro.ecologicalCounts.reedClumps).toBe(31);
+    expect(pro.ecologicalCounts.shrubs).toBe(456);
     expect(prologueTotalTris).toBeLessThan(1_300_000);
     expect(suffolkTotalTris).toBeLessThan(1_300_000);
   });
@@ -837,10 +954,13 @@ describe('Sprint 2 — 3-theatre worlds, atmosphere curves, procedural invariant
     const clouds = new THREE.Texture();
     const peaks = new THREE.Texture();
     let finish!: (texture: THREE.Texture) => void;
-    const load = vi.spyOn(THREE.TextureLoader.prototype, 'loadAsync')
+    const load = vi.fn<(url: string) => Promise<THREE.Texture>>()
       .mockRejectedValueOnce(new Error('offline'))
+      .mockRejectedValueOnce(new Error('still offline'))
       .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
       .mockResolvedValueOnce(clouds);
+    const textures = vi.spyOn(THREE.TextureLoader.prototype, 'loadAsync').mockImplementation(url =>
+      url.includes('/wave25-sky/') ? load(url) : Promise.resolve(new THREE.Texture()));
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const sync = () => {
       vi.stubGlobal('document', { baseURI: 'https://example.test/' });
@@ -858,9 +978,20 @@ describe('Sprint 2 — 3-theatre worlds, atmosphere curves, procedural invariant
       sync();
       await vi.waitFor(() => expect(warn).toHaveBeenCalledWith('Using gradient sky', expect.any(Error)));
       expect(dome.material).toBe(gradient);
+      expect(world.failedPanorama).toBe('piave-dolomites.png');
+      vi.stubGlobal('document', { baseURI: 'https://example.test/' });
+      try {
+        world.retryAssets();
+        world.retryAssets();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+      await vi.waitFor(() => expect(world.failedPanorama).toBe('piave-dolomites.png'));
+      expect(load).toHaveBeenCalledTimes(2);
       world.setTheatre('piave');
+      expect(world.failedPanorama).toBeUndefined();
       sync();
-      expect(load.mock.calls[1]?.[0]).toMatch(/piave-dolomites\.png$/);
+      expect(load.mock.calls[2]?.[0]).toMatch(/piave-dolomites\.png$/);
       world.setTheatre('suffolk');
       sync();
       const uniforms = world['paintedSky'].uniforms;
@@ -881,9 +1012,9 @@ describe('Sprint 2 — 3-theatre worlds, atmosphere curves, procedural invariant
       const terrain = world.scene.getObjectByName('po_valley_terrain') as THREE.Mesh;
       expect(terrain.renderOrder).toBeGreaterThan(dome.renderOrder);
       expect((terrain.material as THREE.Material).blending).toBe(THREE.CustomBlending);
-      expect(load).toHaveBeenCalledTimes(3);
+      expect(load).toHaveBeenCalledTimes(4);
     } finally {
-      load.mockRestore();
+      textures.mockRestore();
       warn.mockRestore();
     }
   });

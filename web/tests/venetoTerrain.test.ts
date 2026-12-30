@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { describe, expect, it, vi } from 'vitest';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { TARGETS_CONFIG } from '../src/combat/config.ts';
-import { railXAtZ, railYAtZ } from '../src/combat/railPath.ts';
+import { railXAtZ, railYAtZ, SOUTH_GRADE_Z } from '../src/combat/railPath.ts';
 import { WORLD_CONFIG } from '../src/core/config.ts';
 import { createAutumnFoliage } from '../src/world/airfieldProps.ts';
 import { createCountryside } from '../src/world/countryside.ts';
@@ -56,9 +56,54 @@ describe('Wave 10 Veneto terrain relief, clearance & draw-call budgets', () => {
       const ry = railYAtZ(z, rx);
       const ground = samplePoValleyHeight(rx, z);
       expect(ground).toBeLessThan(ry);
-      if (z < 1900 || z > 3250) {
-        expect(Math.abs(ground - (ry - (z < 1900 ? 0.8 : 1.1)))).toBeLessThan(1.5);
+      if (z < SOUTH_GRADE_Z || z > 3250) {
+        expect(Math.abs(ground - (ry - (z < SOUTH_GRADE_Z ? 0.8 : 1.1)))).toBeLessThan(1.5);
       }
+    }
+  });
+
+  it('keeps the farm crossing level and eases the bend before the causeway', () => {
+    const surface = (z: number) => railSurfaceYAtZ(z, railYAtZ(z, railXAtZ(z)));
+    expect(railXAtZ(1736)).toBeCloseTo(-15.577, 3);
+    expect(surface(1736)).toBeCloseTo(0.8, 5);
+    expect(surface(1867)).toBeCloseTo(7.98, 5);
+    expect(railXAtZ(1974)).toBe(80);
+    expect(surface(1974)).toBeCloseTo(15.16, 5);
+    for (let z = 1760; z <= 1974; z++) {
+      const rise = surface(z) - surface(z - 1);
+      expect(rise).toBeGreaterThanOrEqual(0);
+      expect(rise).toBeLessThan(0.135);
+      const turn = railXAtZ(z + 1) - 2 * railXAtZ(z) + railXAtZ(z - 1);
+      const slope = (railXAtZ(z + 1) - railXAtZ(z - 1)) / 2;
+      expect(Math.abs(turn) / (1 + slope * slope) ** 1.5).toBeLessThan(0.0051);
+    }
+  });
+
+  it('grades both farm approaches above ballast and below the exposed rail heads', () => {
+    const road = createWindingRoads();
+    const railway = createEndlessRailway();
+    const fill = railway.getObjectByName('railway_embankment')!;
+    const rails = railway.getObjectByName('railway_steel_rails')!;
+    const ray = new THREE.Raycaster(new THREE.Vector3(), new THREE.Vector3(0, -1, 0));
+    for (const lane of [-3, 0, 3]) for (const side of [-1, 1]) {
+      let previous = 0.75;
+      let steel = 0;
+      for (let i = 0; i <= 80; i++) {
+        const x = railXAtZ(1736.09 + lane) + side * i * 0.25;
+        const z = 1735 + (40 - x) / 51 + lane;
+        ray.ray.origin.set(x, 5, z);
+        const y = ray.intersectObject(road)[0]!.point.y;
+        expect(Math.abs(y - previous)).toBeLessThan(0.04);
+        expect(y).toBeGreaterThan(ray.intersectObject(fill)[0]?.point.y ?? 0);
+        const head = ray.intersectObject(rails)[0];
+        if (head) {
+          steel++;
+          expect(head.point.y - y).toBeCloseTo(0.05, 3);
+        }
+        previous = y;
+      }
+      expect(steel).toBeGreaterThan(0);
+      expect(previous).toBeLessThan(0.6);
     }
   });
 
@@ -71,9 +116,9 @@ describe('Wave 10 Veneto terrain relief, clearance & draw-call budgets', () => {
       ray.ray.origin.set(x, 100, z);
       return ray.intersectObject(mesh)[0]!.point.y;
     };
-    for (let z = 900; z <= 1900; z += 2) {
+    for (let z = 900; z <= 1974; z += 2) {
       const x = railXAtZ(z);
-      const y = railYAtZ(z, x);
+      const y = railSurfaceYAtZ(z, railYAtZ(z, x));
       for (const offset of [-1, 1]) {
         const ground = samplePoValleyVisualY(x + offset, z, true);
         expect(ground, `Track at ${x + offset}, ${z}`).toBeLessThan(y - 0.08);
@@ -224,6 +269,9 @@ describe('Wave 10 Veneto terrain relief, clearance & draw-call budgets', () => {
     const instanced = foliage.children.filter((c) => c instanceof THREE.InstancedMesh);
     expect(instanced.length).toBe(4);
     const poplars = foliage.getObjectByName('grove-poplar') as THREE.InstancedMesh;
+    expect(poplars.count).toBe(58);
+    expect(poplars.geometry).toBe((asset.scene.children[0] as THREE.Mesh).geometry);
+    expect(poplars.geometry.getAttribute('uv').normalized).toBe(true);
     expect(poplars.castShadow).toBe(true);
     expect(poplars.receiveShadow).toBe(true);
 
@@ -281,6 +329,6 @@ describe('Wave 10 Veneto terrain relief, clearance & draw-call budgets', () => {
 
     const countryside = createCountryside();
     const countryMeshes = countryside.children.filter((c) => c instanceof THREE.Mesh);
-    expect(countryMeshes.map(mesh => mesh.name)).toEqual(['countryside_flora_vineyards', 'countryside_road_props']);
+    expect(countryMeshes.map(mesh => mesh.name)).toEqual(['countryside_flora_vineyards', 'countryside_road_props', 'piave_staff_cars']);
   });
 });

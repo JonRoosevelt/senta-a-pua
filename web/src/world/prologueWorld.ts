@@ -1,12 +1,16 @@
+import { crossingMaterial } from './crossings.ts';
+import { suzzaraMasonry } from './suzzaraMasonry.ts';
+import { paintVegetation, plantTile, plantUV } from './vegetation.ts';
+import { finishBuild } from './worldBuild.ts';
 import { PROLOGUE_CONFIG } from '../mission/prologueConfig.ts';
 import { createFlakGunGeometry, createTruckGeometry } from './combatVisuals.ts';
 import { applyGroundDetail } from './groundDetail.ts';
 import { landscapeBatch } from './landscape.ts';
-import { ITALIAN_BUILDINGS } from './poValley.ts';
+import { addSceneryFallback, CRATE_SIZE, ITALIAN_BUILDINGS } from './poValley.ts';
 import { preparePiaveBatch } from './piaveStatic.ts';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import type { AssetLoader, InstancedAssetTransform } from '../render/assetLoader.ts';
+import { retireFallbackObject, setAssetMatrices, type AssetLoader, type InstancedAssetTransform } from '../render/assetLoader.ts';
 import {
   PROLOGUE_LAYOUT,
   PROLOGUE_TERRAIN_SEGMENTS,
@@ -99,10 +103,11 @@ function ditchX(z: number) {
   return 260 + Math.min(0, z - 700) * 0.08 + Math.max(0, z - 2400) * 0.12;
 }
 
-function colorGeo(geo: THREE.BufferGeometry, hex: number): THREE.BufferGeometry {
+function colorGeo(geo: THREE.BufferGeometry, hex: number, tile?: number): THREE.BufferGeometry {
   const out = geo.index ? geo.toNonIndexed() : geo.clone();
   geo.dispose();
-  out.deleteAttribute('uv');
+  if (tile === undefined) out.deleteAttribute('uv');
+  else plantTile(out, tile);
   if (!out.attributes.normal) {
     out.computeVertexNormals();
   }
@@ -135,7 +140,7 @@ function pushColoredBox(
   target.push(colorGeo(box, hex));
 }
 
-const fieldBanks = ([
+export const fieldBanks = ([
   [29, 1119, 175, 1104], [-198, 1108, -90, 1116],
   [55, 1214, 225, 1203], [-207, 1199, -64, 1214],
   [-334, 1304, -188, 1294], [62, 1310, 226, 1302],
@@ -159,11 +164,12 @@ const fieldBanks = ([
   });
 });
 
-function createFieldBanks() {
+export function createFieldBanks(banks = fieldBanks, heightAt = samplePrologueHeight) {
+  const coords: number[] = [];
   const positions: number[] = [], colors: number[] = [], indices: number[] = [];
   const soil = new THREE.Color(0x505825), grass = new THREE.Color(0xa6a54a);
   const color = new THREE.Color();
-  for (const bank of fieldBanks) {
+  for (const bank of banks) {
     for (const [i, { x, z, height, width, crest, scrub, taper }] of bank.entries()) {
       const n = positions.length / 3;
       const sun = scrub ? 0.12 : crest;
@@ -173,7 +179,8 @@ function createFieldBanks() {
       ] as const;
       for (const [j, [offset, scale, light, opacity]] of profile.entries()) {
         const depth = z + offset;
-        positions.push(x, samplePrologueHeight(x, depth) + height * scale + 0.012, depth);
+        coords.push(...plantUV(6, i % 2, 1 - scale));
+        positions.push(x, heightAt(x, depth) + height * scale + 0.012, depth);
         color.copy(soil).lerp(grass, light);
         colors.push(color.r, color.g, color.b, opacity * taper);
         if (i && j) {
@@ -186,9 +193,11 @@ function createFieldBanks() {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 4));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(coords, 2));
   geo.setIndex(indices);
   geo.computeVertexNormals();
   const mat = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, transparent: true, depthWrite: false });
+  paintVegetation(mat);
   applyValleyMist(mat);
   const mesh = new THREE.Mesh(geo, mat);
   mesh.name = 'prologue_field_banks';
@@ -202,7 +211,7 @@ const fieldCorner = (i: number, j: number) => [
   1400 + j * 96 + 12 * Math.sin(i * 2.1 - j * 0.6),
 ] as const;
 
-function createFieldMap(rows: THREE.Matrix4[]): THREE.CanvasTexture | null {
+function* createFieldMap(rows: THREE.Matrix4[]) {
   if (typeof document === 'undefined') return null;
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = FIELD_MAP_SIZE / 2;
@@ -219,6 +228,7 @@ function createFieldMap(rows: THREE.Matrix4[]): THREE.CanvasTexture | null {
   const palette = ['#769348', '#c19e55', '#567b40', '#998749', '#88953f', '#ceaf60'];
   const fringe = seededRand(30446);
   for (let j = -33; j <= 32; j++) {
+    yield;
     for (let i = -18; i <= 17; i++) {
       ctx.save();
       ctx.beginPath();
@@ -340,6 +350,7 @@ function createFieldMap(rows: THREE.Matrix4[]): THREE.CanvasTexture | null {
   ctx.fillRect(189, 1272, 158, 16);
   ctx.fillStyle = 'rgba(74, 61, 33, 0.075)';
   for (let i = 0; i < 52000; i++) {
+    if (i % 2048 === 0) yield;
     ctx.fillRect(fleck() * 4096 - 2048, fleck() * 4096 - 648, 2 + fleck() * 6, 1 + fleck() * 3);
   }
   for (const { elements: e } of rows) {
@@ -358,35 +369,47 @@ function createFieldMap(rows: THREE.Matrix4[]): THREE.CanvasTexture | null {
   return map;
 }
 
-function pruneMarchTree(mesh: THREE.InstancedMesh) {
+export const marchTips = [
+  [2.7565736770629883, 7.849427223205566, 1.497934103012085],
+  [1.5953727960586548, 8.106149673461914, 3.4593677520751953],
+  [-0.166323721408844, 6.696014404296875, 4.099440574645996],
+  [-1.7836086750030518, 5.567780017852783, 3.173666477203369],
+  [-2.7196156978607178, 6.280628681182861, 1.0356595516204834],
+  [-2.6168220043182373, 7.849427223205566, -1.0870972871780396],
+  [-1.5144912004470825, 8.106149673461914, -2.510570526123047],
+  [0.175206258893013, 6.696014404296875, -2.9750912189483643],
+  [1.8788623809814453, 5.567780017852783, -2.3032281398773193],
+  [2.8648569583892822, 6.280628681182861, -0.751610279083252],
+] as const;
+
+export function pruneMarchTree(mesh: THREE.InstancedMesh) {
   const broadleaf = mesh.name === 'grove-broadleaf';
   const pos = mesh.geometry.getAttribute('position');
   const color = mesh.geometry.getAttribute('color');
   const vertices: number[] = [], colors: number[] = [];
-  // The rooted GLBs use flat face colors. Keep the wood and the upper poplar foliage.
+  const uv = mesh.geometry.getAttribute('uv'), coords: number[] = [];
   for (let i = 0; i < pos.count; i += 3) {
-    if (color.getY(i) > color.getX(i) && (broadleaf || pos.getY(i) < 2)) continue;
+    const filler = uv.getX(i) > 0.5 && uv.getX(i) < 0.75 && uv.getY(i) < 0.25;
+    if (color.getY(i) > color.getX(i) && (broadleaf || pos.getY(i) < 2 || filler)) continue;
     for (let j = i; j < i + 3; j++) {
       const x = pos.getX(j), y = pos.getY(j), z = pos.getZ(j);
       const sink = y < 0.6 ? Math.max(0, Math.hypot(x, z) - 0.38) * 0.55 : 0;
       vertices.push(x, y - sink, z);
+      coords.push(uv.getX(j), uv.getY(j));
       colors.push(color.getX(j), color.getY(j), color.getZ(j));
     }
   }
   if (broadleaf) {
-    // Local fork tips on the rooted broadleaf, with gaps on the outer limbs.
-    const tips = [[-1.87, 8.51, -2.45], [-1.61, 7.58, 0.13], [-1.35, 6.8, 1.9],
-      [-0.88, 6.44, 4.1], [-0.74, 6.96, 2.54], [-0.12, 7.75, -2.33],
-      [0.18, 7.49, -3.43], [0.37, 7.06, 2.21], [1.21, 6.94, 3.6], [1.86, 7.11, -0.23]] as const;
     const rand = seededRand(30445);
-    for (const [x, y, z] of tips) {
-      const r = 0.52 + rand() * 0.45;
+    for (const [x, y, z] of marchTips) {
+      const r = (0.52 + rand() * 0.45) * 0.5;
       const shoot = new THREE.IcosahedronGeometry(r).scale(1, 1.45, 0.85)
         .rotateZ(rand() - 0.5).rotateY(rand() * 6).translate(x, y + r * 0.35, z);
       const leaf = new THREE.Color(rand() < 0.5 ? 0x929239 : 0x747d34);
       const points = shoot.getAttribute('position');
       for (let i = 0; i < points.count; i++) {
         vertices.push(points.getX(i), points.getY(i), points.getZ(i));
+        coords.push(0.875, 0.875);
         colors.push(leaf.r, leaf.g, leaf.b);
       }
       shoot.dispose();
@@ -395,8 +418,23 @@ function pruneMarchTree(mesh: THREE.InstancedMesh) {
   mesh.geometry = new THREE.BufferGeometry();
   mesh.geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
   mesh.geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  mesh.geometry.setAttribute('uv', new THREE.Float32BufferAttribute(coords, 2));
   mesh.geometry.computeVertexNormals();
+  mesh.geometry.computeBoundingBox();
   mesh.computeBoundingSphere();
+}
+
+export function fieldRowTree(count: number) {
+  const parts = [colorGeo(new THREE.CylinderGeometry(0.32, 0.55, 5, 5).translate(0, 2.5, 0), 0x594831, 0)];
+  for (const [x, y, z, r, color] of [[0, 6, 0, 3.8, 0x81843b], [-2, 5, 1, 2.7, 0x696e39], [2, 5, -1, 2.5, 0x969044]] as const) {
+    parts.push(colorGeo(new THREE.IcosahedronGeometry(r).translate(x, y, z), color, 11));
+  }
+  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true });
+  applyValleyMist(mat);
+  paintVegetation(mat);
+  const rows = new THREE.InstancedMesh(mergeGeometries(parts), mat, count);
+  for (const part of parts) part.dispose();
+  return rows;
 }
 
 function dressPlain(group: THREE.Group, road: readonly RoadWaypoint[], batches: PrologueWorld['sceneryBatches']) {
@@ -533,14 +571,7 @@ function dressPlain(group: THREE.Group, road: readonly RoadWaypoint[], batches: 
     }
   }
   load();
-  const parts = [colorGeo(new THREE.CylinderGeometry(0.32, 0.55, 5, 5).translate(0, 2.5, 0), 0x594831)];
-  for (const [x, y, z, r, color] of [[0, 6, 0, 3.8, 0x81843b], [-2, 5, 1, 2.7, 0x696e39], [2, 5, -1, 2.5, 0x969044]] as const) {
-    parts.push(colorGeo(new THREE.IcosahedronGeometry(r).translate(x, y, z), color));
-  }
-  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true });
-  applyValleyMist(mat);
-  const rows = new THREE.InstancedMesh(mergeGeometries(parts), mat, trees.length);
-  for (const part of parts) part.dispose();
+  const rows = fieldRowTree(trees.length);
   rows.name = 'prologue_field_rows';
   trees.forEach((matrix, i) => {
     rows.setMatrixAt(i, matrix);
@@ -551,7 +582,7 @@ function dressPlain(group: THREE.Group, road: readonly RoadWaypoint[], batches: 
     totalTrees: trees.length + roadsideTrees + orchardTrees + poplars.length + bankTrees } };
 }
 
-function createPrologueTerrain(rows: THREE.Matrix4[]): THREE.Mesh {
+function* createPrologueTerrain(rows: THREE.Matrix4[]) {
   // Keep the flight grid intact. Coarse outer rows carry the plain past the fog limit.
   const half = PROLOGUE_TERRAIN_SEGMENTS / 2;
   const segments = PROLOGUE_TERRAIN_SEGMENTS + 16;
@@ -568,6 +599,7 @@ function createPrologueTerrain(rows: THREE.Matrix4[]): THREE.Mesh {
   const tmp = new THREE.Color();
 
   for (let i = 0; i < pos.count; i += 1) {
+    if (i % 4096 === 0) yield;
     const x = coord(i % (segments + 1) - segments / 2);
     const dz = coord(Math.floor(i / (segments + 1)) - segments / 2);
     const z = dz + PROLOGUE_TERRAIN_Z_OFFSET;
@@ -584,12 +616,13 @@ function createPrologueTerrain(rows: THREE.Matrix4[]): THREE.Mesh {
     tmp.toArray(colors, i * 3);
   }
 
+  yield;
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geo.computeVertexNormals();
 
   const mat = new THREE.MeshStandardMaterial({
     vertexColors: true,
-    map: createFieldMap(rows),
+    map: yield* createFieldMap(rows),
     roughness: 0.94,
     metalness: 0.0,
     flatShading: true,
@@ -769,56 +802,18 @@ function buildPrologueRoadNetwork(group: THREE.Group, batches: PrologueWorld['sc
   return { mesh, segmentCount, counts, trees };
 }
 
-function createCompoundPerimeterWall(): THREE.Mesh {
-  const parts: THREE.BufferGeometry[] = [];
-  const wallColor = 0xb29f80;
-  const sandbagColor = 0x9b866c;
-  const postColor = 0x847154;
-
-  // South wall split for the compound entrance gate at x in [-22, 22].
-  pushColoredBox(parts, 122, 2.8, 1.6, -83, 1.4, 1692, wallColor);
-  pushColoredBox(parts, 122, 2.8, 1.6, 83, 1.4, 1692, wallColor);
-  pushColoredBox(parts, 288, 2.8, 1.6, 0, 1.4, 2028, wallColor);
-  pushColoredBox(parts, 1.6, 2.8, 144, -144, 1.4, 1764, wallColor);
-  pushColoredBox(parts, 1.6, 2.8, 166, -144, 1.4, 1945, wallColor);
-  const deck = samplePrologueHeight(260, 1280);
-  pushColoredBox(parts, 32, 1.4, 16, 260, deck + 0.45, 1280, 0xbba47b);
-  for (const side of [-1, 1]) {
-    pushColoredBox(parts, 26, 0.76, 1.4, 260, deck + 1.6, 1280 + side * 8, 0xe7d1a5);
-    pushColoredBox(parts, 11, 1.32, 0.5, 260, deck + 0.57, 1280 + side * 8.15, 0x192329);
-  }
-  pushColoredBox(parts, 1.6, 2.8, 336, 144, 1.4, 1860, wallColor);
-
+function createCompoundPerimeterWall(crates: InstancedAssetTransform[]): THREE.Mesh {
+  const parts = suzzaraMasonry(samplePrologueHeight(260, 1280));
   for (const side of [-1, 1]) {
     for (const x of [74, 112]) {
-      pushColoredBox(parts, 13, 1.1, 6, side * x, 0.55, 1871, 0x766751);
       for (let i = 0; i < 3; i++) {
         const height = 1.5 + (i % 2) * 1.3;
-        pushColoredBox(parts, 2.8, height, 3.2, side * (x - 4 + i * 3.1), 1.1 + height / 2, 1871, 0x927146);
+        crates.push({
+          pos: { x: side * (x - 4 + i * 3.1), y: 1.1, z: 1871 },
+          rotY: 0,
+          scale: { x: 2.8 / CRATE_SIZE.x, y: height / CRATE_SIZE.y, z: 3.2 / CRATE_SIZE.z },
+        });
       }
-    }
-  }
-
-  for (const [cx, cz] of [
-    [-144, 1692],
-    [144, 1692],
-    [-144, 2028],
-    [144, 2028],
-    [-23, 1692],
-    [23, 1692],
-  ] as const) {
-    pushColoredBox(parts, 4.2, 4.4, 4.2, cx, 2.2, cz, postColor);
-    pushColoredBox(parts, 4.8, 0.5, 4.8, cx, 4.5, cz, wallColor);
-  }
-
-  for (const flak of PROLOGUE_LAYOUT.flakPositions) {
-    const segs = 10;
-    const rad = 10;
-    for (let i = 0; i < segs; i += 1) {
-      const a = (i / segs) * Math.PI * 2;
-      const sx = flak.x + Math.cos(a) * rad;
-      const sz = flak.z + Math.sin(a) * rad;
-      pushColoredBox(parts, 4.8, 1.25, 1.7, sx, 0.62, sz, sandbagColor, -a + Math.PI / 2);
     }
   }
 
@@ -827,12 +822,8 @@ function createCompoundPerimeterWall(): THREE.Mesh {
   if (!merged) {
     throw new Error('Failed to merge Prologue compound wall');
   }
-  const mat = new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    roughness: 0.92,
-    metalness: 0.04,
-    flatShading: true,
-  });
+  const mat = crossingMaterial('limestone', undefined, 0xaba38f);
+  mat.metalness = 0.04;
   applyValleyMist(mat);
   const mesh = new THREE.Mesh(merged, mat);
   mesh.name = 'prologue_compound_wall';
@@ -841,7 +832,7 @@ function createCompoundPerimeterWall(): THREE.Mesh {
   return mesh;
 }
 
-function createHangarRuinGroup(): THREE.Group {
+function createHangarRuinGroup() {
   const ruin = new THREE.Group();
   ruin.name = 'prologue_munitions_hangar_ruin';
   const parts: THREE.BufferGeometry[] = [];
@@ -895,9 +886,8 @@ function createHangarRuinGroup(): THREE.Group {
   ember.position.y = 0.42;
   ruin.add(ember);
 
-  ruin.position.set(PROLOGUE_LAYOUT.munitionsHangarPos.x, 0, PROLOGUE_LAYOUT.munitionsHangarPos.z);
   ruin.visible = false;
-  return ruin;
+  return { ruin, mesh, ember };
 }
 
 function createHangarFallbackMesh(): THREE.Mesh {
@@ -919,6 +909,17 @@ function createHangarFallbackMesh(): THREE.Mesh {
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   return mesh;
+}
+
+export function createFlakPitGeometry() {
+  const parts: THREE.BufferGeometry[] = [];
+  for (let i = 0; i < 10; i++) {
+    const a = i * Math.PI / 5;
+    pushColoredBox(parts, 4.8, 1.25, 1.7, Math.cos(a) * 10, 0.62, Math.sin(a) * 10, 0x9b866c, Math.PI / 2 - a);
+  }
+  const geometry = mergeGeometries(parts);
+  for (const part of parts) part.dispose();
+  return geometry;
 }
 
 function createPitScorch(seed: number) {
@@ -979,26 +980,11 @@ function createSupplyTruckMesh() {
   return mesh;
 }
 
-export function createPrologueWorld(assetLoader?: AssetLoader): PrologueWorld {
-  const group = new THREE.Group();
-  const sceneryBatches: PrologueWorld['sceneryBatches'] = [];
-  group.name = 'prologue_world';
-
-  const { mesh: roadMesh, segmentCount: roadSegments, counts, trees } = buildPrologueRoadNetwork(group, sceneryBatches);
-  const terrainMesh = createPrologueTerrain(trees);
-  group.add(terrainMesh, roadMesh, createFieldBanks());
-
-  group.add(createCompoundPerimeterWall());
-
-  const hangarSlot = new THREE.Group();
-  hangarSlot.name = 'prologue_munitions_hangar';
-  hangarSlot.position.set(
-    PROLOGUE_LAYOUT.munitionsHangarPos.x,
-    0.004,
-    PROLOGUE_LAYOUT.munitionsHangarPos.z,
-  );
-  // Keep the entire footprint inside the 22 m bomb radius.
-  hangarSlot.scale.set(1.76, 1.28, 1.6);
+export function createMunitionsHangar(x: number, z: number, load: (id: string) => Promise<THREE.Object3D | null>) {
+  const intact = new THREE.Group();
+  intact.name = 'prologue_munitions_hangar';
+  intact.position.set(x, 0.004, z);
+  intact.scale.set(1.76, 1.28, 1.6);
   const bay: THREE.BufferGeometry[] = [];
   for (const end of [-1, 1]) {
     pushColoredBox(bay, 15, 5.9, 0.5, 0, 2.95, end * 6.43, 0x15191b);
@@ -1010,33 +996,62 @@ export function createPrologueWorld(assetLoader?: AssetLoader): PrologueWorld {
   const facade = new THREE.Mesh(mergeGeometries(bay), new THREE.MeshStandardMaterial({ vertexColors: true }));
   for (const part of bay) part.dispose();
   applyValleyMist(facade.material);
-  hangarSlot.add(facade);
-  const hangarFallback = createHangarFallbackMesh();
-  hangarSlot.add(hangarFallback);
-  group.add(hangarSlot);
+  const hall = createHangarFallbackMesh();
+  intact.add(hall, facade);
+  const { ruin, mesh, ember } = createHangarRuinGroup();
+  ruin.position.set(x, 0, z);
 
-  const hangarRuin = createHangarRuinGroup();
-  group.add(hangarRuin);
-
-  if (assetLoader) {
-    void assetLoader
-      .loadAssetOrProxy('hangar01', () => new THREE.Group())
-      .then((loaded) => {
-        if (loaded.source !== 'glb') return;
-        hangarSlot.remove(hangarFallback);
-        hangarFallback.geometry.dispose();
-        (hangarFallback.material as THREE.Material).dispose();
-        loaded.object.traverse(child => {
+  for (const [id, fallback, parent] of [
+    ['hangar01', hall, intact], ['bay', facade, intact], ['ruin', mesh, ruin],
+  ] as const) {
+    void load(id).then(object => {
+      if (!object) return;
+      if (id === 'hangar01') {
+        object.traverse(child => {
           if (child instanceof THREE.Mesh && child.material instanceof THREE.MeshStandardMaterial) {
             child.material = child.material.clone();
             delete child.material.userData.valleyMistPatched;
             child.material.color.setHex(0x9ca981);
-            applyValleyMist(child.material);
           }
         });
-        hangarSlot.add(loaded.object);
-      });
+      }
+      applyValleyMistToObject(object);
+      retireFallbackObject(fallback);
+      parent.add(object);
+    });
   }
+
+  return {
+    intact, ruin, ember,
+    setDestroyed(destroyed: boolean) {
+      intact.visible = !destroyed;
+      ruin.visible = destroyed;
+    },
+  };
+}
+
+export function createPrologueWorld(assetLoader?: AssetLoader): PrologueWorld {
+  return finishBuild(buildPrologueWorld(assetLoader));
+}
+
+export function* buildPrologueWorld(assetLoader?: AssetLoader): Generator<void, PrologueWorld> {
+  const group = new THREE.Group();
+  const sceneryBatches: PrologueWorld['sceneryBatches'] = [];
+  group.name = 'prologue_world';
+
+  const { mesh: roadMesh, segmentCount: roadSegments, counts, trees } = buildPrologueRoadNetwork(group, sceneryBatches);
+  yield;
+  const terrainMesh = yield* createPrologueTerrain(trees);
+  yield;
+  group.add(terrainMesh, roadMesh, createFieldBanks());
+
+  const crates: InstancedAssetTransform[] = [];
+  group.add(createCompoundPerimeterWall(crates));
+
+  const site = PROLOGUE_LAYOUT.munitionsHangarPos;
+  const hangar = createMunitionsHangar(site.x, site.z, id =>
+    assetLoader ? new Promise(resolve => assetLoader.placeModel(id, resolve)) : Promise.resolve(null));
+  group.add(hangar.intact, hangar.ruin);
 
   const destroyedIds = new Set<string>();
   const targets = new Map<string, { intact: THREE.Object3D; wrecked: THREE.Object3D }>();
@@ -1054,13 +1069,12 @@ export function createPrologueWorld(assetLoader?: AssetLoader): PrologueWorld {
       gun.castShadow = gun.receiveShadow = true;
       applyValleyMist(gun.material);
       slot.add(gun);
-      void assetLoader?.loadAssetOrProxy(key, () => new THREE.Group()).then(loaded => {
-        if (loaded.source !== 'glb') return;
+      assetLoader?.placeModel(key, object => {
         slot.remove(gun);
         gun.geometry.dispose();
         gun.material.dispose();
-        applyValleyMistToObject(loaded.object);
-        slot.add(loaded.object);
+        applyValleyMistToObject(object);
+        slot.add(object);
       });
       return slot;
     };
@@ -1097,10 +1111,9 @@ export function createPrologueWorld(assetLoader?: AssetLoader): PrologueWorld {
     targets.set(tr.id, { intact, wrecked });
     return { intact, wrecked };
   });
-  void assetLoader?.loadAssetOrProxy('piave-truck', () => new THREE.Group()).then(loaded => {
-    if (loaded.source !== 'glb') return;
-    const mesh = loaded.object.getObjectByProperty('isMesh', true);
-    if (!(mesh instanceof THREE.Mesh) || !(mesh.material instanceof THREE.MeshStandardMaterial)) return;
+  assetLoader?.placeModel('piave-truck', object => {
+    const mesh = object.getObjectByProperty('isMesh', true);
+    if (!(mesh instanceof THREE.Mesh) || !(mesh.material instanceof THREE.MeshStandardMaterial)) return false;
     const body = mesh.geometry.clone().translate(0, 0, 0.6).rotateY(Math.PI);
     body.scale(PROLOGUE_CONFIG.truckWidth / 2.76, PROLOGUE_CONFIG.truckHeight / 2.8, PROLOGUE_CONFIG.truckLength / 7.6);
     const paint = mesh.material.clone();
@@ -1161,7 +1174,6 @@ export function createPrologueWorld(assetLoader?: AssetLoader): PrologueWorld {
     { pos: { x: 69, y: 0, z: 1878 }, rotY: -0.45 },
   ];
 
-  // barricade01 minY = +0.001 -> y = groundY - 0.001.
   const barricadeTransforms: InstancedAssetTransform[] = [
     { pos: { x: -16, y: -0.001, z: 1684 }, rotY: 0.08 },
     { pos: { x: 16, y: -0.001, z: 1684 }, rotY: -0.08 },
@@ -1175,79 +1187,47 @@ export function createPrologueWorld(assetLoader?: AssetLoader): PrologueWorld {
   const houseTransforms = farms.flatMap(farm => farm.cottages);
   const farmhouseTransforms = farms.map(farm => farm.farmhouse);
 
-  // Lightweight procedural fallback for compound depots & bunkers until GLBs stream in.
-  const fallbackParts: THREE.BufferGeometry[] = [];
-  for (const t of ammoTransforms) {
-    const scale = typeof t.scale === 'number' ? t.scale : 1;
-    pushColoredBox(fallbackParts, 13.8 * scale, 7.2 * scale, 11.4 * scale, t.pos.x, t.pos.y + 3.6 * scale, t.pos.z, 0x5c5347, t.rotY);
-  }
-  for (const t of bunkerTransforms) {
-    pushColoredBox(fallbackParts, 8.6, 4.6, 8.6, t.pos.x, t.pos.y + 2.3, t.pos.z, 0x62605a, t.rotY);
-  }
-  const fallbackMerged = mergeGeometries(fallbackParts, false);
-  for (const p of fallbackParts) p.dispose();
-  const compoundFallback = fallbackMerged
-    ? new THREE.Mesh(
-        fallbackMerged,
-        new THREE.MeshStandardMaterial({
-          vertexColors: true,
-          roughness: 0.92,
-          metalness: 0.04,
-          flatShading: true,
-        }),
-      )
-    : null;
-  if (compoundFallback) {
-    applyValleyMist(compoundFallback.material);
-    compoundFallback.name = 'prologue_compound_fallback';
-    compoundFallback.castShadow = true;
-    compoundFallback.receiveShadow = true;
-    group.add(compoundFallback);
-  }
-
   const instancedRoot = new THREE.Group();
   instancedRoot.name = 'prologue_instanced_scenery';
   group.add(instancedRoot);
 
-  if (assetLoader) {
-    const loadList: Array<[string, InstancedAssetTransform[]]> = [
-      ['ammo_depot', ammoTransforms],
-      ['bunker', bunkerTransforms],
-      ['barrel01', barrelTransforms],
-      ['boxes01', boxesTransforms],
-      ['barricade01', barricadeTransforms],
-      ['house01', houseTransforms],
-      ['farmhouse', farmhouseTransforms],
-    ];
-    const depotBunkerLoads: Array<Promise<THREE.InstancedMesh | null>> = [];
-    for (const [key, list] of loadList) {
-      const building = key === 'house01' || key === 'farmhouse';
-      const p = assetLoader.loadInstancedAsset(building ? ITALIAN_BUILDINGS[key] : key, list, instancedRoot, undefined, {
-        localMaterial: building,
-        name: `prologue_${key}`,
-        castShadow: true,
-        receiveShadow: true,
-        frustumCulled: true,
-        matteClamp: true,
-        onLoaded: (mesh) => {
-          applyValleyMist(mesh.material);
-          if (building) sceneryBatches.push(preparePiaveBatch(mesh));
-        },
-      });
-      if (key === 'ammo_depot' || key === 'bunker') {
-        depotBunkerLoads.push(p);
-      }
-    }
-    if (compoundFallback) {
-      void Promise.all(depotBunkerLoads).then((res) => {
-        if (res.every((m) => m !== null)) {
-          compoundFallback.visible = false;
-          compoundFallback.parent?.remove(compoundFallback);
-          compoundFallback.geometry.dispose();
-          (compoundFallback.material as THREE.Material).dispose();
-        }
-      });
-    }
+  const pits = PROLOGUE_LAYOUT.flakPositions.map(({ x, z }) => ({ pos: { x, y: 0, z }, rotY: 0 }));
+  const rings = new THREE.InstancedMesh(createFlakPitGeometry(),
+    new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true }), pits.length);
+  rings.name = 'prologue_suzzara-flak-pit_fallback';
+  rings.castShadow = rings.receiveShadow = true;
+  applyValleyMist(rings.material);
+  setAssetMatrices(rings, pits);
+  instancedRoot.add(rings);
+
+  const loadList: Array<[string, InstancedAssetTransform[]]> = [
+    ['ammo_depot', ammoTransforms],
+    ['bunker', bunkerTransforms],
+    ['barrel01', barrelTransforms],
+    ['boxes01', boxesTransforms],
+    ['barricade01', barricadeTransforms],
+    ['crate', crates],
+    ['suzzara-flak-pit', pits],
+    ['house01', houseTransforms],
+    ['farmhouse', farmhouseTransforms],
+  ];
+  for (const [key, list] of loadList) {
+    const building = key === 'house01' || key === 'farmhouse';
+    const id = building ? ITALIAN_BUILDINGS[key] : key;
+    const proxy = key === 'suzzara-flak-pit' ? rings : addSceneryFallback(instancedRoot, id, list, `prologue_${key}`);
+    void assetLoader?.loadInstancedAsset(id, list, instancedRoot, proxy ?? undefined, {
+      localMaterial: building,
+      name: `prologue_${key}`,
+      castShadow: true,
+      receiveShadow: true,
+      frustumCulled: true,
+      matteClamp: true,
+      onLoaded: (mesh) => {
+        retireFallbackObject(proxy);
+        applyValleyMist(mesh.material);
+        if (building) sceneryBatches.push(preparePiaveBatch(mesh));
+      },
+    });
   }
 
   // Pooled colossal multi-stage munitions blast VFX (3 DC: fireball spheres + oily soot + sparks).
@@ -1450,8 +1430,7 @@ export function createPrologueWorld(assetLoader?: AssetLoader): PrologueWorld {
       blastTriggered = true;
       blastElapsed = 0;
       destroyedIds.add('munitions_hangar');
-      hangarSlot.visible = false;
-      hangarRuin.visible = true;
+      hangar.setDestroyed(true);
       if (pilotView) return;
       fireMesh.visible = true;
       smokeMesh.visible = true;
@@ -1465,8 +1444,7 @@ export function createPrologueWorld(assetLoader?: AssetLoader): PrologueWorld {
     blastTriggered = false;
     blastElapsed = 0;
     destroyedIds.clear();
-    hangarSlot.visible = true;
-    hangarRuin.visible = false;
+    hangar.setDestroyed(false);
     fireMesh.visible = false;
     smokeMesh.visible = false;
     sparkMesh.visible = false;

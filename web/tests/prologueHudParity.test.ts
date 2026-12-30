@@ -1,12 +1,16 @@
 // @vitest-environment happy-dom
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
+import { createFlightInput } from '../src/core/input.ts';
 import { FIXED_DT } from '../src/core/clock.ts';
 import { createRng } from '../src/core/rng.ts';
 import { buildWorldRenderState, createInitialGameState, type GameState } from '../src/core/state.ts';
 import { createMissionFlowState } from '../src/mission/missionFlow.ts';
 import {
   createPrologueCombatState,
+  damagePrologueFlak,
+  damagePrologueTruck,
+  getPrologueAimCandidates,
   flakCenter,
   hangarCenter,
   prologueGroundHeight,
@@ -174,6 +178,35 @@ describe('Wave 19C Prologue HUD parity (target, aim lock, bomb sight, waypoint)'
     expect(behind.x).toBeCloseTo(ahead.x);
     expect(behind.y).toBeCloseTo(ahead.y);
     expect(behind.angleRad).toBeCloseTo(ahead.angleRad);
+  });
+
+  it('counts three early kills once each but caps the truck objective before the guns fall', () => {
+    const state = createInitialGameState();
+    const session = createMissionSession(state);
+    session.newCampaign();
+    session.launchMission();
+    const { combat, flow } = session.prologue;
+    state.player.pos.z = PROLOGUE_CONFIG.approachGate.z;
+    session.step(FIXED_DT, createFlightInput());
+    expect(flow.phase).toBe('SUPPRESS_FLAK');
+    const camera = cameraLookingAt(state.player.pos, flakCenter(combat.flaks[0]!));
+    const hud = () => buildPrologueHudOverlay(state, combat, flow, camera, 640, 320, 0, true);
+    const score = state.mission.score;
+    for (const [i, truck] of combat.trucks.entries()) {
+      expect(damagePrologueTruck(combat, truck, truck.health)).toBe(true);
+      expect(damagePrologueTruck(combat, truck, 16)).toBe(false);
+      session.step(FIXED_DT, createFlightInput());
+      expect(getPrologueAimCandidates(combat).some(c => c.id === 'truck:' + truck.id)).toBe(false);
+      expect(state.mission.score).toBe(score + Number(i >= 1));
+      expect(hud().task?.detail).toBe('0/2 · Caminhões ' + (i ? '2/2' : '1/2'));
+    }
+    expect(session.prologue.destroyedTargetIds.size).toBe(3);
+    expect(state.mission.objectives.progress.prologue_trucks).toBe(2);
+    expect(hud().objectives[2]).toMatchObject({ done: true, detail: '2/2' });
+    for (const gun of combat.flaks) damagePrologueFlak(combat, gun, gun.health);
+    session.step(FIXED_DT, createFlightInput());
+    expect(flow.phase).toBe('HANGAR_ATTACK');
+    expect(hud().task).toEqual({ label: 'Bombardeie o depósito do meio', detail: '0/1' });
   });
 
   it('marks the nearest gun with a CANHÃO target label and aim lock during SUPPRESS_FLAK', () => {

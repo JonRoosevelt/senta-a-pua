@@ -11,6 +11,7 @@ const release = bundle('dist');
 const qa = bundle('dist-qa');
 for (const marker of ['exercise=piave', 'exercise=suffolk', 'exercise=suzzara',
   '#piave-tools', '#suffolk-tools', '#suzzara-tools',
+  'Piave intact', 'Brazil creek', 'Winter rail', 'Wagon disabled', 'Crossing fire', 'Depot blast', 'Retry assets',
   'Munição reduzida simulada', 'Impacto simulado em voo baixo', 'GAMEPLAY GYM', '__qa', '__stats']) {
   assert(!release.includes(marker), 'Production contains ' + marker);
   assert(qa.includes(marker), 'QA missing ' + marker);

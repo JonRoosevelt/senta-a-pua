@@ -1,18 +1,21 @@
+import type { SceneryGroup } from './sceneryKit.ts';
+import { advanceBuild, finishBuild } from './worldBuild.ts';
 import * as THREE from 'three';
 import { WEAPONS_CONFIG } from '../combat/config.ts';
 import { SEGUNDA_TRAIN, SEGUNDA_WEST_TRAIN, segundaCarPoseAt, type SegundaTrainId } from '../combat/segundaTrain.ts';
 import type { BulletPool } from '../combat/weapons.ts';
 import type { Vec3 } from '../core/state.ts';
+import { PISA_RUNWAY } from '../mission/segundaRunway.ts';
 import type { SegundaSession } from '../mission/segundaSession.ts';
 import type { AssetLoader } from '../render/assetLoader.ts';
-import { createBoxcarGeometry, createLocoGeometry } from './combatVisuals.ts';
+import { createBoxcarGeometry, createLocoGeometry, TrainDrawbars } from './combatVisuals.ts';
 import { quatFromEulerYXZDeg, quatSlerp } from '../core/math.ts';
 import { computePropSpinRate } from '../flight/flightModel.ts';
-import { createP47Proxy } from './p47Proxy.ts';
-import { winterFlock } from './segundaWinter.ts';
-import { bakeWinterShadows, createWinterMask, winterGroundShadow } from './segundaShadows.ts';
-import { createPisa } from './segundaPisa.ts';
-import { createSegundaLandscape, type UpdateBatch } from './segundaLandscape.ts';
+import { createP47, poseP47 } from './p47.ts';
+import { winterFlock } from './flock.ts';
+import { buildWinterShadows, createWinterMask, winterGroundShadow } from './segundaShadows.ts';
+import { buildPisa } from './segundaPisa.ts';
+import { buildSegundaLandscape, type UpdateBatch } from './segundaLandscape.ts';
 import { createEmberSparkGeometry, createSmokeBillboardGeometry, createSmokePlumeMaterial, getSoftCloudTexture } from './vfxLook.ts';
 
 const puffs = 28;
@@ -81,12 +84,77 @@ function bindGun(root: THREE.Object3D) {
 
 type DefenseStatus = 'unconfigured' | 'loading' | 'ready' | 'failed';
 
+function* indexProps(nodes: THREE.Object3D[], obstacles: THREE.Box3[]) {
+  const matrix = new THREE.Matrix4();
+  for (const props of nodes) {
+    if (!(props instanceof THREE.InstancedMesh)) continue;
+    props.geometry.computeBoundingBox();
+    for (let i = 0; i < props.count; i++) {
+      if (i % 1024 === 0) yield;
+      props.getMatrixAt(i, matrix);
+      const box = props.geometry.boundingBox!.clone().applyMatrix4(matrix);
+      // The fixed railway uses world coordinates. Sleepers and terrain stay below both endpoints.
+      if (box.max.y > 1.5) obstacles.push(box);
+    }
+  }
+}
+
+export function* buildSegundaEnvironment(loader: AssetLoader) {
+  const shade = createWinterMask();
+  const pending: Generator<void, void>[] = [];
+  const schedule = (work: Generator<void, void>) => pending.push(work);
+  const { group: landscape, loadAssets, fixedObstacles } = yield* buildSegundaLandscape(loader, schedule);
+  const obstacles: THREE.Box3[] = [];
+  yield* indexProps(fixedObstacles, obstacles);
+  const fixedCount = obstacles.length;
+  const fixed = new Set<THREE.Object3D>(fixedObstacles);
+  yield* indexProps(landscape.children.filter(node => !fixed.has(node)), obstacles);
+  const updates: UpdateBatch[] = [];
+  function shadeGround(root: THREE.Group) {
+    for (const mesh of root.children) {
+      if (mesh instanceof THREE.Mesh && mesh.receiveShadow && !mesh.castShadow &&
+          mesh.material instanceof THREE.MeshStandardMaterial) winterGroundShadow(mesh.material, shade);
+    }
+  }
+  shadeGround(landscape);
+  // Until the assets settle, a single tree in the light volume would submit the entire valley.
+  const waiting: THREE.InstancedMesh[] = [];
+  landscape.traverseVisible(mesh => {
+    if (mesh instanceof THREE.InstancedMesh && mesh.castShadow) {
+      waiting.push(mesh);
+      mesh.castShadow = false;
+    }
+  });
+  loadAssets((batches, nodes) => {
+    if (landscape.disposed) return;
+    // Cargo rays need the selected landmark bounds on the first frame with the new models.
+    obstacles.length = fixedCount;
+    finishBuild(indexProps(nodes.filter(node => !fixed.has(node)), obstacles));
+    for (const batch of waiting) batch.castShadow = true;
+    schedule(buildWinterShadows(shade, landscape));
+    updates.push((view, light, eye) => {
+      for (const update of batches) update(view, light, eye);
+    });
+  });
+  const pisa = yield* buildPisa(loader, updates, landscape, schedule);
+  yield* buildWinterShadows(shade, pisa);
+  shadeGround(pisa);
+  yield;
+  while (pending.length) yield* pending.shift()!;
+  updates.push(() => {
+    if (!pending.length || landscape.disposed || !landscape.visible || (typeof document !== 'undefined' && document.hidden)) return;
+    if (advanceBuild(pending[0]!, 2)) pending.shift();
+  });
+  return { landscape, pisa, obstacles, updates };
+}
+
 export class SegundaWorld {
   readonly group = new THREE.Group();
-  readonly sceneryBatches: UpdateBatch[] = [];
+  readonly sceneryBatches: UpdateBatch[];
   private readonly flock = winterFlock();
-  private readonly landscape: THREE.Group;
+  private readonly landscape: SceneryGroup;
   private readonly railway = new THREE.Group();
+  private readonly drawbars: TrainDrawbars;
   private observingRail = false;
   private readonly pisa: THREE.Group;
   private readonly trains = {
@@ -117,7 +185,7 @@ export class SegundaWorld {
       this.railway.add(node);
       const body = new THREE.Group();
       node.add(body);
-      return { trainId, car, node, body, contact, age: Infinity };
+      return { trainId, car, node, body, contact, proxy: true, age: Infinity };
     });
   }
 
@@ -134,25 +202,7 @@ export class SegundaWorld {
   private showDefenses?: (state?: SegundaDefenses) => void;
 
   private readonly loads: Record<SegundaTrainId, THREE.Object3D[]> = { opening: [], west: [] };
-  private readonly obstacles: THREE.Box3[] = [];
-
-  private indexProps(nodes: THREE.Object3D[] = this.landscape.children): void {
-    this.obstacles.length = 0;
-    for (const node of nodes) {
-      if (node instanceof THREE.InstancedMesh) this.indexBatch(node);
-    }
-  }
-
-  private indexBatch(props: THREE.InstancedMesh): void {
-    const matrix = new THREE.Matrix4();
-    props.geometry.computeBoundingBox();
-    for (let i = 0; i < props.count; i++) {
-      props.getMatrixAt(i, matrix);
-      const box = props.geometry.boundingBox!.clone().applyMatrix4(matrix);
-      // The fixed railway uses world coordinates. Sleepers and terrain stay below both endpoints.
-      if (box.max.y > 1.5) this.obstacles.push(box);
-    }
-  }
+  private readonly obstacles: THREE.Box3[];
 
   cargoVisible(id: SegundaTrainId, camera: THREE.PerspectiveCamera, player: THREE.Object3D,
     cssHeight: number, paused: boolean, covered?: (x: number, y: number) => boolean): boolean {
@@ -239,7 +289,7 @@ export class SegundaWorld {
   }
 
   private async loadDefenses(loader: AssetLoader): Promise<DefenseStatus> {
-    const manifest = await loader.loadManifest();
+    const manifest = await loader.loadManifest(['segunda-open-wagon', 'segunda-light-gun']);
     if (!manifest) return 'failed';
     const { 'segunda-open-wagon': wagonAsset, 'segunda-light-gun': gunAsset } = manifest.assets;
     if (wagonAsset === undefined && gunAsset === undefined) return 'unconfigured';
@@ -252,23 +302,30 @@ export class SegundaWorld {
     const [deck, mount] = await Promise.all([required('segunda-open-wagon'), required('segunda-light-gun')]);
     const socket = deck.getObjectByName('GunSocket');
     const rear = this.trains.west.find(entry => entry.car.id === 'wagon_3');
-    if (!socket || !rear || !deck.getObjectByName('WagonDeckAndRunningGear')?.getObjectByProperty('isMesh', true)) return 'failed';
+    if (!socket || !rear || !deck.getObjectByName('WagonDeckAndRunningGear')?.getObjectByProperty('isMesh', true)) {
+      loader.discardTemplate('segunda-open-wagon');
+      return 'failed';
+    }
     const freight = this.trains.opening.find(entry => entry.car.id === 'wagon_3')!;
     const cargo = deck.clone();
     const rack = cargo.getObjectByName('GunSocket')!;
-    for (const z of [-4, 0, 4]) {
+    const guns = [-4, 0, 4].map(z => {
       const gun = mount.clone();
       gun.name = 'segunda_cargo_' + z;
       gun.position.z = z;
       gun.scale.setScalar(1.5);
       rack.add(gun);
-      this.loads.opening.push(gun);
-    }
+      return gun;
+    });
     mount.getObjectByName('TransportChocks')?.removeFromParent();
     const fixed = mount.clone();
     const wagon = bindGun(mount);
     const crossing = bindGun(fixed);
-    if (!wagon || !crossing) return 'failed';
+    if (!wagon || !crossing) {
+      loader.discardTemplate('segunda-light-gun');
+      return 'failed';
+    }
+    this.loads.opening.push(...guns);
     this.projectTrain(cargo, freight.node);
     freight.node.add(cargo);
     socket.add(mount);
@@ -323,9 +380,9 @@ export class SegundaWorld {
   private readonly densityColor = new THREE.Color();
   private readonly tint = new THREE.Color();
   private readonly direction = new THREE.Vector3();
-  private readonly chimney = new THREE.Vector3(0, 5.95, 5.4);
+  private readonly chimney = new THREE.Vector3(0, 4.89, 7.15);
   private time = 0;
-  private readonly escorts: { node: THREE.Group; prop?: THREE.Object3D }[] = [];
+  private readonly escorts: THREE.Group[] = [];
 
   private readonly cast = new THREE.ShaderMaterial({
     depthTest: false, depthWrite: false, side: THREE.DoubleSide,
@@ -395,47 +452,24 @@ export class SegundaWorld {
     }
   }
 
-  constructor(loader: AssetLoader, sunDir: THREE.Vector3) {
+  constructor(private readonly loader: AssetLoader, sunDir: THREE.Vector3, environment = finishBuild(buildSegundaEnvironment(loader))) {
     this.cast.uniforms.sun!.value = sunDir;
 
     this.group.name = 'segunda_world_root';
+    this.group.addEventListener('removed', () => this.disposeScenery());
     this.railway.name = 'segunda_railway';
-    const shade = createWinterMask();
-    const waiting: THREE.InstancedMesh[] = [];
-    this.landscape = createSegundaLandscape(loader, (updates, obstacles) => {
-      for (const batch of waiting) batch.castShadow = true;
-      bakeWinterShadows(shade, this.landscape);
-      this.indexProps(obstacles);
-      this.sceneryBatches.push(...updates);
-    });
-    this.indexProps();
-    this.pisa = createPisa(loader, this.sceneryBatches);
-    bakeWinterShadows(shade, this.pisa);
-    for (const root of [this.landscape, this.pisa]) {
-      for (const mesh of root.children) {
-        if (mesh instanceof THREE.Mesh && mesh.receiveShadow && !mesh.castShadow &&
-            mesh.material instanceof THREE.MeshStandardMaterial) winterGroundShadow(mesh.material, shade);
-      }
-    }
-    // Until the assets settle, a single tree in the light volume would submit the entire valley.
-    for (const mesh of this.landscape.children) {
-      if (mesh instanceof THREE.InstancedMesh && mesh.castShadow) {
-        waiting.push(mesh);
-        mesh.castShadow = false;
-      }
-    }
+    this.landscape = environment.landscape;
+    this.pisa = environment.pisa;
+    this.obstacles = environment.obstacles;
+    this.sceneryBatches = environment.updates;
     this.landscape.add(this.flock.mesh);
     this.group.add(this.landscape, this.railway, this.pisa);
-    void loader.loadAssetOrProxy('p47', createP47Proxy).then(({ object }) => {
-      for (let i = 0; i < 3; i++) {
-        const node = new THREE.Group();
-        node.visible = false;
-        const model = i === 0 ? object : object.clone(true);
-        node.add(model);
-        this.group.add(node);
-        this.escorts.push({ node, prop: model.getObjectByName('propeller') });
-      }
-    });
+    for (let i = 0; i < 3; i++) {
+      const node = createP47(loader);
+      node.visible = false;
+      this.group.add(node);
+      this.escorts.push(node);
+    }
     const material = createSmokePlumeMaterial(sunDir);
     material.uniforms.uSunDir!.value = sunDir;
     // Retain the original opacity and radius for cargo occlusion.
@@ -452,60 +486,74 @@ export class SegundaWorld {
     this.incoming.name = 'segunda_incoming';
     this.incoming.frustumCulled = false;
     this.railway.add(this.plume, this.tracers, this.incoming);
-    void this.loadDefenses(loader).then(
-      status => { this.status = status; },
-      () => { this.status = 'failed'; },
-    );
-    this.reset();
-
+    const defenses = async () => {
+      this.status = 'loading';
+      this.status = await this.loadDefenses(loader).catch(() => 'failed' as const);
+      if (this.status !== 'ready') loader.failures.set(defenses, { id: 'segunda-defenses', proxy: false });
+    };
+    void defenses();
     const allCars = [...this.trains.opening, ...this.trains.west];
+    const paint = new THREE.MeshStandardMaterial({ vertexColors: true });
+    this.drawbars = new TrainDrawbars(allCars.length - 2, paint);
+    this.railway.add(this.drawbars);
+    this.reset(false);
     for (const kind of ['engine', 'wagon'] as const) {
       const engine = kind === 'engine';
       const cars = allCars.filter(entry => entry.car.kind === kind);
       const geometry = engine ? createLocoGeometry() : createBoxcarGeometry();
-      const paint = new THREE.MeshStandardMaterial({ vertexColors: true });
       const proxies = cars.map(({ body }) => {
         const proxy = new THREE.Mesh(geometry, paint);
         proxy.castShadow = proxy.receiveShadow = true;
-        proxy.rotation.y = Math.PI;
-        proxy.position.y = engine ? 2.5 : 2.22;
         body.add(proxy);
         return proxy;
       });
-      void loader.loadAssetOrProxy(engine ? 'segunda-engine' : 'segunda-boxcar', () => new THREE.Group()).then(loaded => {
-        if (loaded.source !== 'glb') return;
-        const model = loaded.object;
+      loader.placeModel(engine ? 'segunda-engine' : 'segunda-boxcar', model => {
         if (engine) model.getObjectByName('StackLip')?.getWorldPosition(this.chimney);
-        cars.forEach(({ body, node }, i) => {
+        cars.forEach((entry, i) => {
+          const { body, node } = entry;
+          entry.proxy = false;
           body.remove(proxies[i]!);
           const car = i === cars.length - 1 ? model : model.clone();
           this.projectTrain(car, node);
           body.add(car);
         });
         geometry.dispose();
-        paint.dispose();
       });
     }
   }
 
-  reset(): void {
+  private disposeScenery() {
+    if (this.landscape.disposed) return;
+    this.landscape.dispose();
+    this.sceneryBatches.length = 0;
+    this.flock.mesh.removeFromParent();
+    this.flock.mesh.geometry.dispose();
+    this.flock.mesh.material.dispose();
+  }
+
+  reset(retry = true): void {
+    if (retry) this.loader.retryFailed();
     this.landscape.visible = this.pisa.visible = this.railway.visible = false;
     this.time = 0;
-    for (const { node } of this.escorts) node.visible = false;
+    this.flock.fly(0);
+    for (const node of this.escorts) node.visible = false;
     this.tracers.count = this.incoming.count = 0;
     this.showDefenses?.();
     for (const cars of Object.values(this.trains)) {
       for (const entry of cars) entry.age = Infinity;
     }
+    this.drawbars.begin();
     this.placeTrain('opening', SEGUNDA_TRAIN.startS, SEGUNDA_TRAIN.cruiseSpeed, 0, false);
     this.placeTrain('west', SEGUNDA_WEST_TRAIN.startS, 0, 0, false);
+    this.drawbars.finish();
   }
 
   step(session: SegundaSession, dt: number): void {
     if (session.fatalImpact) return;
     this.time += dt;
     this.flock.fly(this.time);
-    for (const [i, { prop }] of this.escorts.entries()) {
+    for (const [i, node] of this.escorts.entries()) {
+      const prop = node.getObjectByName('propeller');
       if (prop) prop.rotation.z += computePropSpinRate(0.86, session.formation.wingmen[i]!.speed) * dt;
     }
     for (const train of [session.train, session.westTrain]) {
@@ -528,7 +576,7 @@ export class SegundaWorld {
     this.observingRail = !session.atPisa;
     this.railway.visible = this.observingRail || session.requiredStops === 2;
     if (session.fatalImpact) alpha = 1;
-    for (const [i, { node }] of this.escorts.entries()) {
+    for (const [i, node] of this.escorts.entries()) {
       const w = session.formation.wingmen[i]!;
       node.visible = w.active;
       node.position.lerpVectors(w.prevPos, w.pos, alpha);
@@ -536,13 +584,16 @@ export class SegundaWorld {
       const b = w.rotationDeg;
       const q = quatSlerp(quatFromEulerYXZDeg(a.x, a.y, a.z), quatFromEulerYXZDeg(b.x, b.y, b.z), alpha);
       node.quaternion.set(q.x, q.y, q.z, q.w);
+      poseP47(node, session.atPisa ? node.position.y - PISA_RUNWAY.center.y : Infinity);
     }
     if (!this.railway.visible) return;
+    this.showDefenses?.(session.defenses);
+    this.drawbars.begin();
     for (const train of [session.train, session.westTrain]) {
       const { headS, speed, compression } = session.getTrainRenderSample(alpha, train.id);
       this.placeTrain(train.id, headS, speed, compression, train.engineHealth === 0, train.departed && !train.identified);
     }
-    this.showDefenses?.(session.defenses);
+    this.drawbars.finish();
     const center = this.castSurface.position;
     const opening = this.trains.opening[1]!.node.position;
     const west = this.trains.west[1]!.node.position;
@@ -588,10 +639,13 @@ export class SegundaWorld {
   private placeTrain(id: SegundaTrainId, headS: number, speed: number, compression: number, disabled: boolean,
     searching = false): void {
     const cars = this.trains[id];
-    for (const { car, node, contact, age } of cars) {
+    for (let i = 0; i < cars.length; i++) {
+      const { car, node, contact, age, body, proxy } = cars[i]!;
       const pose = segundaCarPoseAt(car, headS, compression, id);
       node.position.set(pose.x, pose.y, pose.z);
       node.rotation.y = pose.headingRad;
+      const spacing = i ? car.offset - cars[i - 1]!.car.offset : 0;
+      this.drawbars.place(node, i, body.visible && proxy, spacing);
       const engine = car.kind === 'engine';
       const t = age / (engine ? 0.19 : 0.32);
       contact.visible = t < 1;

@@ -71,6 +71,8 @@ export function bindVisibility(scene: Scene, chase: PerspectiveCamera) {
 export function installGym(session: MissionSession, actions: {
   pause: (open: boolean) => void;
   snap: () => void;
+  retryAssets?: () => void;
+  issues?: () => string;
   mist: (on: boolean) => void;
   mix: (mode: Mix) => void;
 }) {
@@ -194,12 +196,19 @@ export function installGym(session: MissionSession, actions: {
     if (shortcut) (event.code === 'KeyR' ? repeat : starts[index])?.click();
     else if (!panel.open || current) toggle(!panel.open);
   }, true);
+  const issues = document.createElement('output');
+  panel.append(issues);
+  const retry = button(panel, 'Retry assets', () => {
+    actions.retryAssets?.();
+    if (session.segundaLaunchStatus !== 'ready') preload();
+  });
   function preload() {
     const ready = session.segundaLaunchStatus;
     const loading = ready === 'loading' || ready === 'idle';
     starts.forEach(b => { b.disabled = ready !== 'ready'; });
+    retry.hidden = loading;
     status.textContent = loading ? 'Loading December…' : ready === 'ready'
-      ? 'December · F9' : 'December defenses unavailable. Reload to retry.';
+      ? 'December · F9' : 'December defenses unavailable.';
     if (loading) requestAnimationFrame(preload);
     else if (ready === 'ready') {
       performance.mark('gym-ready');
@@ -210,6 +219,12 @@ export function installGym(session: MissionSession, actions: {
   preload();
   return {
     returnedToMenu() {
+      if (panel.open) {
+        const missing = actions.issues?.();
+        const text = missing ? 'Unavailable · ' + missing : '';
+        if (issues.textContent !== text) issues.textContent = text;
+        issues.hidden = !missing;
+      }
       if (!current || session.state.mission.screen !== 'menu') return false;
       exit();
       return true;

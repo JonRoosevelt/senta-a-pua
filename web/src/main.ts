@@ -48,6 +48,7 @@ import { mountGameSirUsb, type GameSirUsbHandle } from './platform/gameSirUsb.ts
 import { createBrowserStorageAdapter } from './platform/browserStorage.ts';
 import { TouchControls, isTouchDevice } from './platform/touchControls.ts';
 import { SaveManager } from './save/saveManager.ts';
+import { sceneryFailures } from './render/assetRecovery.ts';
 import { AssetLoader } from './render/assetLoader.ts';
 import { createFlightBlur } from './render/flightBlur.ts';
 import { ChaseCameraController } from './render/camera.ts';
@@ -70,6 +71,7 @@ import { buildSuffolkHudOverlay } from './ui/suffolkHud.ts';
 import { shouldResetCanopyOverlay } from './ui/canopyOverlayGuard.ts';
 import { InputDeviceTracker, eventFiresTouch } from './ui/inputDeviceTracker.ts';
 import { AppScreens, type InputModeUi, type ScreenCallbacks } from './ui/screens.ts';
+import { advanceBuild } from './world/worldBuild.ts';
 import { PoValleyWorldScene } from './world/worldScene.ts';
 import { MemoryStorage } from './save/storage.ts';
 
@@ -158,6 +160,12 @@ async function boot(): Promise<void> {
   const arrival = new FlightArrival(hudRoot, canvas);
   const sound = new SoundEngine(undefined, mixer?.connect);
   let contextLost = false;
+  const awaitingFirstDraw = new Set<TheatreId>();
+  let entry: {
+    chapter: TheatreId;
+    steps: Generator<void, void>;
+    phase: 'building' | 'draw' | 'rendered' | 'failed';
+  } | null = null;
   const canopyOil = new CanopyOilVfx(document.body);
 
   const state = createInitialGameState();
@@ -168,6 +176,7 @@ async function boot(): Promise<void> {
   const session: MissionSession = createMissionSession(state, {
     saveManager,
     getSegundaLaunchStatus: () => {
+      if (entry) return 'loading';
       if (world.getTheatre() !== 'segunda') world.setTheatre('segunda');
       const status = world.segundaDefenseStatus;
       if (status === 'unconfigured') return 'failed';
@@ -526,9 +535,9 @@ async function boot(): Promise<void> {
     else touch?.setHudLockHighlights(overlay);
   };
 
-  const resetInputs = (): void => {
-    touch?.clearHeldActions();
-    keyboard.clearHeldActions();
+  const resetInputs = (keepFlight = false): void => {
+    touch?.clearHeldActions(keepFlight);
+    keyboard.clearHeldActions(keepFlight);
     session.segunda.suppressHeldInput();
   };
 
@@ -584,6 +593,7 @@ async function boot(): Promise<void> {
       suffolkDebrief: session.getSuffolkDebrief(),
       segundaDebrief: session.segundaDebrief,
       segundaMemoryReplay: chapter === 'segunda' && memory.ready && state.mission.checkpointId !== 'segunda_takeoff',
+      worldPreparation: entry ? entry.phase === 'failed' ? 'failed' : 'loading' : undefined,
       segundaLaunchStatus: chapter === 'segunda' && (state.mission.screen === 'briefing' || state.mission.screen === 'debrief')
         ? session.segundaLaunchStatus : undefined,
       replay: session.isReplay || (!!(suffolkExercise || piaveExercise) && state.mission.screen === 'debrief'),
@@ -638,10 +648,20 @@ async function boot(): Promise<void> {
     applyPauseState();
   }
 
+  let memoryPreparedAt = -1;
+  const retryAssets = () => {
+    world.retryAssets();
+    if (session.isSegundaChapter() && state.mission.screen === 'mission') {
+      memoryPreparedAt = session.segunda.revision;
+      void memory.prepare();
+    }
+  };
+
   const snapView = (): void => {
     arrival.clear();
     microTips.dismissCurrent();
     syncWorldTheatre();
+    if (state.mission.screen !== 'menu') retryAssets();
     buildWorldRenderState(state, 1, renderState, session.combat.shakeIntensity);
     syncCameraTargets();
     cameraController.snapToPlayer(renderState.player);
@@ -654,7 +674,41 @@ async function boot(): Promise<void> {
     updateHud();
   };
 
+  function* prepareBriefing(build: Generator<void, void> | null) {
+    // A selection can happen inside the gamepad frame. Give the briefing a paint before any work.
+    yield;
+    while (build && !advanceBuild(build)) yield;
+    yield;
+    if (session.isPrologueChapter()) resetPrologueWorldState();
+    snapView();
+    yield;
+    const shaders = world.prepareShaders(renderer, camera);
+    while (!advanceBuild(shaders)) yield;
+    yield;
+  }
+
+  const enterChapter = (): void => {
+    entry = null;
+    const chapter = getChapter(state);
+    const build = state.mission.screen === 'briefing' && !exercise && !gymModule
+      ? world.prepareTheatre(chapter) : null;
+    if (build) awaitingFirstDraw.add(chapter);
+    if (state.mission.screen === 'briefing' && awaitingFirstDraw.has(chapter)) {
+      entry = { chapter, steps: prepareBriefing(build), phase: 'building' };
+      arrival.clear();
+      microTips.dismissCurrent();
+      resetInputs();
+      syncScreens();
+      updateHud();
+      return;
+    }
+    if (session.isPrologueChapter()) resetPrologueWorldState();
+    if (session.isSuffolkChapter()) resetSuffolkWorldState();
+    snapView();
+  };
+
   const screenCallbacks: ScreenCallbacks = {
+    onRetryAssets: retryAssets,
     onStart: () => {
       sound.unlock();
       syncScreens();
@@ -681,10 +735,8 @@ async function boot(): Promise<void> {
       spotter.resetForNewRun();
       sound.setBlastMuffle(false);
       canopyOil.reset();
-      if (session.isPrologueChapter()) resetPrologueWorldState();
-      if (session.isSuffolkChapter()) resetSuffolkWorldState();
       resetInputs();
-      snapView();
+      enterChapter();
     },
     onContinue: () => {
       sound.unlock();
@@ -692,9 +744,7 @@ async function boot(): Promise<void> {
       sound.setBlastMuffle(false);
       canopyOil.reset();
       session.continueFromMenu();
-      if (session.isPrologueChapter()) resetPrologueWorldState();
-      if (session.isSuffolkChapter()) resetSuffolkWorldState();
-      snapView();
+      enterChapter();
     },
     onNewGame: () => {
       sound.unlock();
@@ -703,14 +753,14 @@ async function boot(): Promise<void> {
       spotter.resetForNewRun();
       sound.setBlastMuffle(false);
       canopyOil.reset();
-      resetPrologueWorldState();
       session.newCampaign();
-      snapView();
+      enterChapter();
     },
     onQuit: () => {
       // Farewell panel is local to AppScreens; nothing to reset.
     },
     onLaunch: () => {
+      if (session.state.mission.screen !== 'briefing' || entry || contextLost || document.hidden) return;
       sound.unlock();
       sound.handleEvents([{ type: 'ui_confirm' }]);
       sound.setBlastMuffle(false);
@@ -731,6 +781,8 @@ async function boot(): Promise<void> {
       }
     },
     onBackToMenu: () => {
+      if (entry?.chapter === world.getTheatre()) world.setTheatre('piave');
+      entry = null;
       sound.stopVoiceover();
       sound.setBlastMuffle(false);
       canopyOil.reset();
@@ -769,6 +821,7 @@ async function boot(): Promise<void> {
       snapView();
     },
     onResume: () => {
+      retryAssets();
       disconnectPauseNotice = false;
       session.resume();
       keyboard.waitForNeutralGamepad();
@@ -950,7 +1003,7 @@ async function boot(): Promise<void> {
       } else if (session.advanceFromPiaveDebrief()) {
         endReconIfActive();
         resetInputs();
-        snapView();
+        enterChapter();
       } else {
         syncScreens();
       }
@@ -989,8 +1042,14 @@ async function boot(): Promise<void> {
       snapView();
       keyboard.waitForNeutralGamepad();
     });
+  const assetIssues = () => [...new Set([
+    ...Array.from(assetLoader.failures.values(), entry => entry.id), ...sceneryFailures.values(), ...memory.failures,
+    ...(world.failedPanorama ? [world.failedPanorama] : []),
+  ])].join(', ');
+  chapterGym?.bindAssets(retryAssets, assetIssues);
   gymModule?.bindVisibility(world.scene, camera);
   const gym = gymModule?.installGym(session, {
+    retryAssets, issues: assetIssues,
     pause: open => {
       resetInputs();
       touch?.syncThrottle();
@@ -1036,12 +1095,17 @@ async function boot(): Promise<void> {
       const inMemory = session.segunda.phase === 'memory';
       if (segundaTick) {
         syncWorldTheatre();
-        void memory.prepare();
+        if (memoryPreparedAt !== session.segunda.revision) {
+          memoryPreparedAt = session.segunda.revision;
+          void memory.prepare();
+        }
         void sound.prepareMemoryWake();
       }
       const previousSuffolkPhase = session.suffolk.phase;
       const suffolkSpawnRevision = session.suffolk.runwaySpawnRevision;
-      const piaveSpawnRevision = session.piaveRunwaySpawnRevision;
+      const piaveSpawnRevision = session.piaveSpawnRevision;
+      const piaveRunwaySpawnRevision = session.piaveRunwaySpawnRevision;
+      const checkpoint = state.mission.checkpointId;
       const input = inputSource.sample(dt);
       const sources = keyboard.getLastSampleSources();
       const touchInteracting = Boolean(touch?.isInteracting());
@@ -1067,7 +1131,7 @@ async function boot(): Promise<void> {
       if (call?.id === 'pro_hit_blind') call.playing = sound.isBlastRadioPlaying;
       session.step(dt, input, startRecon);
       if (suffolkSpawnRevision !== session.suffolk.runwaySpawnRevision ||
-          piaveSpawnRevision !== session.piaveRunwaySpawnRevision) {
+          piaveRunwaySpawnRevision !== session.piaveRunwaySpawnRevision) {
         resetInputs();
         if (previousSuffolkPhase === 'CLEARANCE' && session.suffolk.phase === 'FINAL') arrival.start(null);
         const pad = keyboard.getActiveGamepad();
@@ -1075,6 +1139,12 @@ async function boot(): Promise<void> {
         touch?.syncThrottle();
         cameraController.snapToPlayer(state.player);
         lastObservedDead = state.player.isDead;
+      } else if (piaveSpawnRevision !== session.piaveSpawnRevision) {
+        resetInputs();
+        touch?.syncThrottle();
+      } else if (checkpoint !== state.mission.checkpointId && session.isContinuousPiaveFlight(piaveSpawnRevision)) {
+        // Another fixed step can sample held fire before the next frame.
+        resetInputs(true);
       }
       if (segundaTick) {
         if (leavingPisa && session.segunda.isRailFlight) arrival.start('rail');
@@ -1426,6 +1496,7 @@ async function boot(): Promise<void> {
   canvas.addEventListener('webglcontextlost', (event) => {
     event.preventDefault();
     contextLost = true;
+    if (entry?.phase === 'rendered') entry.phase = 'draw';
     sound.syncMusic(null);
     memory.suspend(true);
     screens.piave.suspend(true);
@@ -1452,6 +1523,7 @@ async function boot(): Promise<void> {
   let lastObservedPaused = state.mission.paused;
   let lastObservedDead = state.player.isDead;
   let lastObservedCheckpoint = state.mission.checkpointId;
+  let lastPiaveSpawn = session.piaveSpawnRevision;
 
   const frame = (nowMs: number) => {
     const cpuStart = performance.now();
@@ -1498,15 +1570,40 @@ async function boot(): Promise<void> {
     if (
       state.mission.screen !== lastObservedScreen ||
       state.mission.paused !== lastObservedPaused ||
-      state.player.isDead !== lastObservedDead ||
-      (checkpoint !== lastObservedCheckpoint && !segundaCheckpointHandled)
+      state.player.isDead !== lastObservedDead
     ) {
       lastObservedScreen = state.mission.screen;
       lastObservedPaused = state.mission.paused;
       lastObservedDead = state.player.isDead;
       resetInputs();
+    } else if (checkpoint !== lastObservedCheckpoint && !segundaCheckpointHandled) {
+      resetInputs(session.isContinuousPiaveFlight(lastPiaveSpawn));
     }
     lastObservedCheckpoint = checkpoint;
+    lastPiaveSpawn = session.piaveSpawnRevision;
+
+    if (entry && (state.mission.screen !== 'briefing' || entry.chapter !== getChapter(state))) entry = null;
+    if (entry) {
+      if (!contextLost && !document.hidden) {
+        if (entry.phase === 'rendered') {
+          awaitingFirstDraw.delete(entry.chapter);
+          entry = null;
+        } else if (entry.phase === 'building') {
+          try {
+            if (entry.steps.next().done) entry.phase = 'draw';
+          } catch (error) {
+            entry.phase = 'failed';
+            console.error('Could not prepare the briefing scene', error);
+          }
+        }
+      }
+      if (entry && (entry.phase !== 'draw' || contextLost || document.hidden)) {
+        syncScreens();
+        screens.tickBriefing(realDtSec);
+        requestAnimationFrame(frame);
+        return;
+      }
+    }
 
     const paused = gym?.choosing ||
       (state.mission.screen === 'mission' && state.mission.paused) ||
@@ -1620,7 +1717,15 @@ async function boot(): Promise<void> {
     if (!contextLost && !memory.active) {
       const flightCamera = canopyOil.isActive() ? cameraController.pilotView(renderState.player) : camera;
       const observer = gym?.camera(camera.aspect);
-      renderer.render(world.scene, observer ?? flightCamera);
+      try {
+        renderer.render(world.scene, observer ?? flightCamera);
+      } catch (error) {
+        if (entry?.phase !== 'draw') throw error;
+        entry.phase = 'failed';
+        console.error('Could not draw the briefing scene', error);
+        syncScreens();
+      }
+      if (entry?.phase === 'draw' && !document.hidden) entry.phase = 'rendered';
       if (liveFlight && !paused && !document.hidden && frameDt > 0 && state.mission.timeScale > 0) {
         flightBlur(renderState.player.speed);
       }

@@ -1,11 +1,11 @@
-import { Color, Frustum, type Group, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, Raycaster, type ShaderMaterial, Texture, Vector3 } from 'three';
+import { Box3, BufferGeometry, Color, Frustum, type Group, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, Raycaster, type ShaderMaterial, Texture, Vector3 } from 'three';
 import { expect, it, vi } from 'vitest';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { AssetLoader, type AssetManifest } from '../src/render/assetLoader.ts';
 import { segundaCanalX } from '../src/combat/segundaRail.ts';
 import { PISA_RUNWAY } from '../src/mission/segundaRunway.ts';
 import { bakeWinterShadows, createWinterMask } from '../src/world/segundaShadows.ts';
-import { winterFlock } from '../src/world/segundaWinter.ts';
+import { winterFlock } from '../src/world/flock.ts';
 import { createPisa } from '../src/world/segundaPisa.ts';
 import { createSegundaLandscape, type UpdateBatch } from '../src/world/segundaLandscape.ts';
 import { createSkyDome, updateSkyColors } from '../src/world/sky.ts';
@@ -32,11 +32,19 @@ it('keeps winter fields, banks, canal and wetland surfaces above ground and faci
     const { position, normal } = mesh.geometry.attributes;
     let minHeight = Infinity;
     let minUp = Infinity;
+    const web = new Color(0x583d2e);
+    const webTint = new Color(Math.fround(web.r), Math.fround(web.g), Math.fround(web.b));
+    const tint = new Color();
+    let railSides = 0;
     for (let i = 0; i < position!.count; i++) {
       minHeight = Math.min(minHeight, position!.getY(i));
-      minUp = Math.min(minUp, normal!.getY(i));
+      if (mesh === banks && tint.fromBufferAttribute(mesh.geometry.getAttribute('color'), i).equals(webTint)) {
+        railSides++;
+        if (normal!.getY(i) !== 0) throw new Error('Rail web is not vertical');
+      } else minUp = Math.min(minUp, normal!.getY(i));
     }
     expect(minHeight).toBeCloseTo(mesh === water ? 0.24 : mesh === marsh ? 0.12 : 0);
+    if (mesh === banks) expect(railSides).toBe(1990 * 4 * 6);
     expect(minUp).toBeGreaterThan(0.5);
   }
   const shore = marsh.geometry.getAttribute('position');
@@ -293,7 +301,7 @@ it('plants both canal banks and keeps the gate and wheel beside the lock house',
     b.fromBufferAttribute(stems, i + 1);
     expect(a.distanceTo(b)).toBeLessThan(0.15);
   }
-  const props = landscape.getObjectByName('winter_props') as InstancedMesh;
+  const props = landscape.getObjectByName('winter_route_sight') as InstancedMesh;
   const lockX = segundaCanalX(-690);
   const walls = landscape.getObjectByName('winter_village') as InstancedMesh;
   const scale = new Vector3();
@@ -327,7 +335,9 @@ it('plants both canal banks and keeps the gate and wheel beside the lock house',
 
 it('keeps four geese low over the west marsh throughout the turn', () => {
   const { mesh, fly } = winterFlock();
-  expect(mesh.geometry.getAttribute('position').count).toBe(4 * 9);
+  const positions = mesh.geometry.getAttribute('position');
+  expect(positions.count % 4).toBe(0);
+  expect(mesh.geometry.index).not.toBeNull();
   for (let t = 0; t <= 30; t++) {
     fly(t);
     expect(mesh.position.y).toBeGreaterThanOrEqual(3);
@@ -344,13 +354,14 @@ it('keeps cargo bounds and one visible model per winter site across close passes
   const manifest: AssetManifest = JSON.parse(new TextDecoder().decode(fs.readFileSync(new URL('assets/manifest.json', root))));
   const loader = new AssetLoader();
   const cache = new Map<string, Promise<Group>>();
-  // Node has no image decoder. Check the embedded PNGs before substituting textures.
+  // Node has no image decoder. Check the PNGs before substituting textures.
   const gltf = new GLTFLoader().register(parser => ({
     name: 'embedded-png',
     async loadTexture(index) {
       const image = parser.json.images[parser.json.textures[index].source];
       expect(image.mimeType).toBe('image/png');
-      const data = await parser.loadBufferView(image.bufferView);
+      const data = image.uri ? new Uint8Array(fs.readFileSync(new URL('assets/' + image.uri, root))).buffer
+        : await parser.loadBufferView(image.bufferView);
       expect(new DataView(data).getUint32(0)).toBe(0x89504e47);
       return new Texture();
     },
@@ -374,6 +385,7 @@ it('keeps cargo bounds and one visible model per winter site across close passes
   vi.spyOn(loader, 'loadManifest').mockResolvedValue(manifest);
   const ready = vi.fn<NonNullable<Parameters<typeof createSegundaLandscape>[1]>>();
   const group = createSegundaLandscape(loader, ready);
+  expect(group.getObjectByName('winter_branches')!.visible).toBe(true);
   await vi.waitFor(() => expect(ready).toHaveBeenCalledOnce());
   const [updates, obstacles] = ready.mock.calls[0]!;
   const mesh = (name: string) => group.getObjectByName('winter_' + name) as InstancedMesh;
@@ -381,7 +393,40 @@ it('keeps cargo bounds and one visible model per winter site across close passes
     expect(mesh(name).visible).toBe(false);
     expect(obstacles).toContain(mesh(name));
   }
-  expect(obstacles).not.toContain(mesh('poplar'));
+  expect(obstacles).toContain(mesh('route_sight'));
+  expect(obstacles).toContain(mesh('masonry'));
+  expect(mesh('masonry')).toMatchObject({ visible: false, count: 51 });
+  const walls = group.getObjectByName('scenery_low') as InstancedMesh;
+  const enclosures = group.getObjectByName('scenery_enclosure') as InstancedMesh;
+  const towers = group.getObjectByName('scenery_tower') as InstancedMesh;
+  expect([walls.count, enclosures.count, towers.count]).toEqual([19, 5, 3]);
+  for (const batch of [walls, enclosures, towers]) {
+    expect(obstacles).not.toContain(batch);
+    expect(batch.material).toBe(walls.material);
+  }
+  expect(towers.geometry.boundingBox!.max.y).toBe(35.5);
+  const passage = (x: number) => new Raycaster(new Vector3(-845 + x, 1, 237), new Vector3(0, 0, -1), 0, 7)
+    .intersectObjects([walls, enclosures], false).length === 0;
+  expect([-6.1, -5.9, 0.9, 1.1, 5.9, 6.1].map(passage)).toEqual([false, true, true, false, false, false]);
+  for (const name of ['poplar', 'rail_posts', 'sleepers', 'sluice', 'signal']) expect(obstacles).not.toContain(mesh(name));
+  const trees = mesh('poplar');
+  expect(trees.count).toBe(518);
+  expect(mesh('branches').count).toBe(trees.count * 9);
+  const template = (await cache.get('winter-poplar')!).children[0] as Mesh<BufferGeometry, MeshStandardMaterial>;
+  expect(trees.material).not.toBe(template.material);
+  expect(template.material.map).toBeNull();
+  expect((trees.material as MeshStandardMaterial).color.r).toBeCloseTo(template.material.color.r * 0.81);
+  const supports = trees.geometry.getAttribute('position');
+  const foot = new Vector3(), pose = new Matrix4();
+  let highest = -Infinity;
+  for (let i = 0; i < trees.count; i++) {
+    trees.getMatrixAt(i, pose);
+    for (let j = 0; j < supports.count; j++) if (supports.getY(j) === 0) {
+      highest = Math.max(highest, foot.fromBufferAttribute(supports, j).applyMatrix4(pose).y);
+    }
+  }
+  expect(Number.isFinite(highest)).toBe(true);
+  expect(highest).toBeLessThanOrEqual(-0.0149);
   expect(mesh('church').visible).toBe(true);
   const houses = mesh('segunda-house');
   const distant = mesh('segunda-house-lod');
@@ -395,18 +440,23 @@ it('keeps cargo bounds and one visible model per winter site across close passes
   for (const batch of [houses, distant]) {
     const material = batch.material as MeshStandardMaterial;
     expect(material.transparent).toBe(false);
+    expect(material.color.r).toBeCloseTo(0.81);
+    expect(material.customProgramCacheKey()).toContain('winter-masonry');
+    expect(material.vertexColors).toBe(false);
+    expect(batch.geometry.hasAttribute('color')).toBe(false);
     expect(batch.castShadow && batch.receiveShadow).toBe(true);
     batch.geometry.computeBoundingBox();
     expect(batch.geometry.boundingBox!.min.toArray()).toEqual([-5, 0, -3.625]);
     expect(batch.geometry.boundingBox!.max.toArray()).toEqual([5, 7, 3.625]);
   }
-  const paint = houses.material as MeshStandardMaterial;
-  const textures = [paint.map, paint.normalMap, paint.roughnessMap];
-  expect(textures.every(texture => texture instanceof Texture)).toBe(true);
-  expect(new Set(textures).size).toBe(3);
-  expect(houses.geometry.hasAttribute('uv')).toBe(true);
-  expect((distant.material as MeshStandardMaterial).vertexColors).toBe(true);
-  expect(distant.geometry.hasAttribute('color')).toBe(true);
+  for (const batch of [houses, distant, mesh('farmhouse-lod'), mesh('outbuilding'), mesh('smoking-farmhouse')]) {
+    const paint = batch.material as MeshStandardMaterial;
+    const textures = [paint.map, paint.normalMap, paint.roughnessMap];
+    expect(textures.every(texture => texture instanceof Texture), batch.name).toBe(true);
+    expect(new Set(textures).size).toBe(3);
+    expect(batch.geometry.hasAttribute('uv')).toBe(true);
+    expect(paint.transparent).toBe(false);
+  }
   expect(distant.geometry.index!.count).toBeLessThan(houses.geometry.index!.count);
   expect(distant.instanceMatrix.array.slice(0, houses.count * 16)).toEqual(houses.instanceMatrix.array);
   const matrix = new Matrix4();
@@ -416,13 +466,15 @@ it('keeps cargo bounds and one visible model per winter site across close passes
   });
   const villageSites = (batch: InstancedMesh) => positions(batch).filter(
     ({ x, z }) => Math.abs(x + 380) < 200 && Math.abs(z + 1350) < 100);
-  const yard = group.getObjectByName('segunda_banks_and_rail')!;
+  const terrain = group.getObjectByName('segunda_banks_and_rail') as Mesh;
+  const ground = terrain.geometry.getAttribute('position');
+  expect(terrain.geometry.index).toBeNull();
+  const yard = new Mesh(new BufferGeometry().setAttribute('position', ground), terrain.material);
   const ray = new Raycaster(new Vector3(), new Vector3(0, -1, 0));
   const farms = mesh('farmhouse-lod');
   expect(obstacles).toContain(farms);
   expect(mesh('farms').visible).toBe(false);
   expect(farms.count).toBe(20);
-  expect(farms.geometry.hasAttribute('color')).toBe(true);
   for (const batch of [houses, farms]) {
     const vertices = batch.geometry.getAttribute('position');
     const base = new Map<string, Vector3>();
@@ -434,6 +486,16 @@ it('keeps cargo bounds and one visible model per winter site across close passes
     expect(base.size).toBeGreaterThan(0);
     for (let i = 0; i < batch.count; i++) {
       batch.getMatrixAt(i, matrix);
+      // Vertical rays can only hit triangles that overlap this footprint in XZ.
+      const { min, max } = new Box3().setFromPoints([...base.values()]).applyMatrix4(matrix);
+      const indices: number[] = [];
+      for (let j = 0; j < ground.count; j += 3) {
+        const x = ground.getX(j), x1 = ground.getX(j + 1), x2 = ground.getX(j + 2);
+        if (Math.max(x, x1, x2) < min.x || Math.min(x, x1, x2) > max.x) continue;
+        const z = ground.getZ(j), z1 = ground.getZ(j + 1), z2 = ground.getZ(j + 2);
+        if (Math.max(z, z1, z2) >= min.z && Math.min(z, z1, z2) <= max.z) indices.push(j, j + 1, j + 2);
+      }
+      yard.geometry.setIndex(indices);
       for (const point of base.values()) {
         ray.ray.origin.copy(point).applyMatrix4(matrix).setY(1);
         expect(ray.intersectObject(yard)[0]?.point.y).toBeCloseTo(0.19);
@@ -443,6 +505,9 @@ it('keeps cargo bounds and one visible model per winter site across close passes
   const sites = positions(houses);
   const hamlets = positions(distant).slice(houses.count);
   expect(hamlets.every(pos => pos.y === 0)).toBe(true);
+  expect(sites.every(pos => Math.abs(pos.y - 0.18) < 0.001)).toBe(true);
+  const houseTriangles = (houses.geometry.index!.count * houses.count + distant.geometry.index!.count * hamlets.length) / 3;
+  expect(houseTriangles * 2).toBeLessThanOrEqual(42_000);
   const village = villageSites(houses);
   expect(village).toHaveLength(13);
   expect(villageSites(distant)).toEqual(village);
@@ -501,6 +566,7 @@ it('keeps cargo bounds and one visible model per winter site across close passes
   expect(mesh('poplar').receiveShadow).toBe(true);
   expect(mesh('outbuilding').count).toBe(38);
   expect(mesh('outbuilding').castShadow).toBe(true);
+  expect(mesh('smoking-farmhouse').count).toBe(1);
   mesh('smoking-farmhouse').getMatrixAt(0, matrix);
   expect(new Vector3(-6.3, 10, 0).applyMatrix4(matrix).toArray()).toEqual([-484.3, 10, 370]);
   expect(mesh('farmhouse-lod').count).toBe(20);
@@ -529,7 +595,7 @@ it('keeps cargo bounds and one visible model per winter site across close passes
     [segundaCanalX(-690) - 36, -690]] as const) {
     const site = new Vector3(x, 0.18, z);
     expect(sites.some(pos => pos.distanceTo(site) < 0.001)).toBe(true);
-    for (const distance of [301, 300, 299]) {
+    for (const distance of [301, 300, 299, 300, 301]) {
       frame(site.clone().add(new Vector3(0, distance, 0)));
       const near = positions(houses);
       const far = positions(distant);
@@ -602,12 +668,13 @@ it('keeps cargo bounds and one visible model per winter site across close passes
   ready.mockClear();
   const partial = createSegundaLandscape(loader, ready);
   await vi.waitFor(() => expect(ready).toHaveBeenCalledOnce());
-  const towers = partial.getObjectByName('winter_towers')!;
+  const churchProxy = partial.getObjectByName('winter_towers')!;
+  expect(partial.getObjectByName('scenery_tower')).toMatchObject({ count: 3, visible: true });
   const farmProxy = partial.getObjectByName('winter_farms')!;
   expect(farmProxy.visible).toBe(true);
   expect(ready.mock.calls[0]![1]).toContain(farmProxy);
-  expect(towers.visible).toBe(true);
-  expect(ready.mock.calls[0]![1]).toContain(towers);
+  expect(churchProxy.visible).toBe(true);
+  expect(ready.mock.calls[0]![1]).toContain(churchProxy);
   expect(partial.getObjectByName('winter_branches')!.visible).toBe(true);
   expect(partial.getObjectByName('winter_hamlet')!.visible).toBe(true);
   expect(partial.getObjectByName('winter_village')!.visible).toBe(false);

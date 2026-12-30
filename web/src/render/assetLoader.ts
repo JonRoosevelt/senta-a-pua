@@ -1,3 +1,4 @@
+import { FailedAssets, paintedScene, sceneryFailures } from './assetRecovery.ts';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
@@ -35,6 +36,7 @@ export interface InstancedAssetOptions {
   frustumCulled?: boolean;
   matteClamp?: boolean;
   localMaterial?: boolean;
+  signal?: AbortSignal;
   onLoaded?: (mesh: THREE.InstancedMesh) => void;
 }
 
@@ -46,37 +48,46 @@ interface QueuedLoadTask {
   reject: (err: unknown) => void;
 }
 
+// These small, uncompressed models share maps. A stalled map must not block mission trains.
+const INDEPENDENT_LOADS = new Set([
+  'p47', 'hangar01', 'hangar02', 'tower', 'pisa-tower', 'bay', 'ruin',
+  'segunda-house', 'segunda-house-lod',
+]);
 const ASSET_LOAD_PRIORITY: Readonly<Record<string, number>> = {
-  p47: 0,
-  hangar01: 1,
-  hangar02: 2,
-  tower: 3,
   'piave-railway-bridge': 4,
-  bf109: 5,
   flak88: 6,
   'piave-truck': 7,
   'segunda-engine': 8,
   'segunda-boxcar': 9,
   'seconda-church': 9,
-  'segunda-house': 10,
+  bf109: 10,
   'winter-farmhouse-lod': 11,
   'suffolk-house': 10,
-  'segunda-house-lod': 13,
   ammo_depot: 14,
   bunker: 15,
   boxes01: 16,
   barrel01: 17,
   barricade01: 18,
+  crate: 19,
 };
 
 const HERO_AIRCRAFT_IDS = new Set(['p47', 'bf109']);
-const MATTE_SCENERY_IDS = new Set([
-  'hangar02',
+const SHARED_ATLAS_IDS = new Set([
+  'flak88',
+  'suzzara-flak-wreck',
+  'suzzara-flak-pit',
+  'piave-flak-tower',
+  'piave-flak-casemate',
   'ammo_depot',
   'bunker',
   'barrel01',
   'boxes01',
   'barricade01',
+  'crate',
+]);
+const NON_BLOCKING_LOADS = new Set([
+  ...SHARED_ATLAS_IDS, 'piave-railway-bridge',
+  'winter-farmhouse-lod', 'winter-outbuilding', 'winter-smoking-farmhouse',
 ]);
 const GLASS_NAME_RE = /glass|canopy|windshield|cockpit_glass/i;
 
@@ -168,12 +179,49 @@ function optimizeMaterialForMobile(material: THREE.Material): void {
     material.aoMap,
   ];
   for (const tex of textures) {
-    if (!tex) continue;
+    if (!tex || tex.userData.keepMipmaps || (!tex.generateMipmaps && tex.minFilter === THREE.LinearFilter)) continue;
     // Skipping mipmap pyramids saves ~33% GPU texture memory per map on iOS Safari.
     tex.generateMipmaps = false;
     tex.minFilter = THREE.LinearFilter;
     tex.needsUpdate = true;
   }
+}
+
+export function setAssetMatrices(
+  mesh: THREE.InstancedMesh,
+  transforms: ReadonlyArray<InstancedAssetTransform>,
+  local?: THREE.Matrix4,
+): void {
+  const dummy = new THREE.Object3D();
+  const hasLocal = local && !local.equals(dummy.matrix);
+  transforms.forEach(({ pos, rotY, pitch, roll, scale = 1 }, i) => {
+    dummy.position.copy(pos);
+    dummy.rotation.set(pitch ?? 0, rotY, roll ?? 0, 'YXZ');
+    if (typeof scale === 'number') dummy.scale.setScalar(scale);
+    else dummy.scale.copy(scale);
+    dummy.updateMatrix();
+    if (hasLocal) dummy.matrix.multiply(local);
+    mesh.setMatrixAt(i, dummy.matrix);
+  });
+  mesh.instanceMatrix.needsUpdate = true;
+}
+
+export function retireFallbackObject(target: THREE.Object3D | null): void {
+  if (!target) return;
+  target.visible = false;
+  target.parent?.remove(target);
+  const geometries = new Set<THREE.BufferGeometry>();
+  const materials = new Set<THREE.Material>();
+  target.traverse((child) => {
+    if (child instanceof THREE.Mesh) {
+      if (child instanceof THREE.InstancedMesh) child.dispose();
+      geometries.add(child.geometry);
+      const mats = Array.isArray(child.material) ? child.material : [child.material];
+      for (const m of mats) materials.add(m);
+    }
+  });
+  for (const g of geometries) g.dispose();
+  for (const m of materials) m.dispose();
 }
 
 export class AssetLoader {
@@ -183,8 +231,44 @@ export class AssetLoader {
   private readonly mobile: boolean;
   private manifestPromise: Promise<AssetManifest | null> | null = null;
   private readonly templateCache = new Map<string, Promise<THREE.Object3D>>();
+  private readonly sharedTextures = new Map<string, Promise<THREE.Texture>>();
   private readonly loadQueue: QueuedLoadTask[] = [];
   private isDraining = false;
+  readonly failures = new FailedAssets<{ id: string; proxy: boolean }>();
+  private missingEntry = false;
+  private disposed = false;
+
+  retryFailed() {
+    if (this.missingEntry) {
+      this.manifestPromise = null;
+      this.missingEntry = false;
+    }
+    this.failures.retry();
+    sceneryFailures.retry();
+  }
+
+  discardTemplate(id: string) {
+    this.templateCache.delete(id);
+  }
+
+  placeModel(id: string, install: (object: THREE.Object3D) => void | false, failed?: () => void) {
+    const unavailable = () => {
+      if (this.disposed) return;
+      this.failures.set(retry, { id, proxy: true });
+      failed?.();
+    };
+    const retry = () => {
+      void this.loadAssetOrProxy(id, () => new THREE.Group()).then(result => {
+        if (this.disposed) return;
+        if (result.source === 'glb') {
+          if (install(result.object) !== false) return;
+          this.discardTemplate(id);
+        }
+        unavailable();
+      }, unavailable);
+    };
+    retry();
+  }
 
   constructor(options?: { manifestUrl?: string; dracoDecoderPath?: string; mobile?: boolean }) {
     this.manifestUrl = options?.manifestUrl ?? './assets/manifest.json';
@@ -198,9 +282,28 @@ export class AssetLoader {
     this.gltfLoader = new GLTFLoader();
     this.gltfLoader.setDRACOLoader(this.dracoLoader);
     this.gltfLoader.setMeshoptDecoder(MeshoptDecoder);
+    this.gltfLoader.register(parser => ({
+      name: 'shared-scenery-maps',
+      loadTexture: index => {
+        const uri = parser.json.images?.[parser.json.textures[index].source]?.uri;
+        if (!/^(winter-farm-(clay|relief|matte)|(field|stores|defense|flak|bridge)-(paint|normal|orm)|cerea-(lime|relief|matte))\.png$/.test(uri)) return null;
+        const key = parser.options.path + uri;
+        const cached = this.sharedTextures.get(key);
+        if (cached) return cached;
+        const request = parser.loadTexture(index).then(texture => {
+          // GLTFLoader resolves failed image requests with null. Keep the proxy until a retry succeeds.
+          if (!texture) throw new Error('Missing scenery map ' + key);
+          if (uri !== 'winter-farm-matte.png') texture.userData.keepMipmaps = true;
+          return texture;
+        });
+        this.sharedTextures.set(key, request);
+        request.catch(() => this.sharedTextures.delete(key));
+        return request;
+      },
+    }));
   }
 
-  async loadManifest(): Promise<AssetManifest | null> {
+  async loadManifest(required?: readonly string[]): Promise<AssetManifest | null> {
     if (!this.manifestPromise) {
       this.manifestPromise = fetch(this.manifestUrl)
         .then(async (res) => {
@@ -215,8 +318,13 @@ export class AssetLoader {
           };
         })
         .catch(() => null);
+      void this.manifestPromise.then(manifest => {
+        if (!manifest) this.manifestPromise = null;
+      });
     }
-    return this.manifestPromise;
+    const manifest = await this.manifestPromise;
+    if (manifest && required?.some(id => !manifest.assets[id]?.url)) this.missingEntry = true;
+    return manifest;
   }
 
   async loadAssetOrProxy(
@@ -240,16 +348,21 @@ export class AssetLoader {
   ): Promise<THREE.InstancedMesh | null> {
     if (transforms.length === 0) return null;
     const template = await this.loadTemplate(id);
-    if (!template) return null;
-
+    if (this.disposed || options?.signal?.aborted) return null;
+    const sourceMesh = template && findPrimaryMesh(template);
+    const rawMat = Array.isArray(sourceMesh?.material) ? sourceMesh.material[0] : sourceMesh?.material;
+    if (!sourceMesh || !rawMat) {
+      const retry = () => {
+        options?.signal?.removeEventListener('abort', cancel);
+        void this.loadInstancedAsset(id, transforms, parent, fallback, options);
+      };
+      const cancel = () => this.failures.delete(retry);
+      this.failures.set(retry, { id: options?.name ?? id, proxy: !!fallback });
+      options?.signal?.addEventListener('abort', cancel);
+      if (template) this.discardTemplate(id);
+      return null;
+    }
     template.updateMatrixWorld(true);
-    const sourceMesh = findPrimaryMesh(template);
-    if (!sourceMesh) return null;
-
-    const rawMat = Array.isArray(sourceMesh.material)
-      ? sourceMesh.material[0]
-      : sourceMesh.material;
-    if (!rawMat) return null;
 
     const material = options?.localMaterial ? rawMat.clone() : rawMat;
     if (options?.matteClamp ?? true) {
@@ -262,31 +375,7 @@ export class AssetLoader {
     instanced.receiveShadow = options?.receiveShadow ?? true;
     instanced.frustumCulled = options?.frustumCulled ?? false;
 
-    const meshLocalMatrix = sourceMesh.matrixWorld;
-    const hasMeshMatrix = !meshLocalMatrix.equals(new THREE.Matrix4());
-    const dummy = new THREE.Object3D();
-    const composed = new THREE.Matrix4();
-
-    for (let i = 0; i < transforms.length; i += 1) {
-      const t = transforms[i]!;
-      dummy.position.set(t.pos.x, t.pos.y, t.pos.z);
-      dummy.rotation.set(t.pitch ?? 0, t.rotY, t.roll ?? 0, 'YXZ');
-      if (typeof t.scale === 'number') {
-        dummy.scale.setScalar(t.scale);
-      } else if (t.scale) {
-        dummy.scale.set(t.scale.x, t.scale.y, t.scale.z);
-      } else {
-        dummy.scale.set(1, 1, 1);
-      }
-      dummy.updateMatrix();
-      if (hasMeshMatrix) {
-        composed.multiplyMatrices(dummy.matrix, meshLocalMatrix);
-        instanced.setMatrixAt(i, composed);
-      } else {
-        instanced.setMatrixAt(i, dummy.matrix);
-      }
-    }
-    instanced.instanceMatrix.needsUpdate = true;
+    setAssetMatrices(instanced, transforms, sourceMesh.matrixWorld);
     if (instanced.frustumCulled) instanced.computeBoundingSphere();
 
     parent.add(instanced);
@@ -302,14 +391,14 @@ export class AssetLoader {
   }
 
   private async loadTemplate(id: string): Promise<THREE.Object3D | null> {
-    const manifest = await this.loadManifest();
+    const manifest = await this.loadManifest([id]);
     const entry = manifest?.assets[id];
     if (!entry?.url) return null;
 
     try {
       let templateReq = this.templateCache.get(id);
       if (!templateReq) {
-        templateReq = this.enqueueTemplateLoad(id, entry);
+        templateReq = INDEPENDENT_LOADS.has(id) ? this.loadGlbTemplate(id, entry) : this.enqueueTemplateLoad(id, entry);
         this.templateCache.set(id, templateReq);
       }
       return await templateReq;
@@ -340,12 +429,9 @@ export class AssetLoader {
     try {
       while (this.loadQueue.length > 0) {
         const task = this.loadQueue.shift()!;
-        try {
-          const template = await this.loadGlbTemplate(task.id, task.entry);
-          task.resolve(template);
-        } catch (err) {
-          task.reject(err);
-        }
+        const load = this.loadGlbTemplate(task.id, task.entry).then(task.resolve, task.reject);
+        // Pending scenery maps must not hold the serial slot needed by Segunda's gun and wagon.
+        if (!NON_BLOCKING_LOADS.has(task.id)) await load;
         // Yield between models so WebKit can reclaim temporary ArrayBuffers/ImageBitmaps.
         if (this.loadQueue.length > 0) {
           await new Promise<void>((r) => setTimeout(r, 0));
@@ -359,7 +445,7 @@ export class AssetLoader {
   private async loadGlbTemplate(id: string, entry: AssetManifestEntry): Promise<THREE.Object3D> {
     const gltf = await this.gltfLoader.loadAsync(entry.url);
     const root = new THREE.Group();
-    const scene = gltf.scene;
+    const scene = paintedScene(gltf);
 
     if (entry.scale) {
       scene.scale.set(entry.scale[0], entry.scale[1], entry.scale[2]);
@@ -373,11 +459,11 @@ export class AssetLoader {
     }
 
     const isHeroAircraft = HERO_AIRCRAFT_IDS.has(id);
-    const isMatteScenery = MATTE_SCENERY_IDS.has(id);
+    const isMatteScenery = id === 'hangar02' || SHARED_ATLAS_IDS.has(id);
     const visitedMaterials = new Set<THREE.Material>();
     scene.traverse((child) => {
       if (child instanceof THREE.Mesh) {
-        child.castShadow = true;
+        child.castShadow = !(id === 'bf109' && child.name === 'Hood');
         child.receiveShadow = true;
         const mats = Array.isArray(child.material) ? child.material : [child.material];
         for (const mat of mats) {
@@ -400,8 +486,14 @@ export class AssetLoader {
   }
 
   dispose(): void {
+    this.disposed = true;
+    this.failures.clear();
     this.dracoLoader.dispose();
     this.templateCache.clear();
+    for (const request of this.sharedTextures.values()) {
+      void request.then(texture => texture.dispose(), () => {});
+    }
+    this.sharedTextures.clear();
     this.loadQueue.length = 0;
   }
 }

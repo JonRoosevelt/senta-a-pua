@@ -198,7 +198,12 @@ it('keeps boxcars aligned through proxy swap, destruction, track exit and reset'
   sync();
   expect(batch.count).toBe(cars.length);
   batch.getMatrixAt(1, actual);
-  expect(actual.elements[13]).toBeCloseTo(railSurfaceYAtZ(car.pos.z, car.pos.y) + 1.3);
+  expect(actual.elements[13]).toBeCloseTo(railSurfaceYAtZ(car.pos.z, car.pos.y));
+  for (const proxy of [batch, scene.getObjectByName('train_loco_proxy') as THREE.InstancedMesh]) {
+    expect(proxy.castShadow && proxy.receiveShadow).toBe(true);
+    proxy.geometry.computeBoundingBox();
+    expect(proxy.geometry.boundingBox!.min.y).toBeCloseTo(0, 5);
+  }
 
   await Promise.resolve();
   expect(batch.geometry).toBe(mesh.geometry);

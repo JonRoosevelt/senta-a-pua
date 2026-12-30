@@ -11,17 +11,18 @@ import {
 } from '../combat/config.ts';
 import { isTrainCarRenderedLive, isTrainWreckVisible, trainCars, type CombatState, type ExplosionEvent } from '../combat/targets.ts';
 import type { BulletPool } from '../combat/weapons.ts';
-import { clamp, lerp, quatFromEulerYXZDeg, quatSlerp, smoothstep } from '../core/math.ts';
+import { WORLD_CONFIG } from '../core/config.ts';
+import { clamp, lenVec3, lerp, quatFromEulerYXZDeg, quatSlerp, smoothstep } from '../core/math.ts';
 import { createRng, randomInSphere } from '../core/rng.ts';
-import type { WorldRenderState } from '../core/state.ts';
+import type { Vec3, WorldRenderState } from '../core/state.ts';
 import { computePropSpinRate } from '../flight/flightModel.ts';
 import type { SegundaSession } from '../mission/segundaSession.ts';
 import type { AssetLoader } from '../render/assetLoader.ts';
 import { PALETTE } from '../render/palette.ts';
-import { createP47Proxy } from './p47Proxy.ts';
+import { createP47, poseP47 } from './p47.ts';
 import { samplePoValleyVisualY } from './poValley.ts';
 import { sampleTruckPose } from './poValleyHeight.ts';
-import { carAnchor, piaveCarPose } from '../combat/railPath.ts';
+import { carAnchor, piaveCarPose, RAIL_POINTS, tippedSpan } from '../combat/railPath.ts';
 import {
   EMBER_COLORS,
   EMBER_STOPS,
@@ -97,7 +98,21 @@ const BALLISTIC_EMBER_SLOTS = 80;
 const EXPLOSION_RESIDUE_SLOTS = 8;
 const EXPLOSION_RESIDUE_MAX_PUFFS = 16;
 const TRAIN_HIDE_Z = 5800;
-export const FLAK_TOWER_DECK_Y = 8.4;
+const FLAK_TOWER_DECK_Y = 8.4;
+export const FLAK_PLANK_Y = 8.393;
+export const CASEMATE_OFFSET = new THREE.Vector3(8.4, 0, 3.2);
+const FLAK_MUZZLE = new THREE.Vector3(-2.428, 3.18, 0);
+export function flakSite(pos: Vec3, i: number) {
+  const tower = new THREE.Matrix4().makeRotationY(i === 0 ? 0.25 : -0.35).setPosition(pos.x, pos.y, pos.z);
+  const casemate = tower.clone().multiply(new THREE.Matrix4().setPosition(CASEMATE_OFFSET));
+  const proxy = tower.clone().setPosition(pos.x, pos.y + FLAK_PLANK_Y, pos.z);
+  const gun = tower.clone().multiply(new THREE.Matrix4().makeRotationY(-Math.PI / 2))
+    .scale(new THREE.Vector3(1.4, 1.4, 1.4)).setPosition(pos.x, pos.y + FLAK_TOWER_DECK_Y, pos.z);
+  const muzzle = FLAK_MUZZLE.clone().applyMatrix4(gun);
+  const proxyMuzzle = new THREE.Vector3(pos.x, pos.y + FLAK_TOWER_DECK_Y + 3, pos.z);
+  return { tower, casemate, proxy, gun, muzzle, proxyMuzzle };
+}
+const flakSites = TARGETS_CONFIG.flakPositions.map(({ pos }, i) => flakSite(pos, i));
 const GERMAN_DEPOT_POS = { x: 560, y: 1.5, z: 2980 } as const;
 const CONTRAIL_CAPACITY = VFX_CAPACITIES.contrails;
 const CONTRAIL_LIFE_SEC = 0.75;
@@ -147,7 +162,7 @@ function mergeColored(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
   return merged;
 }
 
-function createBf109ProxyGeometry(): THREE.BufferGeometry {
+export function createBf109Proxy() {
   // Local forward = -Z, up = +Y (matches player aircraft convention).
   const body = 0x59614f;
   const belly = 0x9aa9b4;
@@ -156,6 +171,7 @@ function createBf109ProxyGeometry(): THREE.BufferGeometry {
   const black = 0x1b1c1d;
   const parts: THREE.BufferGeometry[] = [];
 
+  const blades: THREE.BufferGeometry[] = [];
   const front = new THREE.CylinderGeometry(0.7, 0.62, 3.0, 7);
   front.rotateX(Math.PI / 2);
   front.translate(0, 0.05, -0.9);
@@ -177,8 +193,8 @@ function createBf109ProxyGeometry(): THREE.BufferGeometry {
 
   const spinner = new THREE.ConeGeometry(0.26, 0.62, 7);
   spinner.rotateX(-Math.PI / 2);
-  spinner.translate(0, 0.05, -3.22);
-  parts.push(coloredPart(spinner, yellow));
+  spinner.translate(0, 0, 0.14);
+  blades.push(coloredPart(spinner, yellow));
 
   for (const side of [-1, 1]) {
     const wing = new THREE.BoxGeometry(3.2, 0.16, 1.9);
@@ -197,8 +213,7 @@ function createBf109ProxyGeometry(): THREE.BufferGeometry {
 
     const blade = new THREE.BoxGeometry(0.14, 2.9, 0.06);
     blade.rotateZ(side * 0.75);
-    blade.translate(0, 0.05, -3.36);
-    parts.push(coloredPart(blade, black));
+    blades.push(coloredPart(blade, black));
   }
 
   const tailplane = new THREE.BoxGeometry(2.9, 0.12, 0.95);
@@ -222,7 +237,15 @@ function createBf109ProxyGeometry(): THREE.BufferGeometry {
   fairing.translate(0, 0.55, 2.1);
   parts.push(coloredPart(fairing, body));
 
-  return mergeColored(parts);
+  const material = new THREE.MeshStandardMaterial({
+    vertexColors: true, flatShading: true, roughness: 0.82, metalness: 0.1,
+  });
+  const mesh = new THREE.Mesh(mergeColored(parts), material);
+  const propeller = new THREE.Mesh(mergeColored(blades), material);
+  propeller.name = 'propeller';
+  propeller.position.set(0, 0.05, -3.36);
+  mesh.add(propeller);
+  return mesh;
 }
 
 export function createFlakGunGeometry(wrecked = false): THREE.BufferGeometry {
@@ -289,6 +312,81 @@ export function createBombGeometry(): THREE.BufferGeometry {
   return mergeColored(parts);
 }
 
+const carForward = new THREE.Vector3(0, 0, 1);
+const firstSpacing = TRAIN_CONFIG.firstBoxcarOffset - TRAIN_CONFIG.locoCenterOffset;
+
+export class TrainDrawbars extends THREE.InstancedMesh {
+  private previous = -1;
+  private readonly rear = new THREE.Vector3();
+  private readonly tip = new THREE.Vector3();
+  private readonly forward = new THREE.Vector3();
+  private readonly delta = new THREE.Vector3();
+  private readonly bar = new THREE.Object3D();
+
+  constructor(capacity: number, material: THREE.Material) {
+    const geometry = coloredPart(new THREE.BoxGeometry(), 0x3a3f44);
+    const normal = geometry.getAttribute('normal');
+    const color = geometry.getAttribute('color');
+    const steel = new THREE.Color(0x858a8f);
+    for (let i = 0; i < normal.count; i++) {
+      if (normal.getY(i) > 0 || normal.getX(i) !== 0) color.setXYZ(i, steel.r, steel.g, steel.b);
+    }
+    super(geometry, material, capacity);
+    this.addEventListener('dispose', () => geometry.dispose());
+    this.name = 'train_drawbars';
+    this.raycast = () => {};
+    this.visible = false;
+    this.count = 0;
+    this.computeBoundingSphere();
+  }
+
+  begin(): void {
+    this.count = 0;
+    this.previous = -1;
+  }
+
+  place(root: THREE.Object3D, index: number, proxy: boolean,
+    spacing = index === 1 ? firstSpacing : TRAIN_CONFIG.boxcarSpacing, coupled = true): void {
+    const half = index === 0 ? TRAIN_CONFIG.locoVisualHalfLength : TRAIN_CONFIG.boxcarVisualHalfLength;
+    const height = proxy ? (index === 0 ? 1.5 : 0.97) : 0.92;
+    const seat = proxy ? (index === 0 ? 7.75 : 6.85) : half - 0.05;
+    const { position, quaternion } = root;
+    if (index > 0 && coupled && this.previous === index - 1) {
+      const gap = spacing - half - (index === 1 ? TRAIN_CONFIG.locoVisualHalfLength : half);
+      this.connect(root, gap, height, seat);
+    }
+    this.previous = index;
+    this.forward.copy(carForward).applyQuaternion(quaternion);
+    this.tip.set(0, 0.92, -half).applyQuaternion(quaternion).add(position);
+    this.rear.set(0, height, -seat).applyQuaternion(quaternion).add(position);
+  }
+
+  private connect(root: THREE.Object3D, gap: number, height: number, seat: number): void {
+    const { bar, delta, rear, tip, forward } = this;
+    const { position, quaternion } = root;
+    // Measure separation at the full-size shanks even while shorter proxies are on screen.
+    delta.set(0, 0.92, TRAIN_CONFIG.boxcarVisualHalfLength).applyQuaternion(quaternion).add(position).sub(tip);
+    if (delta.lengthSq() > (gap + 0.3) ** 2 || delta.dot(forward) >= 0 ||
+        delta.dot(forward.copy(carForward).applyQuaternion(quaternion)) >= 0) return;
+    bar.position.set(0, height, seat).applyQuaternion(quaternion).add(position);
+    delta.subVectors(rear, bar.position);
+    const length = delta.length();
+    if (!length) return;
+    bar.position.addScaledVector(delta, 0.5);
+    bar.scale.set(0.2, 0.2, length);
+    bar.quaternion.setFromUnitVectors(carForward, delta.divideScalar(length));
+    bar.updateMatrix();
+    this.setMatrixAt(this.count++, bar.matrix);
+  }
+
+  finish(): void {
+    this.visible = this.count > 0;
+    if (!this.visible) return;
+    this.computeBoundingSphere();
+    this.instanceMatrix.needsUpdate = true;
+  }
+}
+
 export function createLocoGeometry(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
   const black = 0x1e2022;
@@ -311,7 +409,7 @@ export function createLocoGeometry(): THREE.BufferGeometry {
   parts.push(coloredPart(smokebox, black));
 
   const chimney = new THREE.CylinderGeometry(0.42, 0.56, 1.7, 8);
-  chimney.translate(0, 2.6, -5.4);
+  chimney.translate(0, 4.89 - 2.5 - 0.85, -7.15);
   parts.push(coloredPart(chimney, black));
 
   const dome = new THREE.SphereGeometry(0.7, 8, 6, 0, Math.PI * 2, 0, Math.PI / 2);
@@ -332,13 +430,13 @@ export function createLocoGeometry(): THREE.BufferGeometry {
 
   for (const z of [-5.6, -2.2, 1.2, 4.6]) {
     for (const side of [-1, 1]) {
-      const wheel = new THREE.CylinderGeometry(0.85, 0.85, 0.35, 10);
+      const wheel = new THREE.CylinderGeometry(0.85, 0.85, 0.35, 12);
       wheel.rotateZ(Math.PI / 2);
-      wheel.translate(side * 1.65, -1.65, z);
+      wheel.translate(side * 0.86, -1.65, z);
       parts.push(coloredPart(wheel, steel));
     }
   }
-  return mergeColored(parts);
+  return mergeColored(parts).rotateY(Math.PI).translate(0, 2.5, 0);
 }
 
 export function createBoxcarGeometry(): THREE.BufferGeometry {
@@ -369,13 +467,13 @@ export function createBoxcarGeometry(): THREE.BufferGeometry {
     door.translate(side * 1.68, 0.5, 0);
     parts.push(coloredPart(door, stencil));
     for (const z of [-4.6, 4.6]) {
-      const wheel = new THREE.CylinderGeometry(0.72, 0.72, 0.3, 9);
+      const wheel = new THREE.CylinderGeometry(0.72, 0.72, 0.3, 12);
       wheel.rotateZ(Math.PI / 2);
-      wheel.translate(side * 1.55, -1.5, z);
+      wheel.translate(side * 0.86, -1.5, z);
       parts.push(coloredPart(wheel, steel));
     }
   }
-  return mergeColored(parts);
+  return mergeColored(parts).translate(0, 2.22, 0);
 }
 
 export function createTruckGeometry(): THREE.BufferGeometry {
@@ -416,9 +514,7 @@ export function createTruckGeometry(): THREE.BufferGeometry {
   return mergeColored(parts);
 }
 
-export function createFlakBunkerGeometry(): THREE.BufferGeometry {
-  // 2-story elevated concrete/timber Flak 88 tower (8.4 m deck, Panels 3-4 of master storyboard)
-  // paired with a low concrete Regelbau casemate (#78756E) + sandbag parapet (#B8A37E).
+export function createFlakTowerGeometry(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
   const concrete = 0x78756e;
   const concreteLight = 0x8a867e;
@@ -451,13 +547,12 @@ export function createFlakBunkerGeometry(): THREE.BufferGeometry {
   sideSlitT.translate(3.55, 3.6, 0);
   parts.push(coloredPart(sideSlitT, slit));
 
-  // Upper concrete collar + cantilevered gun deck slab (top at y = FLAK_TOWER_DECK_Y = 8.4 m)
   const upperStory = new THREE.BoxGeometry(7.2, 1.6, 7.2);
   upperStory.translate(0, 7.0, 0);
   parts.push(coloredPart(upperStory, concreteLight));
 
   const deckSlab = new THREE.BoxGeometry(8.4, 0.65, 8.4);
-  deckSlab.translate(0, 8.1, 0);
+  deckSlab.translate(0, FLAK_PLANK_Y - 0.325, 0);
   parts.push(coloredPart(deckSlab, timber));
 
   // Timber & sandbag parapet ring around the elevated gun deck (y = 8.4 .. 9.6 m)
@@ -473,18 +568,20 @@ export function createFlakBunkerGeometry(): THREE.BufferGeometry {
     parts.push(coloredPart(rail, sandbag));
   }
 
-  // Adjacent low Regelbau ammo bunker beside the tower base
-  const bx = 8.4;
-  const bz = 3.2;
+  return mergeColored(parts);
+}
+
+export function createFlakCasemateGeometry(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
   const body = new THREE.BoxGeometry(5.2, 2.7, 4.4);
-  body.translate(bx, 1.35, bz);
-  parts.push(coloredPart(body, concrete));
+  body.translate(0, 1.35, 0);
+  parts.push(coloredPart(body, 0x78756e));
   const roof = new THREE.BoxGeometry(6.0, 0.75, 5.2);
-  roof.translate(bx, 3.0, bz);
-  parts.push(coloredPart(roof, concreteLight));
+  roof.translate(0, 3.0, 0);
+  parts.push(coloredPart(roof, 0x8a867e));
   const slitGeo = new THREE.BoxGeometry(2.8, 0.65, 0.4);
-  slitGeo.translate(bx, 1.65, bz - 2.15);
-  parts.push(coloredPart(slitGeo, slit));
+  slitGeo.translate(0, 1.65, -2.15);
+  parts.push(coloredPart(slitGeo, 0x0d0e10));
 
   return mergeColored(parts);
 }
@@ -529,9 +626,11 @@ export class CombatVisuals {
   private readonly emberSparks: THREE.InstancedMesh;
   private readonly piaveEntitiesGroup = new THREE.Group();
   private readonly flakGuns: THREE.InstancedMesh;
-  private readonly flakBunkers: THREE.InstancedMesh;
+  private readonly flakTowers: THREE.InstancedMesh;
+  private readonly flakCasemates: THREE.InstancedMesh;
   private readonly trainLoco: THREE.InstancedMesh;
   private readonly trainBoxcars: THREE.InstancedMesh;
+  private readonly drawbars: TrainDrawbars;
   private readonly trucks: THREE.InstancedMesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
   private vehicleLoader?: AssetLoader;
   private readonly bf109: THREE.Group;
@@ -539,14 +638,12 @@ export class CombatVisuals {
   private bf109PropNode: THREE.Object3D | null = null;
   private bf109PropAngle = 0;
   private readonly wingmenGroups: THREE.Group[] = [];
-  private readonly wingmenProxies: THREE.Object3D[] = [];
-  private readonly wingmenPropNodes: Array<THREE.Object3D | null> = [];
   private readonly wingmenPropAngles: number[] = [];
   private readonly wingPropBlurs: THREE.InstancedMesh;
   private readonly contrails: THREE.InstancedMesh;
   private readonly contrailSegs: ContrailSeg[] = [];
   private readonly prevWingTips = new Map<string, { lx: number; ly: number; lz: number; rx: number; ry: number; rz: number; valid: boolean }>();
-  private flakGlbNodes: THREE.Object3D[] | null = null;
+  private flakGunLoaded = false;
   private stack: THREE.Object3D | null = null;
   private readonly chimney = new THREE.Vector3();
   private locoGlbNode: THREE.Group | null = null;
@@ -554,8 +651,8 @@ export class CombatVisuals {
   private readonly piers: THREE.InstancedMesh | null;
   private readonly pierBaseMatrices: THREE.Matrix4[] = [];
   private readonly pillarHidden: boolean[] = [false, false, false];
-  private readonly flakHidden: boolean[] = [];
-  private readonly flakBunkerVisible: boolean[] = [];
+  private readonly flakHidden = TARGETS_CONFIG.flakPositions.map(def => def.hidden);
+  private readonly flakSiteHidden = TARGETS_CONFIG.flakPositions.map(def => def.hidden);
   private readonly burstPuffs = new Map<number, PuffDesc[]>();
   private readonly liveExplosionIds = new Set<number>();
   private readonly seenExplosionIds = new Set<number>();
@@ -681,53 +778,34 @@ export class CombatVisuals {
       roughness: 0.86,
       metalness: 0.1,
     });
-    this.flakGuns = new THREE.InstancedMesh(
-      createFlakGunGeometry(),
-      gunMat,
-      TARGETS_CONFIG.flakPositions.length,
-    );
-    this.flakGuns.frustumCulled = false;
-    for (let i = 0; i < TARGETS_CONFIG.flakPositions.length; i += 1) {
-      const def = TARGETS_CONFIG.flakPositions[i]!;
-      if (def.hidden) {
-        this.flakGuns.setMatrixAt(i, ZERO_MATRIX);
-        this.flakHidden.push(true);
-        continue;
-      }
-      tmpObj.position.set(def.pos.x, def.pos.y + FLAK_TOWER_DECK_Y, def.pos.z);
-      tmpObj.rotation.set(0, (i === 0 ? 0.25 : -0.35), 0);
-      tmpObj.scale.set(1, 1, 1);
-      tmpObj.updateMatrix();
-      this.flakGuns.setMatrixAt(i, tmpObj.matrix);
-      this.flakHidden.push(false);
-    }
-    this.flakGuns.instanceMatrix.needsUpdate = true;
-    this.piaveEntitiesGroup.add(this.flakGuns);
-
-    this.flakBunkers = new THREE.InstancedMesh(
-      createFlakBunkerGeometry(),
-      gunMat,
-      TARGETS_CONFIG.flakPositions.length,
-    );
-    this.flakBunkers.frustumCulled = false;
-    for (let i = 0; i < TARGETS_CONFIG.flakPositions.length; i += 1) {
-      const def = TARGETS_CONFIG.flakPositions[i]!;
-      const visible = !def.hidden;
-      this.flakBunkerVisible.push(visible);
-      if (!visible) {
-        this.flakBunkers.setMatrixAt(i, ZERO_MATRIX);
-        continue;
-      }
-      tmpObj.position.set(def.pos.x, def.pos.y, def.pos.z);
-      tmpObj.rotation.set(0, i === 0 ? 0.25 : -0.35, 0);
-      tmpObj.scale.set(1, 1, 1);
-      tmpObj.updateMatrix();
-      this.flakBunkers.setMatrixAt(i, tmpObj.matrix);
-    }
-    this.flakBunkers.instanceMatrix.needsUpdate = true;
-    this.piaveEntitiesGroup.add(this.flakBunkers);
+    const flakBatch = (id: string, geometry: THREE.BufferGeometry) => {
+      const batch = new THREE.InstancedMesh(geometry, gunMat, flakSites.length);
+      batch.name = id + '_fallback';
+      batch.frustumCulled = false;
+      this.piaveEntitiesGroup.add(batch);
+      assetLoader?.placeModel(id, object => {
+        const mesh = object.getObjectByProperty('isMesh', true);
+        if (!(mesh instanceof THREE.Mesh)) return false;
+        batch.geometry.dispose();
+        batch.geometry = mesh.geometry;
+        batch.material = mesh.material;
+        batch.name = id;
+        batch.castShadow = batch.receiveShadow = true;
+        if (id === 'flak88') {
+          this.flakGunLoaded = true;
+          flakSites.forEach((_, i) => this.placeFlak(i));
+        }
+      });
+      return batch;
+    };
+    this.flakGuns = flakBatch('flak88', createFlakGunGeometry());
+    this.flakTowers = flakBatch('piave-flak-tower', createFlakTowerGeometry());
+    this.flakCasemates = flakBatch('piave-flak-casemate', createFlakCasemateGeometry());
+    flakSites.forEach((_, i) => this.placeFlak(i));
 
     this.trainLoco = new THREE.InstancedMesh(createLocoGeometry(), gunMat, 1);
+    this.trainLoco.name = 'train_loco_proxy';
+    this.trainLoco.castShadow = this.trainLoco.receiveShadow = true;
     this.trainLoco.frustumCulled = false;
     this.zeroAll(this.trainLoco);
     this.piaveEntitiesGroup.add(this.trainLoco);
@@ -737,7 +815,10 @@ export class CombatVisuals {
       gunMat,
       TRAIN_CONFIG.boxcarCount,
     );
+    this.trainBoxcars.castShadow = this.trainBoxcars.receiveShadow = true;
     this.addPool('train_boxcars', this.trainBoxcars, true);
+    this.drawbars = new TrainDrawbars(TRAIN_CONFIG.boxcarCount, gunMat);
+    this.piaveEntitiesGroup.add(this.drawbars);
 
     this.vehicleLoader = assetLoader;
     this.trucks = new THREE.InstancedMesh(
@@ -753,14 +834,10 @@ export class CombatVisuals {
 
     // Wingmen (Ala 2 & Ala 3) reuse the cached p47.glb template (zero extra texture VRAM).
     for (let i = 0; i < WINGMEN_CONFIG.defs.length; i += 1) {
-      const group = new THREE.Group();
+      const group = createP47(assetLoader);
       group.visible = false;
-      const proxy = createP47Proxy();
-      group.add(proxy);
       this.piaveEntitiesGroup.add(group);
       this.wingmenGroups.push(group);
-      this.wingmenProxies.push(proxy);
-      this.wingmenPropNodes.push(proxy.getObjectByName('propeller') ?? null);
       this.wingmenPropAngles.push(i * 1.7);
     }
 
@@ -784,22 +861,13 @@ export class CombatVisuals {
     this.contrails.renderOrder = 4;
     this.addPool('contrails', this.contrails);
 
-    const bf109Mat = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      flatShading: true,
-      roughness: 0.82,
-      metalness: 0.1,
-    });
-    this.bf109ProxyMesh = new THREE.Mesh(createBf109ProxyGeometry(), bf109Mat);
+    this.bf109ProxyMesh = createBf109Proxy();
+    this.bf109PropNode = this.bf109ProxyMesh.getObjectByName('propeller')!;
     this.bf109ProxyMesh.frustumCulled = false;
     this.bf109 = new THREE.Group();
     this.bf109.visible = false;
     this.bf109.add(this.bf109ProxyMesh);
     this.piaveEntitiesGroup.add(this.bf109);
-
-    if (assetLoader) {
-      this.wireGlbModels(assetLoader);
-    }
 
     const pierObj = scene.getObjectByName('piave_bridge_piers');
     this.piers = pierObj instanceof THREE.InstancedMesh ? pierObj : null;
@@ -812,103 +880,65 @@ export class CombatVisuals {
     }
   }
 
-  private wireGlbModels(assetLoader: AssetLoader): void {
-    // Share the already-cached p47.glb template across Ala 2 & Ala 3 (zero extra VRAM).
-    void assetLoader
-      .loadAssetOrProxy('p47', () => new THREE.Group())
-      .then((loaded) => {
-        if (loaded.source !== 'glb') return;
-        for (let i = 0; i < this.wingmenGroups.length; i += 1) {
-          const group = this.wingmenGroups[i]!;
-          const proxy = this.wingmenProxies[i]!;
-          group.remove(proxy);
-          proxy.traverse((child) => {
-            if (child instanceof THREE.Mesh) {
-              child.geometry.dispose();
-              const mats = Array.isArray(child.material) ? child.material : [child.material];
-              for (const m of mats) m.dispose();
-            }
-          });
-          const model = i === 0 ? loaded.object : loaded.object.clone(true);
-          group.add(model);
-          this.wingmenPropNodes[i] = model.getObjectByName('propeller') ?? null;
-        }
+  private loadFighter(assetLoader: AssetLoader): void {
+    assetLoader.placeModel('bf109', object => {
+      this.bf109.remove(this.bf109ProxyMesh);
+      this.bf109ProxyMesh.geometry.dispose();
+      if (this.bf109PropNode instanceof THREE.Mesh) this.bf109PropNode.geometry.dispose();
+      (this.bf109ProxyMesh.material as THREE.Material).dispose();
+      object.traverse((child) => {
+        if (child instanceof THREE.Mesh) child.frustumCulled = false;
       });
+      const gear = object.getObjectByName('gear');
+      if (gear) gear.visible = false;
+      this.bf109.add(object);
+      this.bf109PropNode = object.getObjectByName('propeller') ?? null;
+      if (this.bf109PropNode) this.bf109PropNode.rotation.z = this.bf109PropAngle;
+    });
+  }
 
-    void assetLoader
-      .loadAssetOrProxy('bf109', () => new THREE.Group())
-      .then((loaded) => {
-        if (loaded.source !== 'glb') return;
-        this.bf109.remove(this.bf109ProxyMesh);
-        this.bf109ProxyMesh.geometry.dispose();
-        (this.bf109ProxyMesh.material as THREE.Material).dispose();
-        loaded.object.traverse((child) => {
-          if (child instanceof THREE.Mesh) child.frustumCulled = false;
-        });
-        this.bf109.add(loaded.object);
-        this.bf109PropNode = loaded.object.getObjectByName('propeller') ?? null;
-      });
-
-    void assetLoader
-      .loadAssetOrProxy('flak88', () => new THREE.Group())
-      .then((loaded) => {
-        if (loaded.source !== 'glb') return;
-        const nodes: THREE.Object3D[] = [];
-        for (let i = 0; i < TARGETS_CONFIG.flakPositions.length; i += 1) {
-          const def = TARGETS_CONFIG.flakPositions[i]!;
-          const node = i === 0 ? loaded.object : loaded.object.clone(true);
-          node.position.set(def.pos.x, def.pos.y + FLAK_TOWER_DECK_Y, def.pos.z);
-          // Elevated Flak 88 barrel points along local -X; rotate -90 deg to aim south (-Z).
-          node.rotation.set(0, -Math.PI / 2 + (i === 0 ? 0.25 : -0.35), 0);
-          node.scale.setScalar(1.4);
-          node.visible = !this.flakHidden[i];
-          this.piaveEntitiesGroup.add(node);
-          nodes.push(node);
-        }
-        this.flakGlbNodes = nodes;
-        this.piaveEntitiesGroup.remove(this.flakGuns);
-        this.flakGuns.geometry.dispose();
-      });
+  private placeFlak(i: number): void {
+    const site = flakSites[i]!;
+    const gun = this.flakGunLoaded ? site.gun : site.proxy;
+    this.flakGuns.setMatrixAt(i, this.flakHidden[i] ? ZERO_MATRIX : gun);
+    this.flakTowers.setMatrixAt(i, this.flakSiteHidden[i] ? ZERO_MATRIX : site.tower);
+    this.flakCasemates.setMatrixAt(i, this.flakSiteHidden[i] ? ZERO_MATRIX : site.casemate);
+    this.flakGuns.instanceMatrix.needsUpdate = true;
+    this.flakTowers.instanceMatrix.needsUpdate = true;
+    this.flakCasemates.instanceMatrix.needsUpdate = true;
   }
 
   private loadTrain(assetLoader: AssetLoader): void {
-    void assetLoader
-      .loadAssetOrProxy('segunda-engine', () => new THREE.Group())
-      .then((loaded) => {
-        if (loaded.source !== 'glb') return;
-        const wrapper = new THREE.Group();
-        wrapper.visible = false;
-        wrapper.rotation.order = 'YXZ';
-        const stack = loaded.object.getObjectByName('StackLip');
-        if (!stack || !loaded.object.getObjectByProperty('isMesh', true)) return;
-        this.stack = stack;
-        wrapper.add(loaded.object);
-        this.piaveEntitiesGroup.add(wrapper);
-        this.locoGlbNode = wrapper;
-        this.piaveEntitiesGroup.remove(this.trainLoco);
-        this.trainLoco.geometry.dispose();
-      });
+    assetLoader.placeModel('segunda-engine', object => {
+      const wrapper = new THREE.Group();
+      wrapper.visible = false;
+      wrapper.rotation.order = 'YXZ';
+      const stack = object.getObjectByName('StackLip');
+      if (!stack || !object.getObjectByProperty('isMesh', true)) return false;
+      this.stack = stack;
+      wrapper.add(object);
+      this.piaveEntitiesGroup.add(wrapper);
+      this.locoGlbNode = wrapper;
+      this.piaveEntitiesGroup.remove(this.trainLoco);
+      this.trainLoco.geometry.dispose();
+    });
 
-    void assetLoader
-      .loadAssetOrProxy('segunda-boxcar', () => new THREE.Group())
-      .then((loaded) => {
-        if (loaded.source !== 'glb') return;
-        const model = loaded.object;
-        const meshes = model.getObjectsByProperty('isMesh', true);
-        const mesh = meshes[0];
-        if (meshes.length !== 1 || !(mesh instanceof THREE.Mesh)) return;
+    assetLoader.placeModel('segunda-boxcar', model => {
+      const meshes = model.getObjectsByProperty('isMesh', true);
+      const mesh = meshes[0];
+      if (meshes.length !== 1 || !(mesh instanceof THREE.Mesh)) return false;
 
-        model.updateMatrixWorld(true);
-        this.boxcarModelMatrix = mesh.matrixWorld;
+      model.updateMatrixWorld(true);
+      this.boxcarModelMatrix = mesh.matrixWorld;
 
-        const batch = this.trainBoxcars;
-        this.submitPool(batch, 0);
-        batch.geometry.dispose();
-        batch.geometry = mesh.geometry;
-        batch.material = mesh.material;
-        batch.castShadow = mesh.castShadow;
-        batch.receiveShadow = mesh.receiveShadow;
-      });
+      const batch = this.trainBoxcars;
+      this.submitPool(batch, 0);
+      batch.geometry.dispose();
+      batch.geometry = mesh.geometry;
+      batch.material = mesh.material;
+      batch.castShadow = mesh.castShadow;
+      batch.receiveShadow = mesh.receiveShadow;
+    });
   }
 
   setPiaveEntitiesVisible(visible: boolean): void {
@@ -969,7 +999,8 @@ export class CombatVisuals {
     this.syncSmoke(combat, simTimeSec, bridgeDown, steaming);
     if (this.vehicleLoader && renderState.screen === 'mission') {
       this.loadTrain(this.vehicleLoader);
-      void this.loadTruck(this.vehicleLoader);
+      this.vehicleLoader.placeModel('piave-truck', object => this.installTruck(object));
+      this.loadFighter(this.vehicleLoader);
       this.vehicleLoader = undefined;
     }
     this.syncTrucks(combat, alpha);
@@ -992,19 +1023,20 @@ export class CombatVisuals {
       }
     } else {
       if (locoVisible) {
-        tmpObj.position.copy(carAnchor(pose, 1.3));
-        tmpObj.rotation.set(-pose.pitchRad, pose.headingRad + Math.PI, 0, 'YXZ');
+        tmpObj.position.copy(pose);
+        tmpObj.rotation.set(pose.pitchRad, pose.headingRad, 0, 'YXZ');
         tmpObj.scale.set(1, 1, 1);
         tmpObj.updateMatrix();
-        this.chimney.set(0, 3.45, -5.4).applyMatrix4(tmpObj.matrix);
+        this.chimney.set(0, 4.89, 7.15).applyMatrix4(tmpObj.matrix);
         this.trainLoco.setMatrixAt(0, tmpObj.matrix);
-        tmpObj.rotation.order = 'XYZ';
       } else {
         this.trainLoco.setMatrixAt(0, ZERO_MATRIX);
       }
       this.trainLoco.instanceMatrix.needsUpdate = true;
     }
 
+    this.drawbars.begin();
+    if (locoVisible) this.drawbars.place(this.locoGlbNode ?? tmpObj, 0, !this.locoGlbNode);
     const model = this.boxcarModelMatrix;
     let count = 0;
     for (let i = 0; i < this.trainBoxcars.instanceMatrix.count; i += 1) {
@@ -1012,23 +1044,32 @@ export class CombatVisuals {
       if (!car || !isTrainCarRenderedLive(train, car)) continue;
       const carPose = piaveCarPose(car, combat, bridgeDown, alpha);
       if (carPose.z >= TRAIN_HIDE_Z) continue;
-      tmpObj.position.copy(model ? carPose : carAnchor(carPose, 1.3));
+      tmpObj.position.copy(carPose);
       tmpObj.rotation.set(carPose.pitchRad, carPose.headingRad, 0, 'YXZ');
       tmpObj.scale.set(1, 1, 1);
       tmpObj.updateMatrix();
+      const lead = i === 0 ? loco : train.boxcars[i - 1];
+      const spacing = i === 0 ? firstSpacing : TRAIN_CONFIG.boxcarSpacing;
+      let coupled = !!lead && Math.abs(lerp(lead.prevS - car.prevS, lead.s - car.s, alpha) - spacing) < 1e-5;
+      if (bridgeDown && lead && coupled) {
+        const a = lerp(lead.prevPos.z, lead.pos.z, alpha);
+        const b = lerp(car.prevPos.z, car.pos.z, alpha);
+        coupled = (a <= RAIL_POINTS.bridgeGapStartZ || b >= RAIL_POINTS.bridgeGapEndZ) &&
+          tippedSpan(a, combat, true) === tippedSpan(b, combat, true);
+      }
+      this.drawbars.place(tmpObj, i + 1, !model, spacing, coupled);
       if (model) tmpObj.matrix.multiply(model);
       this.trainBoxcars.setMatrixAt(count++, tmpObj.matrix);
     }
     tmpObj.rotation.order = 'XYZ';
     this.submitPool(this.trainBoxcars, count);
+    this.drawbars.finish();
     return locoVisible;
   }
 
-  private async loadTruck(loader: AssetLoader): Promise<void> {
-    const loaded = await loader.loadAssetOrProxy('piave-truck', () => new THREE.Group());
-    if (loaded.source !== 'glb') return;
-    const mesh = loaded.object.getObjectByProperty('isMesh', true);
-    if (!(mesh instanceof THREE.Mesh) || !(mesh.material instanceof THREE.MeshStandardMaterial)) return;
+  private installTruck(object: THREE.Object3D) {
+    const mesh = object.getObjectByProperty('isMesh', true);
+    if (!(mesh instanceof THREE.Mesh) || !(mesh.material instanceof THREE.MeshStandardMaterial)) return false as const;
     const batch = this.trucks;
     batch.geometry.dispose();
     batch.material.dispose();
@@ -1304,11 +1345,8 @@ export class CombatVisuals {
       const srcFlak = combat.flaks[shell.sourceIndex];
       if (srcFlak && !srcFlak.destroyed && flightAge < 0.14 && flashCursor < flashCap) {
         const k = 1 - flightAge / 0.14;
-        tmpObj.position.set(
-          srcFlak.pos.x,
-          srcFlak.pos.y + FLAK_TOWER_DECK_Y + 3.0,
-          srcFlak.pos.z,
-        );
+        const site = flakSites[shell.sourceIndex]!;
+        tmpObj.position.copy(this.flakGunLoaded ? site.muzzle : site.proxyMuzzle);
         tmpObj.rotation.set(flightAge * 14, flightAge * 19, 0);
         tmpObj.scale.setScalar(0.6 + 2.4 * k);
         tmpObj.updateMatrix();
@@ -1839,7 +1877,7 @@ export class CombatVisuals {
     this.bf109.quaternion.copy(tmpQuat);
 
     if (propDt > 0) {
-      const spinRate = computePropSpinRate(0.92, f.speed);
+      const spinRate = computePropSpinRate(0.92, lenVec3(f.velocity));
       this.bf109PropAngle = (this.bf109PropAngle + spinRate * propDt) % (Math.PI * 2);
     }
     if (this.bf109PropNode) {
@@ -1865,23 +1903,29 @@ export class CombatVisuals {
       const qa = quatFromEulerYXZDeg(w.prevRotationDeg.x, w.prevRotationDeg.y, w.prevRotationDeg.z);
       const qb = quatFromEulerYXZDeg(w.rotationDeg.x, w.rotationDeg.y, w.rotationDeg.z);
       const q = quatSlerp(qa, qb, alpha);
-      tmpQuat.set(q.x, q.y, q.z, q.w);
-      group.quaternion.copy(tmpQuat);
+      group.quaternion.set(q.x, q.y, q.z, q.w);
+      const departing = w.phase === 'GROUND' || w.phase === 'TAKEOFF';
+      if (departing) {
+        // Wingmen add the runway elevation to a wheel height that already includes it.
+        const lift = wy - WORLD_CONFIG.runway.y - WINGMEN_CONFIG.wheelY;
+        const offset = WORLD_CONFIG.runway.y * (1 - THREE.MathUtils.smoothstep(lift, 0, 2));
+        group.position.y = Math.max(WINGMEN_CONFIG.wheelY, wy - offset);
+      }
+      poseP47(group, departing ? group.position.y - WORLD_CONFIG.runway.y : Infinity);
 
       const inferredThrottle = clamp((w.speed - 20) / 45, 0.35, 1.0);
       const spinRate = computePropSpinRate(inferredThrottle, w.speed);
       const nextAngle =
         ((this.wingmenPropAngles[i] ?? 0) + spinRate * propDt) % (Math.PI * 2);
       this.wingmenPropAngles[i] = nextAngle;
-      const propNode = this.wingmenPropNodes[i];
+      const propNode = group.getObjectByName('propeller');
       if (propNode) {
         propNode.rotation.z = nextAngle;
       }
 
       if (spinRate > 19) {
-        tmpVecA.set(-0.0016, -0.0134, -4.55).applyQuaternion(tmpQuat);
-        tmpObj.position.set(wx + tmpVecA.x, wy + tmpVecA.y, wz + tmpVecA.z);
-        tmpObj.quaternion.copy(tmpQuat);
+        tmpObj.position.set(-0.0016, -0.0134, -4.55).applyQuaternion(group.quaternion).add(group.position);
+        tmpObj.quaternion.copy(group.quaternion);
         tmpObj.rotateZ(nextAngle * 0.72 + i * 1.7);
         tmpObj.scale.set(1, 1, 1);
         tmpObj.updateMatrix();
@@ -2009,48 +2053,13 @@ export class CombatVisuals {
       if (piersDirty) this.piers.instanceMatrix.needsUpdate = true;
     }
 
-    let gunsDirty = false;
-    let bunkersDirty = false;
     for (let i = 0; i < combat.flaks.length; i += 1) {
       const flak = combat.flaks[i]!;
-      const bunkerVisible = !flak.hidden;
-      if (bunkerVisible !== this.flakBunkerVisible[i]) {
-        this.flakBunkerVisible[i] = bunkerVisible;
-        if (!bunkerVisible) {
-          this.flakBunkers.setMatrixAt(i, ZERO_MATRIX);
-        } else {
-          const def = TARGETS_CONFIG.flakPositions[i]!;
-          tmpObj.position.set(def.pos.x, def.pos.y, def.pos.z);
-          tmpObj.rotation.set(0, i === 0 ? 0.25 : -0.35, 0);
-          tmpObj.scale.set(1, 1, 1);
-          tmpObj.updateMatrix();
-          this.flakBunkers.setMatrixAt(i, tmpObj.matrix);
-        }
-        bunkersDirty = true;
-      }
-
       const hide = flak.destroyed || flak.hidden;
-      if (hide !== this.flakHidden[i]) {
-        this.flakHidden[i] = hide;
-        if (this.flakGlbNodes) {
-          const node = this.flakGlbNodes[i];
-          if (node) node.visible = !hide;
-        } else {
-          if (hide) {
-            this.flakGuns.setMatrixAt(i, ZERO_MATRIX);
-          } else {
-            const def = TARGETS_CONFIG.flakPositions[i]!;
-            tmpObj.position.set(def.pos.x, def.pos.y + FLAK_TOWER_DECK_Y, def.pos.z);
-            tmpObj.rotation.set(0, i === 0 ? 0.25 : -0.35, 0);
-            tmpObj.scale.set(1, 1, 1);
-            tmpObj.updateMatrix();
-            this.flakGuns.setMatrixAt(i, tmpObj.matrix);
-          }
-          gunsDirty = true;
-        }
-      }
+      if (hide === this.flakHidden[i] && flak.hidden === this.flakSiteHidden[i]) continue;
+      this.flakHidden[i] = hide;
+      this.flakSiteHidden[i] = flak.hidden;
+      this.placeFlak(i);
     }
-    if (gunsDirty) this.flakGuns.instanceMatrix.needsUpdate = true;
-    if (bunkersDirty) this.flakBunkers.instanceMatrix.needsUpdate = true;
   }
 }

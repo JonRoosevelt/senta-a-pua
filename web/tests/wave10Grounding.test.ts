@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ENEMY_CONFIG, FLAK_CONFIG, TARGETS_CONFIG, TRUCKS_CONFIG, WINGMEN_CONFIG } from '../src/combat/config.ts';
 import { stepEnemyFighter } from '../src/combat/enemyFighter.ts';
-import { railXAtZ, railYAtZ } from '../src/combat/railPath.ts';
+import { railXAtZ, railYAtZ, SOUTH_GRADE_Z } from '../src/combat/railPath.ts';
 import {
   createCombatState,
   startTrucks,
@@ -238,12 +238,12 @@ describe('Wave 10 height grounding & collision sanity', () => {
       const rx = railXAtZ(z);
       const railY = railYAtZ(z, rx);
       const ground = samplePoValleyHeight(rx, z);
-      if (z >= 1900 && z <= 3250) {
+      if (z >= SOUTH_GRADE_Z && z <= 3250) {
         // Intentionally elevated bridge approach / deck corridor.
         expect(railY).toBeGreaterThanOrEqual(ground - 0.05);
         continue;
       }
-      const clearance = z < 1900 ? 0.8 : 1.1;
+      const clearance = z < SOUTH_GRADE_Z ? 0.8 : 1.1;
       expect(Math.abs(railY - clearance - ground)).toBeLessThanOrEqual(1.5);
     }
   });

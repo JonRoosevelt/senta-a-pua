@@ -421,3 +421,45 @@ A direção de arte do projeto segue o estilo **low-poly de alto contraste**:
 > - [x] Add [PR checks and release instructions](docs/WEB_RELEASE.md) for staging and main. Keep the installed PWA origin, four unlocked Preview chapters and Gym Lab. Keep production tuning read-only.
 > - [ ] Verify automated staging delivery at the protected fixed address, test the current Git SHA and obtain Jonathan's approval on the staging-to-main PR.
 > - [ ] Verify the production Git rebuild against the merged main SHA and check the public game.
+
+> **Web staging · Chapter entry · 2026-12-30**
+>
+> - [x] Spread scene preparation across frames during the Suzzara and Segunda Passagem briefings. Local Chrome review against `494b7fef` confirmed visible loading and retry instructions at 640 × 320 and 844 × 390. All eight simulated failures preserved the save through retry.
+> - [x] Ignore presses that start while launch is disabled. Local Chrome reproduced the issue with the web files in `f2540fb`. After the fix, all eight short taps and holds across readiness kept the same briefing open in both chapters at both sizes. Each fresh tap launched once.
+> - [ ] Check staging on physical phones. Hold a touch as launch becomes available, measure the first draw and check longer flights for intermittent pauses. One local Segunda run at 4× CPU slowdown still had a 55 ms task before launch.
+
+> **Web staging · Piave flight controls · 2026-12-30**
+>
+> - [x] Keep the stick, throttle and held flight keys active across Piave checkpoints. Touch and keyboard weapons require a fresh press. Local Chrome replay confirmed the transition into formation against `dbfa980`. Automated tests covered all three transitions in campaign and replay.
+> - [ ] Verify the later transitions in the browser. Physical phone testing and a 90-second flight to check for lost input and intermittent pauses remain open.
+
+> **Web staging · Segunda Passagem loading guidance · 2026-12-30**
+>
+> - [x] Show connection advice in the briefing and debrief after 10 seconds waiting for defense assets or immediately if the download fails. If the last save failed, warn that reloading could lose progress. The menu stays available. Reopening the mission keeps the original request.
+> - [x] Check the briefing on the local build based on `4774f46`. All eight Chrome touch simulations at 844 × 390 and 640 × 320 preserved campaign data and required a fresh tap to launch.
+> - [ ] Check the debrief and a failed save in the browser. Physical phone testing and investigation of intermittent flight pauses remain open.
+
+> **Web staging · Segunda Passagem climb over Pisa · 2026-12-30**
+>
+> - [x] Spread shadow work across frames when scenery arrives during the climb. Keep the previous ground shadows visible until the new mask is ready.
+> - [x] Compare two pairs of simulated touch flights against `9d74eb8` in Chromium on a Mac. With the same delayed cottage download, the longest frame gaps during the climb fell from 52.0 to 19.4 ms and from 60.4 to 20.2 ms. The stick stayed active through both turns.
+> - [x] Investigate the separate pause at the first flashback. The new build still showed gaps of 56.9 and 52.4 ms there.
+
+> **Web staging · Segunda Passagem flashback · 2026-12-30**
+>
+> - [x] Prepare the Brazil scenery across frames during the approach and boarding. Pause preparation while the player pauses the flashback.
+> - [x] Compare one pair of simulated touch flights against `809c37d` in Chromium on a Mac. The gap between animation callbacks at entry fell from 53.7 to 21.2 ms. The fades matched in the sampled frames. Pause, skip and replay preserved the chapter and save bytes.
+> - [x] Measure the first Rio draw under the wake and the return to rail flight. Gaps reached 53.2 and 59.6 ms respectively. See the follow-up below.
+
+> **Web staging · Piave bridge and railway · 2026-12-30**
+>
+> - [x] Align the train wheels and drawbars with the rails in Piave and Segunda Passagem. Grade the farm road over the ballast and leave the rail heads exposed.
+> - [x] Keep the engine level before it commits to the crossing. Once it commits, let it roll onto the fallen span before stopping. The paired desktop replay confirmed the stop at tick 188. All 1,270 tests passed on the candidate based on `ec5a046`.
+> - [ ] Revisit water contact at the tip of the collapsed south span. In late stops, the locomotive nose or the last boxcar can dip into the river.
+
+> **Web staging · Mission scenery and Gym Lab · 2026-12-30**
+>
+> - [x] Update vegetation, crossings, airfield props and buildings across four missions. Add Gym Lab views for inspection and retry missing scenery textures. Check the Pisa escorts on their wheels and confirm Piave braking still stops the train at tick 188.
+> - [x] Start linking Brazil shaders on deck and cache terrain and sky bounds before the first Rio frame. Two simulated touch flights in Chromium on a Mac measured gaps of 48.8 and 48.0 ms at Rio. All 1,317 tests passed on the candidate based on `863a518`.
+> - [ ] Profile the return to rail flight after the flashback closes. Both gaps exceeded the 50 ms target at 60.7 and 65.6 ms.
+> - [ ] Check the Pisa climb, Rio transition and return to flight on a physical phone and in Safari. Verify touch input, memory use and audio during replay.

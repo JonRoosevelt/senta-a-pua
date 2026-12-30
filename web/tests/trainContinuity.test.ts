@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { BOMB_CONFIG, TARGETS_CONFIG, TRAIN_CONFIG, WEAPONS_CONFIG } from '../src/combat/config.ts';
-import { RAIL_ESCAPE_Z, RAIL_POINTS, RAIL_PATH, railLength, railPoseAt, sAtZ } from '../src/combat/railPath.ts';
+import { RAIL_ESCAPE_Z, RAIL_POINTS, RAIL_PATH, railLength, railPoseAt, sAtZ, SOUTH_END } from '../src/combat/railPath.ts';
 import {
   applyBlastDamage,
   countDestroyedBoxcars,
@@ -17,11 +17,14 @@ import {
   isTrainWreckVisible,
   predictPiaveBombImpact,
   resetCombatState,
+  stepBombsAndBlasts,
   stepPlayerBullets,
   stepTrain,
   trainCarCenter,
   trainCarHalfLength,
   trainCars,
+  type CombatState,
+  type TrainCarState,
 } from '../src/combat/targets.ts';
 import { predictGunIntercept, type AimCandidate } from '../src/combat/weapons.ts';
 import { FIXED_DT } from '../src/core/clock.ts';
@@ -78,6 +81,82 @@ function advanceTrainUntil(
     elapsed += FIXED_DT;
   }
   return elapsed;
+}
+
+const GAP_EPS = 1e-3;
+const LOCO_HALF = TRAIN_CONFIG.locoVisualHalfLength;
+const limitZForMask = (mask: number) => (mask & 1 ? SOUTH_END.z : RAIL_POINTS.bridgeGapStartZ);
+
+function seedTrainAtZ(z: number): CombatState {
+  const combat = createCombatState();
+  combat.train.headS = sAtZ(z) + TRAIN_CONFIG.locoCenterOffset;
+  stepTrain(combat, 0);
+  stepTrain(combat, 0);
+  return combat;
+}
+
+function destroyPillarMask(combat: CombatState, mask: number): void {
+  combat.pillars.forEach((p, i) => {
+    if (mask & (1 << i)) damagePillar(combat, p, 999, 'bomb');
+  });
+}
+
+function restorePillarMask(combat: CombatState, mask: number): void {
+  applyMissionProgress(
+    combat,
+    {
+      phase: 'EGRESS',
+      destroyed: {
+        pillars: TARGETS_CONFIG.pillarIds.filter((_, i) => Boolean(mask & (1 << i))),
+        flaks: [],
+        train: [],
+        trucks: [],
+        fighter: false,
+      },
+      train_started: true,
+    },
+    'EGRESS',
+  );
+}
+
+function brakeToStableHalt(combat: CombatState, smooth = false): void {
+  const maxSmoothStep = (SPEED / TRAIN_CONFIG.brakeTimeSec) * FIXED_DT + 1e-3;
+  let prevHead = combat.train.headS;
+  let prevSpeed = combat.train.speed;
+  for (let i = 0; i < Math.round(15 / FIXED_DT); i += 1) {
+    stepTrain(combat, FIXED_DT);
+    expect(combat.train.headS).toBeGreaterThanOrEqual(prevHead);
+    if (smooth) {
+      expect(combat.train.speed).toBeLessThanOrEqual(prevSpeed + 1e-9);
+      expect(prevSpeed - combat.train.speed).toBeLessThanOrEqual(maxSmoothStep);
+    }
+    prevHead = combat.train.headS;
+    prevSpeed = combat.train.speed;
+  }
+  expect(combat.train.speed).toBe(0);
+  expect(combat.train.stopped).toBe(true);
+  const halted = combat.train.headS;
+  stepFor(combat, 3);
+  expect(combat.train.headS).toBe(halted);
+  expect(combat.train.speed).toBe(0);
+  expect(combat.train.stopped).toBe(true);
+}
+
+function expectCarsBeforeLimit(cars: ReadonlyArray<TrainCarState>, limitZ: number, intact = true): void {
+  for (const car of cars) {
+    expect(car.lostInGap).toBe(false);
+    if (intact) expect(car.destroyed).toBe(false);
+    expect(car.pos.z + trainCarHalfLength(car)).toBeLessThanOrEqual(limitZ - GAP_EPS + 1e-6);
+  }
+}
+
+function expectCoupledLead(combat: CombatState, leadCar: TrainCarState, limitZ: number, sec = 10): void {
+  const tail = combat.train.boxcars[combat.train.boxcars.length - 1]!;
+  const rem = Math.max(0, sAtZ(limitZ) - GAP_EPS - (leadCar.s + trainCarHalfLength(leadCar)));
+  const candidates: AimCandidate[] = [];
+  getAimCandidates(combat, candidates);
+  const lead = candidates.find((c) => c.id === `train:${tail.id}`)!.positionAt!(sec);
+  expect(lead.z).toBeCloseTo(railPoseAt(Math.min(tail.s + SPEED * sec, tail.s + rem)).z, 3);
 }
 
 describe('Rail path module', () => {
@@ -306,10 +385,11 @@ describe('Continuous train on railPath (Wave 5)', () => {
       expect(early.train.stopped).toBe(true);
       expect(early.train.speed).toBe(0);
       expect(early.train.escaped).toBe(false);
+      const expectedLimit = first === 0 ? SOUTH_END.z : RAIL_POINTS.bridgeGapStartZ;
       for (const car of trainCars(early.train)) {
         expect(car.lostInGap).toBe(false);
         expect(car.destroyed).toBe(false);
-        expect(car.pos.z + trainCarHalfLength(car)).toBeLessThanOrEqual(RAIL_POINTS.bridgeGapStartZ);
+        expect(car.pos.z + trainCarHalfLength(car)).toBeLessThanOrEqual(expectedLimit);
         expect(isTrainCarRenderedLive(early.train, car)).toBe(true);
         expect(isTrainCarTargetable(early.train, car)).toBe(true);
       }
@@ -534,7 +614,7 @@ describe('Continuous train on railPath (Wave 5)', () => {
     expect(zBySec[69]!).toBeGreaterThan(zBySec[60]!);
     expect(zBySec[78]!).toBeGreaterThan(zBySec[69]!);
     expect(zBySec[90]! + trainCarHalfLength(restoredWin.train.loco)).toBeLessThanOrEqual(
-      RAIL_POINTS.bridgeGapStartZ,
+      SOUTH_END.z,
     );
     expect(zBySec[150]!).toBeCloseTo(zBySec[90]!, 5);
     expect(restoredWin.train.stopped).toBe(true);
@@ -580,7 +660,7 @@ describe('Continuous train on railPath (Wave 5)', () => {
     expect(session.combat.train.escaped).toBe(false);
     expect(
       session.combat.train.loco.pos.z + trainCarHalfLength(session.combat.train.loco),
-    ).toBeLessThanOrEqual(RAIL_POINTS.bridgeGapStartZ);
+    ).toBeLessThanOrEqual(SOUTH_END.z);
 
     // Restoring a 1-pillar partial save still lets the train cross and escape.
     const restoredOne = createCombatState();
@@ -788,4 +868,190 @@ describe('Continuous train on railPath (Wave 5)', () => {
     const predictedFar = rearCand.positionAt!(10);
     expect(predictedFar.z - rear.pos.z).toBeLessThanOrEqual(headroom + 0.05);
   });
+
+  it.each([3, 5, 7, 6] as const)(
+    'brakes approaching train before south limit for destroyed mask %i',
+    (mask) => {
+      const combat = seedTrainAtZ(2245);
+      const startHeadS = combat.train.headS;
+      const limitZ = limitZForMask(mask);
+      destroyPillarMask(combat, mask);
+      expect(isBridgeDestroyed(combat)).toBe(true);
+      expect(combat.train.stopRequested).toBe(false);
+      expectCoupledLead(combat, combat.train.loco, limitZ, 10);
+      if (mask === 6) expectCoupledLead(combat, combat.train.loco, limitZ, 15);
+      brakeToStableHalt(combat, true);
+      expect(combat.train.escaped).toBe(false);
+      expect(combat.train.headS).toBeGreaterThan(startHeadS);
+      expect(
+        Math.abs(combat.train.loco.pos.z - (limitZ - TRAIN_CONFIG.gapStopMargin - LOCO_HALF)),
+      ).toBeLessThanOrEqual(0.2);
+      expectCarsBeforeLimit(trainCars(combat.train), limitZ);
+    },
+  );
+
+  it.each([0, 1, 2, 4] as const)(
+    'passes intact bridge mask %i without stopping or losing cars',
+    (mask) => {
+      const combat = seedTrainAtZ(2245);
+      destroyPillarMask(combat, mask);
+      expect(isBridgeDestroyed(combat)).toBe(false);
+      advanceTrainUntil(combat, () => combat.train.loco.pos.z > RAIL_POINTS.bridgeGapEndZ, 60);
+      expect(combat.train.loco.pos.z).toBeGreaterThan(RAIL_POINTS.bridgeGapEndZ);
+      expect(combat.train.stopped).toBe(false);
+      expect(combat.train.speed).toBe(SPEED);
+      expect(trainCars(combat.train).every((c) => !c.lostInGap)).toBe(true);
+    },
+  );
+
+  it.each([3, 5, 7, 6].flatMap((mask) => ([-0.01, 0.01] as const).map((delta) => [mask, delta] as const)))(
+    'handles hinge boundary mask %i offset %f without backward snap',
+    (mask, delta) => {
+      const combat = seedTrainAtZ(SOUTH_END.z - LOCO_HALF + delta);
+      const startHead = combat.train.headS;
+      const southDropped = Boolean(mask & 1);
+      const committed = southDropped && delta > 0;
+      const limitZ = southDropped && !committed ? SOUTH_END.z : RAIL_POINTS.bridgeGapStartZ;
+      destroyPillarMask(combat, mask);
+      expect(combat.train.stopRequested).toBe(southDropped);
+      expectCoupledLead(combat, combat.train.loco, limitZ);
+      brakeToStableHalt(combat);
+      if (delta > 0 || !southDropped) expect(combat.train.headS).toBeGreaterThan(startHead);
+      else expect(combat.train.headS).toBeGreaterThanOrEqual(startHead);
+      if (committed) expect(combat.train.loco.pos.z + LOCO_HALF).toBeGreaterThan(SOUTH_END.z);
+      if (!southDropped) {
+        expect(
+          Math.abs(combat.train.loco.pos.z - (RAIL_POINTS.bridgeGapStartZ - TRAIN_CONFIG.gapStopMargin - LOCO_HALF)),
+        ).toBeLessThanOrEqual(0.2);
+      }
+      expectCarsBeforeLimit(trainCars(combat.train), limitZ);
+    },
+  );
+
+  it.each([
+    { startZ: 2245, mask: 3, committed: false, checkCenter: true },
+    { startZ: 2245, mask: 5, committed: false, checkCenter: true },
+    { startZ: 2245, mask: 7, committed: false, checkCenter: true },
+    { startZ: 2245, mask: 6, committed: false, checkCenter: true },
+    { startZ: SOUTH_END.z - LOCO_HALF - 0.01, mask: 3, committed: false, checkCenter: false },
+    { startZ: SOUTH_END.z - LOCO_HALF + 0.01, mask: 3, committed: true, checkCenter: false },
+  ])('preserves south limit after restore at z=$startZ mask=$mask', ({ startZ, mask, committed, checkCenter }) => {
+    const combat = seedTrainAtZ(startZ);
+    const startHead = combat.train.headS;
+    const limitZ = committed ? RAIL_POINTS.bridgeGapStartZ : limitZForMask(mask);
+    restorePillarMask(combat, mask);
+    if (!checkCenter) expect(combat.train.stopRequested).toBe(true);
+    brakeToStableHalt(combat);
+    if (checkCenter || committed) expect(combat.train.headS).toBeGreaterThan(startHead);
+    else expect(combat.train.headS).toBeGreaterThanOrEqual(startHead);
+    if (checkCenter) {
+      expect(
+        Math.abs(combat.train.loco.pos.z - (limitZ - TRAIN_CONFIG.gapStopMargin - LOCO_HALF)),
+      ).toBeLessThanOrEqual(0.2);
+    }
+    if (committed) expect(combat.train.loco.pos.z + LOCO_HALF).toBeGreaterThan(SOUTH_END.z);
+    expectCarsBeforeLimit(trainCars(combat.train), limitZ);
+  });
+
+  it.each([
+    { startZ: 2245, mask: 3 },
+    { startZ: 2245, mask: 5 },
+    { startZ: 2245, mask: 7 },
+    { startZ: 2245, mask: 6 },
+    { startZ: 2295, mask: 3 },
+    { startZ: 2295, mask: 6 },
+  ])('halts live boxcars before south limit when loco is destroyed at z=$startZ mask=$mask', ({ startZ, mask }) => {
+    const combat = seedTrainAtZ(startZ);
+    const limitZ = limitZForMask(mask);
+    damageTrainCar(combat, combat.train.loco, 999, 'gun');
+    const wreckZ = combat.train.loco.destroyedPos!.z;
+    destroyPillarMask(combat, mask);
+    const leadVan = combat.train.boxcars[0]!;
+    const leadHalf = trainCarHalfLength(leadVan);
+    if (startZ === 2295) {
+      expect(leadVan.pos.z + leadHalf).toBeLessThan(SOUTH_END.z);
+      expectCoupledLead(combat, leadVan, limitZ);
+    }
+    brakeToStableHalt(combat);
+    expect(combat.train.loco.pos.z).toBe(wreckZ);
+    expectCarsBeforeLimit(combat.train.boxcars, limitZ);
+    if (startZ === 2295 && mask === 6) {
+      expect(leadVan.pos.z + leadHalf).toBeGreaterThan(SOUTH_END.z);
+    }
+  });
+
+  it.each([
+    {
+      z: 2432.6,
+      mask: 3,
+      lostIds: ['loco', 'boxcar_1', 'boxcar_2', 'boxcar_3', 'boxcar_4'],
+      survivorIds: ['boxcar_5'],
+      southSide: true,
+    },
+    {
+      z: 2591.32,
+      mask: 6,
+      lostIds: ['boxcar_4', 'boxcar_5'],
+      survivorIds: ['loco', 'boxcar_1', 'boxcar_2', 'boxcar_3'],
+      southSide: false,
+    },
+  ])('matches deterministic collapse loss set at z=$z mask=$mask', ({ z, mask, lostIds, survivorIds, southSide }) => {
+    const combat = seedTrainAtZ(z);
+    const cars = trainCars(combat.train);
+    destroyPillarMask(combat, mask);
+    expect(cars.filter((c) => c.lostInGap).map((c) => c.id)).toEqual(lostIds);
+    expect(cars.filter((c) => !c.lostInGap).map((c) => c.id)).toEqual(survivorIds);
+    for (const car of cars) expect(car.destroyed).toBe(false);
+    expect(combat.train.stopRequested).toBe(true);
+    const survivors = cars.filter((c) => !c.lostInGap);
+    const startZs = survivors.map((c) => c.pos.z);
+    brakeToStableHalt(combat);
+    survivors.forEach((car, i) => {
+      expect(isTrainCarTargetable(combat.train, car)).toBe(true);
+      if (southSide) {
+        expect(car.pos.z).toBeGreaterThan(startZs[i]!);
+        expect(car.pos.z + trainCarHalfLength(car)).toBeLessThanOrEqual(RAIL_POINTS.bridgeGapStartZ - GAP_EPS + 1e-6);
+      } else {
+        expect(car.pos.z - trainCarHalfLength(car)).toBeGreaterThanOrEqual(RAIL_POINTS.bridgeGapEndZ);
+      }
+    });
+  });
+
+  it.each([3, 6] as const)(
+    'matches predicted and live bomb impact during south hinge braking for mask %i',
+    (mask) => {
+      const release = { pos: { x: TRAIN_CONFIG.trackX, y: 120, z: 2295.65 }, vel: { x: 0, y: -35, z: 0 } };
+      const combat = seedTrainAtZ(2272);
+      destroyPillarMask(combat, mask);
+      const prediction = predictPiaveBombImpact(combat, release, false, 0)!;
+      expect(prediction).not.toBeNull();
+      const bomb = combat.bombs.items[0]!;
+      Object.assign(bomb, {
+        active: true,
+        pos: { ...release.pos },
+        prevPos: { ...release.pos },
+        vel: { ...release.vel },
+        ttl: BOMB_CONFIG.ttlSec,
+        touchAssist: false,
+      });
+      let elapsed = 0;
+      while (bomb.active && elapsed < 5) {
+        stepTrain(combat, FIXED_DT);
+        stepBombsAndBlasts(combat, FIXED_DT, 0);
+        elapsed += FIXED_DT;
+      }
+      const impact = combat.explosions.find((e) => e.kind === 'bomb')!.pos;
+      const fraction = (impact.y - bomb.prevPos.y) / (bomb.pos.y - bomb.prevPos.y);
+      expect(prediction.timeSec).toBeCloseTo(elapsed - (1 - fraction) * FIXED_DT, 6);
+      expect(prediction.pos).toEqual(impact);
+      if (mask === 3) {
+        expect(combat.train.loco.pos.z + LOCO_HALF).toBeLessThanOrEqual(SOUTH_END.z - GAP_EPS + 1e-6);
+        expect(impact.y).toBeLessThan(TARGETS_CONFIG.deckHitY);
+      } else {
+        expect(combat.train.loco.pos.z + LOCO_HALF).toBeGreaterThan(SOUTH_END.z);
+        expect(impact.y).toBeGreaterThan(TARGETS_CONFIG.deckHitY);
+        expect(combat.train.loco.destroyed).toBe(true);
+      }
+    },
+  );
 });

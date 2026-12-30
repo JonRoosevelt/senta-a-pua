@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { finishBuild } from './worldBuild.ts';
 import { computeSunDirectionTuple } from '../render/palette.ts';
 import { SHARED_HORIZON_SUN_DIR } from './poValley.ts';
 import { THEATRE_ATMOSPHERE } from './theatreHeights.ts';
@@ -19,9 +20,34 @@ export function createWinterMask() {
   return mask;
 }
 
-// Project the selected scenery once, before the first culling pass repacks its instances.
 export function bakeWinterShadows(mask: THREE.DataTexture, root: THREE.Group) {
-  const pixels = mask.image.data as Uint8Array;
+  finishBuild(buildWinterShadows(mask, root));
+}
+
+interface WinterCaster {
+  geometry: THREE.BufferGeometry;
+  world: THREE.Matrix4;
+  instances?: THREE.TypedArray;
+}
+
+export function buildWinterShadows(mask: THREE.DataTexture, root: THREE.Group) {
+  // Culling can repack instances as soon as the loader returns, before the first bake slice.
+  root.updateWorldMatrix(true, true);
+  const casters: WinterCaster[] = [];
+  for (const child of root.children) {
+    child.traverseVisible(mesh => {
+      if (!(mesh instanceof THREE.Mesh) || !mesh.castShadow) return;
+      const instances = mesh instanceof THREE.InstancedMesh
+        ? mesh.instanceMatrix.array.slice(0, mesh.count * 16) : undefined;
+      casters.push({ geometry: mesh.geometry, world: mesh.matrixWorld.clone(), instances });
+    });
+  }
+  return rasterizeWinterShadows(mask, casters);
+}
+
+function* rasterizeWinterShadows(mask: THREE.DataTexture, casters: WinterCaster[]) {
+  // Keep the complete Pisa mask available even on a first upload or context restore mid-bake.
+  const pixels = (mask.image.data as Uint8Array).slice();
   const local = new THREE.Matrix4();
   const projection = new THREE.Matrix4().set(
     1 / pitch, -sun.x / (sun.y * pitch), 0, width / 2,
@@ -53,28 +79,30 @@ export function bakeWinterShadows(mask: THREE.DataTexture, root: THREE.Group) {
       }
     }
   }
-  root.updateWorldMatrix(true, true);
-  for (const child of root.children) {
-    child.traverseVisible(mesh => {
-      if (!(mesh instanceof THREE.Mesh) || !mesh.castShadow) return;
-      const geometry: THREE.BufferGeometry = mesh.geometry;
-      const boughs = geometry.userData.winterBoughs as THREE.BufferAttribute | undefined;
-      const vertices = boughs ?? geometry.getAttribute('position');
-      const indices = boughs ? undefined : geometry.index?.array;
-      const count = indices?.length ?? vertices.count;
-      for (let i = 0; i < (mesh instanceof THREE.InstancedMesh ? mesh.count : 1); i++) {
-        if (mesh instanceof THREE.InstancedMesh) mesh.getMatrixAt(i, local);
-        else local.identity();
-        local.premultiply(mesh.matrixWorld).premultiply(projection);
-        for (let j = 0; j < count; j += 3) {
-          project(a, vertices, indices?.[j] ?? j);
-          project(b, vertices, indices?.[j + 1] ?? j + 1);
-          project(c, vertices, indices?.[j + 2] ?? j + 2);
-          fill(a, b, c);
-        }
+  let verticesSinceYield = 0;
+  for (const { geometry, world, instances } of casters) {
+    const boughs = geometry.userData.winterBoughs as THREE.BufferAttribute | undefined;
+    const vertices = boughs ?? geometry.getAttribute('position');
+    const indices = boughs ? undefined : geometry.index?.array;
+    const count = indices?.length ?? vertices.count;
+    for (let i = 0; i < (instances?.length ?? 16); i += 16) {
+      if (verticesSinceYield >= 12288) {
+        yield;
+        verticesSinceYield = 0;
       }
-    });
+      verticesSinceYield += count;
+      if (instances) local.fromArray(instances, i);
+      else local.identity();
+      local.premultiply(world).premultiply(projection);
+      for (let j = 0; j < count; j += 3) {
+        project(a, vertices, indices?.[j] ?? j);
+        project(b, vertices, indices?.[j + 1] ?? j + 1);
+        project(c, vertices, indices?.[j + 2] ?? j + 2);
+        fill(a, b, c);
+      }
+    }
   }
+  mask.image.data = pixels;
   mask.needsUpdate = true;
 }
 
@@ -127,6 +155,7 @@ function bakeBuildingDepth(mesh: THREE.InstancedMesh, doubleSided: boolean) {
   const pixels = new Uint8Array(size * size * mesh.count);
   const texture = new THREE.DataArrayTexture(pixels, size, size, mesh.count);
   texture.format = THREE.RedFormat;
+  texture.source.dataReady = false;
   texture.needsUpdate = true;
 
   const geometry = mesh.geometry;
@@ -140,9 +169,11 @@ function bakeBuildingDepth(mesh: THREE.InstancedMesh, doubleSided: boolean) {
   const extent = new THREE.Vector3();
   const span = new THREE.Vector3();
   mesh.updateWorldMatrix(true, false);
+  const world = mesh.matrixWorld.clone();
+  const instances = mesh.instanceMatrix.array.slice(0, mesh.count * 16);
   function orient(i: number) {
-    mesh.getMatrixAt(i, matrix);
-    matrix.premultiply(mesh.matrixWorld).setPosition(0, 0, 0).premultiply(basis);
+    matrix.fromArray(instances, 16 * i);
+    matrix.premultiply(world).setPosition(0, 0, 0).premultiply(basis);
   }
   for (let i = 0; i < mesh.count; i++) {
     orient(i);
@@ -161,47 +192,52 @@ function bakeBuildingDepth(mesh: THREE.InstancedMesh, doubleSided: boolean) {
     p.y = p.y * size - 0.5;
   }
   const layerSize = size * size;
-  const bakedOffsets = new Map<string, number>();
-  for (let i = 0; i < mesh.count; i++) {
-    orient(i);
-    // orient removes translation. Identical projections still need separate layers for batch packing.
-    const key = matrix.elements.join(',');
-    const offset = i * layerSize;
-    const source = bakedOffsets.get(key);
-    if (source !== undefined) {
-      pixels.copyWithin(offset, source, source + layerSize);
-      continue;
-    }
-    bakedOffsets.set(key, offset);
-    for (let j = 0; j < count; j += 3) {
-      project(a, j);
-      project(b, j + 1);
-      project(c, j + 2);
-      b.sub(a);
-      c.sub(a);
-      const area = b.x * c.y - b.y * c.x;
-      // Three renders the back faces of single-sided casters into the sun map.
-      if (area === 0 || (!doubleSided && area > 0)) continue;
-      const x0 = Math.ceil(a.x + Math.min(0, b.x, c.x)), x1 = a.x + Math.max(0, b.x, c.x);
-      if (x0 > x1) continue;
-      const y0 = Math.ceil(a.y + Math.min(0, b.y, c.y)), y1 = a.y + Math.max(0, b.y, c.y);
-      for (let y = y0; y <= y1; y++) {
-        const row = offset + y * size;
-        const dy = y - a.y;
-        const dyCx = dy * c.x, dyBx = dy * b.x;
-        for (let x = x0; x <= x1; x++) {
-          const dx = x - a.x;
-          const u = (dx * c.y - dyCx) / area;
-          if (u < 0) continue;
-          const v = (dyBx - dx * b.y) / area;
-          if (v < 0 || u + v > 1) continue;
-          const k = row + x;
-          pixels[k] = Math.max(pixels[k]!, Math.round(255 * (a.z + u * b.z + v * c.z)));
+  function* rasterize() {
+    const bakedOffsets = new Map<string, number>();
+    for (let i = 0; i < texture.image.depth; i++) {
+      orient(i);
+      // orient removes translation. Identical projections still need separate layers for batch packing.
+      const key = matrix.elements.join(',');
+      const offset = i * layerSize;
+      const source = bakedOffsets.get(key);
+      if (source !== undefined) {
+        pixels.copyWithin(offset, source, source + layerSize);
+        continue;
+      }
+      bakedOffsets.set(key, offset);
+      for (let j = 0; j < count; j += 3) {
+        if (j % 1536 === 0) yield;
+        project(a, j);
+        project(b, j + 1);
+        project(c, j + 2);
+        b.sub(a);
+        c.sub(a);
+        const area = b.x * c.y - b.y * c.x;
+        // Three renders the back faces of single-sided casters into the sun map.
+        if (area === 0 || (!doubleSided && area > 0)) continue;
+        const x0 = Math.ceil(a.x + Math.min(0, b.x, c.x)), x1 = a.x + Math.max(0, b.x, c.x);
+        if (x0 > x1) continue;
+        const y0 = Math.ceil(a.y + Math.min(0, b.y, c.y)), y1 = a.y + Math.max(0, b.y, c.y);
+        for (let y = y0; y <= y1; y++) {
+          const row = offset + y * size;
+          const dy = y - a.y;
+          const dyCx = dy * c.x, dyBx = dy * b.x;
+          for (let x = x0; x <= x1; x++) {
+            const dx = x - a.x;
+            const u = (dx * c.y - dyCx) / area;
+            if (u < 0) continue;
+            const v = (dyBx - dx * b.y) / area;
+            if (v < 0 || u + v > 1) continue;
+            const k = row + x;
+            pixels[k] = Math.max(pixels[k]!, Math.round(255 * (a.z + u * b.z + v * c.z)));
+          }
         }
       }
     }
+    texture.source.dataReady = true;
+    texture.needsUpdate = true;
   }
-  return { texture, center, basis: new THREE.Matrix3().setFromMatrix4(basis),
+  return { rasterize, texture, center, basis: new THREE.Matrix3().setFromMatrix4(basis),
     layers: Int32Array.from({ length: mesh.count }, (_, i) => i) };
 }
 
@@ -224,9 +260,13 @@ const sampleBuildingDepth = /* glsl */ `
   }
 `;
 
-export function winterSceneryShadow(material: THREE.MeshStandardMaterial, building?: THREE.InstancedMesh) {
+export function winterSceneryShadow(material: THREE.MeshStandardMaterial, building?: THREE.InstancedMesh,
+  schedule: (work: Generator<void, void>) => void = finishBuild) {
   const bake = building && bakeBuildingDepth(building, material.side === THREE.DoubleSide);
-  if (bake) material.addEventListener('dispose', () => bake.texture.dispose());
+  if (bake) {
+    schedule(bake.rasterize());
+    material.addEventListener('dispose', () => bake.texture.dispose());
+  }
   const compile = material.onBeforeCompile;
   const key = material.customProgramCacheKey();
   material.customProgramCacheKey = () => key + '|winter-scenery-v1-' + (bake?.layers.length ?? 0);
