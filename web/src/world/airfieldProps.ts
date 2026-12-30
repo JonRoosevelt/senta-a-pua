@@ -1,3 +1,5 @@
+import { apronMap, mapCanvas, mapNeutral, tint } from './apronCanvas.ts';
+import { paintVegetation, plantTile } from './vegetation.ts';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { WORLD_CONFIG } from '../core/config.ts';
@@ -78,30 +80,40 @@ function addTransformedBox(
   target.push(box);
 }
 
-function addSandbagArc(
-  target: THREE.BufferGeometry[],
-  cx: number,
-  cz: number,
-  radius: number,
-  segments: number,
-): void {
-  for (let i = 0; i < segments; i += 1) {
-    const angle = (i / segments) * Math.PI * 1.45 - 0.3;
-    const bx = cx + Math.cos(angle) * radius;
-    const bz = cz + Math.sin(angle) * radius;
-    addTransformedBox(target, 1.8, 0.95, 0.85, bx, 0.48, bz, 0, -angle + Math.PI / 2, 0);
+function addSandbags(parts: THREE.BufferGeometry[]) {
+  const cap = new THREE.Shape();
+  cap.moveTo(-0.9, -0.015);
+  cap.lineTo(0.9, -0.015);
+  cap.lineTo(0.9, 0.305);
+  cap.lineTo(0.72, 0.475);
+  cap.lineTo(-0.72, 0.475);
+  cap.lineTo(-0.9, 0.305);
+  cap.closePath();
+  const stack = [
+    colorGeometry(new THREE.BoxGeometry(1.8, 0.46, 0.85).translate(0, -0.245, 0), tint.bag),
+    colorGeometry(new THREE.ExtrudeGeometry(cap, { depth: 0.82, bevelEnabled: false }).translate(0, 0, -0.41), tint.bag),
+  ];
+  for (const [cx, cz, radius] of [[27, -631, 4.2], [29, -568, 4.5]] as const) {
+    for (let i = 0; i < 7; i++) {
+      const angle = (i / 7) * Math.PI * 1.45 - 0.3;
+      const x = cx + Math.cos(angle) * radius;
+      const z = cz + Math.sin(angle) * radius;
+      for (const part of stack) {
+        parts.push(mapCanvas(part.clone(), undefined, i % 2 === 1).rotateY(Math.PI / 2 - angle).translate(x, 0.48, z));
+      }
+    }
   }
+  for (const part of stack) part.dispose();
 }
 
-function addGableRoof(
-  target: THREE.BufferGeometry[],
+function gableRoof(
   w: number,
   ridgeHeight: number,
   d: number,
   x: number,
   baseY: number,
   z: number,
-): void {
+) {
   const shape = new THREE.Shape();
   shape.moveTo(-w * 0.52, 0);
   shape.lineTo(w * 0.52, 0);
@@ -113,7 +125,7 @@ function addGableRoof(
     bevelEnabled: false,
   });
   extrude.translate(x, baseY, z - d * 0.515);
-  target.push(extrude);
+  return extrude;
 }
 
 function colorGeometry(geo: THREE.BufferGeometry, hex: number): THREE.BufferGeometry {
@@ -169,7 +181,7 @@ export function buildHangarProxyGroup(
   const hRoofGeos: THREE.BufferGeometry[] = [];
   const hDarkGeos: THREE.BufferGeometry[] = [];
   addTransformedBox(hWoodGeos, h.w, h.h, h.d, h.x, h.h * 0.5, h.z);
-  addGableRoof(hRoofGeos, h.w, 4.2, h.d, h.x, h.h, h.z);
+  hRoofGeos.push(gableRoof(h.w, 4.2, h.d, h.x, h.h, h.z));
   addTransformedBox(hDarkGeos, 0.8, h.h * 0.72, h.d * 0.56, h.x - h.w * 0.5 - 0.1, h.h * 0.36, h.z);
   const hWoodMesh = new THREE.Mesh(mergeList(hWoodGeos), woodMat);
   hWoodMesh.castShadow = true;
@@ -180,6 +192,96 @@ export function buildHangarProxyGroup(
   const hDarkMesh = new THREE.Mesh(mergeList(hDarkGeos), darkMat);
   proxy.add(hWoodMesh, hRoofMesh, hDarkMesh);
   return proxy;
+}
+
+export function updatePiaveWindsock(pivot: THREE.Object3D, t: number) {
+  pivot.rotation.y = 0.4 + Math.sin(t * 1.9) * 0.18;
+  pivot.rotation.z = -0.14 + Math.sin(t * 4.3) * 0.08;
+}
+
+export function addPiaveApron(group: THREE.Group) {
+  const staticParts: THREE.BufferGeometry[] = [];
+  const tents = [
+    { x: 38, z: -651, w: 7.5, h: 2.2, d: 9.5 },
+    { x: 53, z: -641, w: 6.5, h: 2.0, d: 8.0 },
+    { x: 44, z: -504, w: 6.0, h: 1.9, d: 7.5 },
+  ];
+  for (const t of tents) {
+    const walls = new THREE.BoxGeometry(t.w, t.h, t.d).translate(0, t.h / 2, 0);
+    const roof = gableRoof(t.w, 1.8, t.d, 0, t.h, 0);
+    staticParts.push(
+      mapCanvas(colorGeometry(walls, tint.wall), t).translate(t.x, 0, t.z),
+      mapCanvas(colorGeometry(roof, tint.roof), t).translate(t.x, 0, t.z),
+    );
+  }
+  addSandbags(staticParts);
+
+  const poleX = 22;
+  const poleZ = -652;
+  const poleGeo = new THREE.CylinderGeometry(0.08, 0.12, 7.6, 5);
+  poleGeo.translate(poleX, 3.8, poleZ);
+  staticParts.push(colorGeometry(poleGeo, PALETTE.hangarDark));
+
+  const boulders: Array<[number, number, number]> = [
+    [23, -664, 1.35],
+    [25, -662, 0.95],
+    [24, -606, 1.2],
+    [23, -574, 1.4],
+    [25, -540, 1.1],
+    [-25, -646, 1.3],
+    [-27, -602, 1.45],
+    [-24, -550, 1.15],
+  ];
+  for (const [rx, rz, rs] of boulders) {
+    const rock = new THREE.DodecahedronGeometry(rs, 0);
+    rock.scale(1.15, 0.72, 1.0);
+    rock.rotateY(rx * 0.7);
+    rock.translate(rx, rs * 0.42, rz);
+    staticParts.push(colorGeometry(rock, 0x6b6958));
+  }
+
+  const flag = { x: 26, groundY: 0, z: -626 };
+  staticParts.push(...buildFlagpoleParts(flag.x, flag.groundY, flag.z));
+
+  for (const part of staticParts) {
+    if (!part.hasAttribute('uv')) mapNeutral(part);
+  }
+  const staticMerged = mergeGeometries(staticParts, false);
+  for (const p of staticParts) p.dispose();
+  if (!staticMerged) {
+    throw new Error('Failed to merge static airfield props');
+  }
+  const map = apronMap();
+  const staticMat = new THREE.MeshStandardMaterial({
+    map,
+    vertexColors: true,
+    roughness: 0.92,
+    metalness: 0.02,
+    flatShading: true,
+  });
+  staticMat.addEventListener('dispose', () => map.dispose());
+  applyValleyMist(staticMat);
+  const staticMesh = new THREE.Mesh(staticMerged, staticMat);
+  staticMesh.name = 'airfield_static_props';
+  staticMesh.castShadow = true;
+  staticMesh.receiveShadow = true;
+  group.add(staticMesh);
+
+  const sockPivot = new THREE.Group();
+  sockPivot.name = 'airfield_windsock';
+  sockPivot.position.set(poleX, 7.35, poleZ);
+  sockPivot.add(createRedWhiteWindsockMesh());
+  group.add(sockPivot);
+
+  group.add(
+    createWavingFlagMesh({
+      ...flag,
+      flag: 'brazil_1944',
+      yaw: 0.35,
+      name: 'piave_airfield_flag_brazil',
+    }),
+  );
+  return sockPivot;
 }
 
 export function createAirfieldStructures(
@@ -208,18 +310,7 @@ export function createAirfieldStructures(
     flatShading: true,
   });
 
-  const staticParts: THREE.BufferGeometry[] = [];
-  const tentGeos: THREE.BufferGeometry[] = [];
-  const darkGeos: THREE.BufferGeometry[] = [];
-  const tents = [
-    { x: 38, z: -651, w: 7.5, h: 2.2, d: 9.5 },
-    { x: 53, z: -641, w: 6.5, h: 2.0, d: 8.0 },
-    { x: 44, z: -504, w: 6.0, h: 1.9, d: 7.5 },
-  ];
-  for (const t of tents) {
-    addTransformedBox(tentGeos, t.w, t.h, t.d, t.x, t.h * 0.5, t.z);
-    addGableRoof(tentGeos, t.w, 1.8, t.d, t.x, t.h, t.z);
-  }
+  addPiaveApron(group);
   if (placements) {
     for (const [x, z, yaw] of [[30, -612, 0.28], [34, -603, 0.12]] as const) {
       // The cab faces -Z. Keep the nose behind the crate stack on the apron.
@@ -229,75 +320,6 @@ export function createAirfieldStructures(
         scale: 0.76,
       });
     }
-  }
-
-  addSandbagArc(tentGeos, 27, -631, 4.2, 7);
-  addSandbagArc(tentGeos, 29, -568, 4.5, 7);
-
-  const poleX = 22;
-  const poleZ = -652;
-  const poleGeo = new THREE.CylinderGeometry(0.08, 0.12, 7.6, 5);
-  poleGeo.translate(poleX, 3.8, poleZ);
-  darkGeos.push(poleGeo);
-
-  for (const g of tentGeos) staticParts.push(colorGeometry(g, PALETTE.tentCanvas));
-  for (const g of darkGeos) staticParts.push(colorGeometry(g, PALETTE.hangarDark));
-
-  const boulders: Array<[number, number, number]> = [
-    [23, -664, 1.35],
-    [25, -662, 0.95],
-    [24, -606, 1.2],
-    [23, -574, 1.4],
-    [25, -540, 1.1],
-    [-25, -646, 1.3],
-    [-27, -602, 1.45],
-    [-24, -550, 1.15],
-  ];
-  for (const [rx, rz, rs] of boulders) {
-    const rock = new THREE.DodecahedronGeometry(rs, 0);
-    rock.scale(1.15, 0.72, 1.0);
-    rock.rotateY(rx * 0.7);
-    rock.translate(rx, rs * 0.42, rz);
-    staticParts.push(colorGeometry(rock, 0x6b6958));
-  }
-
-  const flag = { x: 26, groundY: 0, z: -626 };
-  staticParts.push(...buildFlagpoleParts(flag.x, flag.groundY, flag.z));
-
-  const staticMerged = mergeGeometries(staticParts, false);
-  for (const p of staticParts) p.dispose();
-  if (!staticMerged) {
-    throw new Error('Failed to merge static airfield props');
-  }
-  const staticMat = new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    roughness: 0.92,
-    metalness: 0.02,
-    flatShading: true,
-  });
-  applyValleyMist(staticMat);
-  const staticMesh = new THREE.Mesh(staticMerged, staticMat);
-  staticMesh.name = 'airfield_static_props';
-  staticMesh.castShadow = true;
-  staticMesh.receiveShadow = true;
-  group.add(staticMesh);
-
-  const sockPivot = new THREE.Group();
-  sockPivot.name = 'airfield_windsock';
-  sockPivot.position.set(poleX, 7.35, poleZ);
-  sockPivot.add(createRedWhiteWindsockMesh());
-  group.add(sockPivot);
-
-  group.add(
-    createWavingFlagMesh({
-      ...flag,
-      flag: 'brazil_1944',
-      yaw: 0.35,
-      name: 'piave_airfield_flag_brazil',
-    }),
-  );
-
-  if (placements) {
     placements.church01.push({
       pos: { x: 82, y: -0.08, z: -608 },
       rotY: -Math.PI / 2,
@@ -369,7 +391,7 @@ export function createAirfieldStructures(
   addTransformedBox(tWoodGeos, 6.4, 0.45, 6.4, tx, 8.6, tz);
   addTransformedBox(tWoodGeos, 5.0, 2.2, 5.0, tx, 9.9, tz);
   addTransformedBox(tDarkGeos, 5.2, 1.1, 5.2, tx, 10.3, tz);
-  addGableRoof(tRoofGeos, 6.6, 1.9, 6.6, tx, 11.1, tz);
+  tRoofGeos.push(gableRoof(6.6, 1.9, 6.6, tx, 11.1, tz));
 
   const tWoodMesh = new THREE.Mesh(mergeList(tWoodGeos), woodMat);
   tWoodMesh.castShadow = true;
@@ -382,42 +404,33 @@ export function createAirfieldStructures(
   group.add(towerProxyGroup);
 
   if (assetLoader) {
-    void assetLoader
-      .loadAssetOrProxy('hangar01', () => new THREE.Group())
-      .then((loaded) => {
-        if (loaded.source !== 'glb') return;
-        group.remove(hangar1Proxy);
-        disposeGroupGeometries(hangar1Proxy);
-        loaded.object.position.set(hangar1Spec.x, 0.08, hangar1Spec.z);
-        loaded.object.scale.set(1.35, 1.35, 1.55);
-        applyValleyMistToObject(loaded.object);
-        group.add(loaded.object);
-      });
+    assetLoader.placeModel('hangar01', object => {
+      group.remove(hangar1Proxy);
+      disposeGroupGeometries(hangar1Proxy);
+      object.position.set(hangar1Spec.x, 0.08, hangar1Spec.z);
+      object.scale.set(1.35, 1.35, 1.55);
+      applyValleyMistToObject(object);
+      group.add(object);
+    });
 
-    void assetLoader
-      .loadAssetOrProxy('hangar02', () => new THREE.Group())
-      .then((loaded) => {
-        if (loaded.source !== 'glb') return;
-        group.remove(hangar2Proxy);
-        disposeGroupGeometries(hangar2Proxy);
-        loaded.object.position.set(hangar2Spec.x, 0.08, hangar2Spec.z);
-        loaded.object.rotation.set(0, Math.PI / 2, 0);
-        loaded.object.scale.set(1.45, 1.55, 1.55);
-        applyValleyMistToObject(loaded.object);
-        group.add(loaded.object);
-      });
+    assetLoader.placeModel('hangar02', object => {
+      group.remove(hangar2Proxy);
+      disposeGroupGeometries(hangar2Proxy);
+      object.position.set(hangar2Spec.x, 0.08, hangar2Spec.z);
+      object.rotation.set(0, Math.PI / 2, 0);
+      object.scale.set(1.45, 1.55, 1.55);
+      applyValleyMistToObject(object);
+      group.add(object);
+    });
 
-    void assetLoader
-      .loadAssetOrProxy('tower', () => new THREE.Group())
-      .then((loaded) => {
-        if (loaded.source !== 'glb') return;
-        group.remove(towerProxyGroup);
-        disposeGroupGeometries(towerProxyGroup);
+    assetLoader.placeModel('tower', object => {
+      group.remove(towerProxyGroup);
+      disposeGroupGeometries(towerProxyGroup);
 
-        loaded.object.position.set(tx, 0.08, tz);
-        applyValleyMistToObject(loaded.object);
-        group.add(loaded.object);
-      });
+      object.position.set(tx, 0.08, tz);
+      applyValleyMistToObject(object);
+      group.add(object);
+    });
   }
 
   return group;
@@ -431,6 +444,26 @@ function seededRand(seed: number): () => number {
   };
 }
 
+type TreeKind = 'poplar' | 'oak' | 'cypress' | 'fruit';
+interface TreeSpot {
+  x: number;
+  z: number;
+  scale: number;
+  kind: TreeKind;
+  berm?: boolean;
+  avenueRand?: () => number;
+  groundY?: number;
+}
+
+export function tintAvenue(mesh: THREE.InstancedMesh, shape: () => number) {
+  const tint = new THREE.Color();
+  for (let i = 0; i < mesh.count; i++) {
+    const amber = shape();
+    tint.setRGB(0.82 + 1.45 * amber, 0.81 + 0.31 * amber, 0.74 - 0.29 * amber);
+    mesh.setColorAt(i, tint);
+  }
+}
+
 export function createAutumnFoliage(
   placements?: WorldPropPlacements,
   groundOverlays?: THREE.Object3D[],
@@ -438,17 +471,6 @@ export function createAutumnFoliage(
 ): THREE.Group {
   const group = new THREE.Group();
   const rand = seededRand(19441106);
-
-  type TreeKind = 'poplar' | 'oak' | 'cypress' | 'fruit';
-  interface TreeSpot {
-    x: number;
-    z: number;
-    scale: number;
-    kind: TreeKind;
-    berm?: boolean;
-    avenueRand?: () => number;
-    groundY?: number;
-  }
 
   let spots: TreeSpot[] = [];
 
@@ -813,12 +835,7 @@ export function createAutumnFoliage(
 
   const shape = seededRand(19441123);
   const avenue = landscapeBatch(group, (x, z) => samplePoValleyVisualY(x, z, true), mesh => {
-    const tint = new THREE.Color();
-    for (let i = 0; i < mesh.count; i++) {
-      const amber = shape();
-      tint.setRGB(0.82 + 1.45 * amber, 0.81 + 0.31 * amber, 0.74 - 0.29 * amber);
-      mesh.setColorAt(i, tint);
-    }
+    tintAvenue(mesh, shape);
     register?.(mesh);
   });
   spots = spots.filter(s => {
@@ -842,7 +859,12 @@ export function createAutumnFoliage(
     avenue.plant('poplar', x, z, scale, shape() * Math.PI * 2, 1.45);
   }
   avenue.load();
+  plantAutumnTrees(group, spots, rand, samplePoValleyVisualY, groundOverlays);
+  return group;
+}
 
+export function plantAutumnTrees(group: THREE.Group, spots: TreeSpot[], rand: () => number,
+  height: (x: number, z: number) => number, groundOverlays?: THREE.Object3D[]) {
   const poplars = spots.filter((s) => s.kind === 'poplar');
   const oaks = spots.filter((s) => s.kind === 'oak');
   const fruits = spots.filter((s) => s.kind === 'fruit');
@@ -858,6 +880,8 @@ export function createAutumnFoliage(
     metalness: 0.0,
     flatShading: true,
   });
+  plantTile(trunkGeo, 0);
+  paintVegetation(trunkMat);
   applyValleyMist(trunkMat);
   const trunksMesh = new THREE.InstancedMesh(trunkGeo, trunkMat, spots.length);
   trunksMesh.castShadow = true;
@@ -869,6 +893,8 @@ export function createAutumnFoliage(
     metalness: 0.0,
     flatShading: true,
   });
+  plantTile(crownGeo, 13);
+  paintVegetation(crownMat);
   applyValleyMist(crownMat);
   const totalCrownInstances = poplars.length * 2 + oaks.length * 3 + fruits.length * 2;
   const broadleafCrowns = new THREE.InstancedMesh(crownGeo, crownMat, totalCrownInstances);
@@ -884,6 +910,8 @@ export function createAutumnFoliage(
     metalness: 0.0,
     flatShading: true,
   });
+  plantTile(cypressGeo, 14);
+  paintVegetation(cypressMat);
   applyValleyMist(cypressMat);
   const cypressMesh = new THREE.InstancedMesh(cypressGeo, cypressMat, cypresses.length);
   cypressMesh.name = 'veneto_cypress_landmarks';
@@ -912,7 +940,7 @@ export function createAutumnFoliage(
   const groundRay = new THREE.Raycaster(new THREE.Vector3(), new THREE.Vector3(0, -1, 0));
   for (let i = 0; i < spots.length; i += 1) {
     const s = spots[i]!;
-    let groundY = samplePoValleyVisualY(s.x, s.z);
+    let groundY = height(s.x, s.z);
     dummy.rotation.set(0, (s.avenueRand ?? rand)() * Math.PI * 2, 0);
     if (s.kind === 'oak') {
       dummy.scale.set(s.scale * 1.08, s.scale * 0.74, s.scale * 1.08);
@@ -1053,5 +1081,4 @@ export function createAutumnFoliage(
   cypressMesh.instanceMatrix.needsUpdate = true;
 
   group.add(trunksMesh, broadleafCrowns, cypressMesh);
-  return group;
 }

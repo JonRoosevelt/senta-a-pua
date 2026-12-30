@@ -48,6 +48,7 @@ import { mountGameSirUsb, type GameSirUsbHandle } from './platform/gameSirUsb.ts
 import { createBrowserStorageAdapter } from './platform/browserStorage.ts';
 import { TouchControls, isTouchDevice } from './platform/touchControls.ts';
 import { SaveManager } from './save/saveManager.ts';
+import { sceneryFailures } from './render/assetRecovery.ts';
 import { AssetLoader } from './render/assetLoader.ts';
 import { createFlightBlur } from './render/flightBlur.ts';
 import { ChaseCameraController } from './render/camera.ts';
@@ -647,10 +648,20 @@ async function boot(): Promise<void> {
     applyPauseState();
   }
 
+  let memoryPreparedAt = -1;
+  const retryAssets = () => {
+    world.retryAssets();
+    if (session.isSegundaChapter() && state.mission.screen === 'mission') {
+      memoryPreparedAt = session.segunda.revision;
+      void memory.prepare();
+    }
+  };
+
   const snapView = (): void => {
     arrival.clear();
     microTips.dismissCurrent();
     syncWorldTheatre();
+    if (state.mission.screen !== 'menu') retryAssets();
     buildWorldRenderState(state, 1, renderState, session.combat.shakeIntensity);
     syncCameraTargets();
     cameraController.snapToPlayer(renderState.player);
@@ -697,6 +708,7 @@ async function boot(): Promise<void> {
   };
 
   const screenCallbacks: ScreenCallbacks = {
+    onRetryAssets: retryAssets,
     onStart: () => {
       sound.unlock();
       syncScreens();
@@ -809,6 +821,7 @@ async function boot(): Promise<void> {
       snapView();
     },
     onResume: () => {
+      retryAssets();
       disconnectPauseNotice = false;
       session.resume();
       keyboard.waitForNeutralGamepad();
@@ -1029,8 +1042,14 @@ async function boot(): Promise<void> {
       snapView();
       keyboard.waitForNeutralGamepad();
     });
+  const assetIssues = () => [...new Set([
+    ...Array.from(assetLoader.failures.values(), entry => entry.id), ...sceneryFailures.values(), ...memory.failures,
+    ...(world.failedPanorama ? [world.failedPanorama] : []),
+  ])].join(', ');
+  chapterGym?.bindAssets(retryAssets, assetIssues);
   gymModule?.bindVisibility(world.scene, camera);
   const gym = gymModule?.installGym(session, {
+    retryAssets, issues: assetIssues,
     pause: open => {
       resetInputs();
       touch?.syncThrottle();
@@ -1076,7 +1095,10 @@ async function boot(): Promise<void> {
       const inMemory = session.segunda.phase === 'memory';
       if (segundaTick) {
         syncWorldTheatre();
-        void memory.prepare();
+        if (memoryPreparedAt !== session.segunda.revision) {
+          memoryPreparedAt = session.segunda.revision;
+          void memory.prepare();
+        }
         void sound.prepareMemoryWake();
       }
       const previousSuffolkPhase = session.suffolk.phase;

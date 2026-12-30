@@ -1,3 +1,4 @@
+import { FailedAssets, paintedScene, sceneryFailures } from './assetRecovery.ts';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
@@ -35,6 +36,7 @@ export interface InstancedAssetOptions {
   frustumCulled?: boolean;
   matteClamp?: boolean;
   localMaterial?: boolean;
+  signal?: AbortSignal;
   onLoaded?: (mesh: THREE.InstancedMesh) => void;
 }
 
@@ -82,6 +84,10 @@ const SHARED_ATLAS_IDS = new Set([
   'boxes01',
   'barricade01',
   'crate',
+]);
+const NON_BLOCKING_LOADS = new Set([
+  ...SHARED_ATLAS_IDS, 'piave-railway-bridge',
+  'winter-farmhouse-lod', 'winter-outbuilding', 'winter-smoking-farmhouse',
 ]);
 const GLASS_NAME_RE = /glass|canopy|windshield|cockpit_glass/i;
 
@@ -228,6 +234,41 @@ export class AssetLoader {
   private readonly sharedTextures = new Map<string, Promise<THREE.Texture>>();
   private readonly loadQueue: QueuedLoadTask[] = [];
   private isDraining = false;
+  readonly failures = new FailedAssets<{ id: string; proxy: boolean }>();
+  private missingEntry = false;
+  private disposed = false;
+
+  retryFailed() {
+    if (this.missingEntry) {
+      this.manifestPromise = null;
+      this.missingEntry = false;
+    }
+    this.failures.retry();
+    sceneryFailures.retry();
+  }
+
+  discardTemplate(id: string) {
+    this.templateCache.delete(id);
+  }
+
+  placeModel(id: string, install: (object: THREE.Object3D) => void | false, failed?: () => void) {
+    const unavailable = () => {
+      if (this.disposed) return;
+      this.failures.set(retry, { id, proxy: true });
+      failed?.();
+    };
+    const retry = () => {
+      void this.loadAssetOrProxy(id, () => new THREE.Group()).then(result => {
+        if (this.disposed) return;
+        if (result.source === 'glb') {
+          if (install(result.object) !== false) return;
+          this.discardTemplate(id);
+        }
+        unavailable();
+      }, unavailable);
+    };
+    retry();
+  }
 
   constructor(options?: { manifestUrl?: string; dracoDecoderPath?: string; mobile?: boolean }) {
     this.manifestUrl = options?.manifestUrl ?? './assets/manifest.json';
@@ -262,7 +303,7 @@ export class AssetLoader {
     }));
   }
 
-  async loadManifest(): Promise<AssetManifest | null> {
+  async loadManifest(required?: readonly string[]): Promise<AssetManifest | null> {
     if (!this.manifestPromise) {
       this.manifestPromise = fetch(this.manifestUrl)
         .then(async (res) => {
@@ -277,8 +318,13 @@ export class AssetLoader {
           };
         })
         .catch(() => null);
+      void this.manifestPromise.then(manifest => {
+        if (!manifest) this.manifestPromise = null;
+      });
     }
-    return this.manifestPromise;
+    const manifest = await this.manifestPromise;
+    if (manifest && required?.some(id => !manifest.assets[id]?.url)) this.missingEntry = true;
+    return manifest;
   }
 
   async loadAssetOrProxy(
@@ -302,16 +348,21 @@ export class AssetLoader {
   ): Promise<THREE.InstancedMesh | null> {
     if (transforms.length === 0) return null;
     const template = await this.loadTemplate(id);
-    if (!template) return null;
-
+    if (this.disposed || options?.signal?.aborted) return null;
+    const sourceMesh = template && findPrimaryMesh(template);
+    const rawMat = Array.isArray(sourceMesh?.material) ? sourceMesh.material[0] : sourceMesh?.material;
+    if (!sourceMesh || !rawMat) {
+      const retry = () => {
+        options?.signal?.removeEventListener('abort', cancel);
+        void this.loadInstancedAsset(id, transforms, parent, fallback, options);
+      };
+      const cancel = () => this.failures.delete(retry);
+      this.failures.set(retry, { id: options?.name ?? id, proxy: !!fallback });
+      options?.signal?.addEventListener('abort', cancel);
+      if (template) this.discardTemplate(id);
+      return null;
+    }
     template.updateMatrixWorld(true);
-    const sourceMesh = findPrimaryMesh(template);
-    if (!sourceMesh) return null;
-
-    const rawMat = Array.isArray(sourceMesh.material)
-      ? sourceMesh.material[0]
-      : sourceMesh.material;
-    if (!rawMat) return null;
 
     const material = options?.localMaterial ? rawMat.clone() : rawMat;
     if (options?.matteClamp ?? true) {
@@ -340,7 +391,7 @@ export class AssetLoader {
   }
 
   private async loadTemplate(id: string): Promise<THREE.Object3D | null> {
-    const manifest = await this.loadManifest();
+    const manifest = await this.loadManifest([id]);
     const entry = manifest?.assets[id];
     if (!entry?.url) return null;
 
@@ -379,8 +430,8 @@ export class AssetLoader {
       while (this.loadQueue.length > 0) {
         const task = this.loadQueue.shift()!;
         const load = this.loadGlbTemplate(task.id, task.entry).then(task.resolve, task.reject);
-        // Keep dispatch priority, but a stalled atlas must not hold up the other family or a later train.
-        if (task.id !== 'piave-railway-bridge' && !SHARED_ATLAS_IDS.has(task.id)) await load;
+        // Pending scenery maps must not hold the serial slot needed by Segunda's gun and wagon.
+        if (!NON_BLOCKING_LOADS.has(task.id)) await load;
         // Yield between models so WebKit can reclaim temporary ArrayBuffers/ImageBitmaps.
         if (this.loadQueue.length > 0) {
           await new Promise<void>((r) => setTimeout(r, 0));
@@ -394,7 +445,7 @@ export class AssetLoader {
   private async loadGlbTemplate(id: string, entry: AssetManifestEntry): Promise<THREE.Object3D> {
     const gltf = await this.gltfLoader.loadAsync(entry.url);
     const root = new THREE.Group();
-    const scene = gltf.scene;
+    const scene = paintedScene(gltf);
 
     if (entry.scale) {
       scene.scale.set(entry.scale[0], entry.scale[1], entry.scale[2]);
@@ -435,6 +486,8 @@ export class AssetLoader {
   }
 
   dispose(): void {
+    this.disposed = true;
+    this.failures.clear();
     this.dracoLoader.dispose();
     this.templateCache.clear();
     for (const request of this.sharedTextures.values()) {

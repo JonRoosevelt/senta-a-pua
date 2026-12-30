@@ -1,3 +1,5 @@
+import { routeBatch, routeMaterial, staffCar } from './routeProps.ts';
+import { paintVegetation, plantTile } from './vegetation.ts';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { crossingMaterial, projectStone } from './crossings.ts';
@@ -45,10 +47,11 @@ function isClearPlacement(x: number, z: number, pad = 28): boolean {
   return true;
 }
 
-function colorize(geo: THREE.BufferGeometry, hex: number): THREE.BufferGeometry {
+function colorize(geo: THREE.BufferGeometry, hex: number, tile?: number): THREE.BufferGeometry {
   const out = geo.index ? geo.toNonIndexed() : geo.clone();
   geo.dispose();
-  out.deleteAttribute('uv');
+  if (tile === undefined) out.deleteAttribute('uv');
+  else plantTile(out, tile);
   out.computeVertexNormals();
   const count = out.attributes.position!.count;
   const col = new THREE.Color(hex);
@@ -72,14 +75,15 @@ function pushBox(
   z: number,
   ry: number,
   hex: number,
+  tile?: number,
 ): void {
   const box = new THREE.BoxGeometry(w, h, d);
   if (ry !== 0) box.rotateY(ry);
   box.translate(x, y, z);
-  parts.push(colorize(box, hex));
+  parts.push(colorize(box, hex, tile));
 }
 
-function mergeStaticMesh(
+export function mergeStaticMesh(
   parts: THREE.BufferGeometry[],
   name: string,
   castShadow: boolean,
@@ -95,6 +99,7 @@ function mergeStaticMesh(
     roughness: 0.92,
     metalness: 0.02,
   });
+  if (merged.hasAttribute('uv')) paintVegetation(mat);
   applyValleyMist(mat);
   const mesh = new THREE.Mesh(merged, mat);
   mesh.name = name;
@@ -148,16 +153,53 @@ function placeFarmhouses(placements: WorldPropPlacements): void {
   }
 }
 
+export function hillsidePine(parts: THREE.BufferGeometry[], x: number, gy: number, z: number, scale: number, rand: () => number) {
+  const pineTrunk = 0x4b3624;
+  const pinePalette = [0x2a3e2f, 0x243629, 0x324735] as const;
+  const trunkH = 3.4 * scale;
+  const trunk = new THREE.CylinderGeometry(0.28 * scale, 0.44 * scale, trunkH, 5, 1, true);
+  trunk.translate(x, gy + trunkH * 0.5 - 0.35, z);
+  parts.push(colorize(trunk, pineTrunk, 0));
+
+  const colLower = pinePalette[Math.floor(rand() * pinePalette.length)]!;
+  const colUpper = pinePalette[Math.floor(rand() * pinePalette.length)]!;
+  const yaw = rand() * Math.PI * 2;
+
+  const lowerH = 6.8 * scale;
+  const lowerCone = new THREE.ConeGeometry(3.2 * scale, lowerH, 5);
+  lowerCone.rotateY(yaw);
+  lowerCone.translate(x, gy + 2.6 * scale + lowerH * 0.5, z);
+  parts.push(colorize(lowerCone, colLower, 1));
+
+  const upperH = 5.6 * scale;
+  const upperCone = new THREE.ConeGeometry(2.2 * scale, upperH, 5);
+  upperCone.rotateY(yaw + 0.52);
+  upperCone.translate(x + 0.18 * scale, gy + 6.9 * scale + upperH * 0.5, z);
+  parts.push(colorize(upperCone, colUpper, 1));
+}
+
+export function kitchenBed(parts: THREE.BufferGeometry[], gx: number, gy: number, gz: number, yaw: number) {
+  const sin = Math.sin(yaw), cos = Math.cos(yaw);
+  pushBox(parts, 5.5, 0.16, 4.0, gx, gy + 0.08, gz, yaw, 0x4e3b27, 3);
+  for (const rowOff of [-1.15, 0, 1.15]) {
+    const lx = gx + sin * rowOff;
+    const lz = gz + cos * rowOff;
+    pushBox(parts, 4.8, 0.58, 0.54, lx, gy + 0.36, lz, yaw, 0x49522b, 9);
+  }
+}
+
+export function vinePanel(parts: THREE.BufferGeometry[], rx: number, ryHeight: number, rz: number, subLen: number, yaw: number, col: number) {
+  pushBox(parts, 2.6, 0.55, subLen * 1.02, rx, ryHeight - 0.08, rz, yaw, 0x5d4a34, 3);
+  pushBox(parts, 1.25, 1.45, subLen * 0.94, rx, ryHeight + 0.68, rz, yaw, col, 7);
+}
+
 function buildFloraVineyardsAndBanksMesh(placements?: WorldPropPlacements): THREE.Mesh {
   const parts: THREE.BufferGeometry[] = [];
   const rand = seededRand(19441122);
 
   const trunkWood = 0x5c4028;
-  const pineTrunk = 0x4b3624;
-  const pinePalette = [0x2a3e2f, 0x243629, 0x324735] as const;
   const hedgerowCol = 0x4d5932;
   const scrubPalette = [0x6a6f3b, 0x856b3e, 0x566134] as const;
-  const soilDark = 0x5d4a34;
   const vinePalette = [0x6a6f3b, 0x856b3e, 0x767a3f] as const;
   const poplarPalette = [0x5e7342, 0x9e8b4b, 0x768247] as const;
   const rockPalette = [0x7c786e, 0x8d887d, 0x6b685f] as const;
@@ -172,33 +214,8 @@ function buildFloraVineyardsAndBanksMesh(placements?: WorldPropPlacements): THRE
       blade.rotateZ(0.24);
       blade.rotateY(a);
       blade.translate(x + Math.cos(a) * 0.14, y, z + Math.sin(a) * 0.14);
-      parts.push(colorize(blade, reedCol));
+      parts.push(colorize(blade, reedCol, 4));
     }
-  };
-
-  // 2-tier stacked conifer pine (r1=3.2 m, r2=2.2 m, 35% overlap) for Montello, Spurs & Conegliano hillsides.
-  const pushHillsidePine = (x: number, z: number, scale: number) => {
-    const gy = samplePoValleyVisualY(x, z);
-    const trunkH = 3.4 * scale;
-    const trunk = new THREE.CylinderGeometry(0.28 * scale, 0.44 * scale, trunkH, 5, 1, true);
-    trunk.translate(x, gy + trunkH * 0.5 - 0.35, z);
-    parts.push(colorize(trunk, pineTrunk));
-
-    const colLower = pinePalette[Math.floor(rand() * pinePalette.length)]!;
-    const colUpper = pinePalette[Math.floor(rand() * pinePalette.length)]!;
-    const yaw = rand() * Math.PI * 2;
-
-    const lowerH = 6.8 * scale;
-    const lowerCone = new THREE.ConeGeometry(3.2 * scale, lowerH, 5);
-    lowerCone.rotateY(yaw);
-    lowerCone.translate(x, gy + 2.6 * scale + lowerH * 0.5, z);
-    parts.push(colorize(lowerCone, colLower));
-
-    const upperH = 5.6 * scale;
-    const upperCone = new THREE.ConeGeometry(2.2 * scale, upperH, 5);
-    upperCone.rotateY(yaw + 0.52);
-    upperCone.translate(x, gy + 6.9 * scale + upperH * 0.5, z);
-    parts.push(colorize(upperCone, colUpper));
   };
 
   // 1) Dense hillside conifer pine forests on Montello, East Colline Spurs, Conegliano Foothills & South Folds.
@@ -228,7 +245,7 @@ function buildFloraVineyardsAndBanksMesh(placements?: WorldPropPlacements): THRE
         const pz = cz + (rand() - 0.5) * 62;
         if (samplePoValleyHeight(px, pz) < zone.minH - 2) continue;
         if (!isClearPlacement(px, pz, 12) || distanceToDirtRoads(px, pz) < 4.5) continue;
-        pushHillsidePine(px, pz, 0.78 + rand() * 0.3);
+        hillsidePine(parts, px, samplePoValleyVisualY(px, pz), pz, 0.78 + rand() * 0.3, rand);
       }
     }
   }
@@ -260,17 +277,17 @@ function buildFloraVineyardsAndBanksMesh(placements?: WorldPropPlacements): THRE
       const sz = hz - offset * sin;
       if (!isClearPlacement(sx, sz, 10)) continue;
       const gy = samplePoValleyVisualY(sx, sz);
-      pushBox(parts, segLen * 0.92, 1.85, 2.3, sx, gy + 0.72, sz, ry, hedgerowCol);
+      pushBox(parts, segLen * 0.92, 1.85, 2.3, sx, gy + 0.72, sz, ry, hedgerowCol, 10);
 
       // 2-node low scrub polyhedra accenting each hedgerow seam.
       const scrubCol = scrubPalette[Math.floor(rand() * scrubPalette.length)]!;
       const scrubA = new THREE.DodecahedronGeometry(1.15 + rand() * 0.45, 0);
       scrubA.scale(1.2, 0.95, 1.1);
       scrubA.translate(sx + (rand() - 0.5) * 3.5, gy + 1.05, sz + (rand() - 0.5) * 3.5);
-      parts.push(colorize(scrubA, scrubCol));
+      parts.push(colorize(scrubA, scrubCol, 11));
       const scrubB = new THREE.ConeGeometry(1.1, 1.85 + rand() * 0.45, 5);
       scrubB.translate(sx - sin * 2.2, gy + 0.9, sz - cos * 2.2);
-      parts.push(colorize(scrubB, scrubPalette[(s + 1) % scrubPalette.length]!));
+      parts.push(colorize(scrubB, scrubPalette[(s + 1) % scrubPalette.length]!, 11));
     }
   }
 
@@ -303,8 +320,7 @@ function buildFloraVineyardsAndBanksMesh(placements?: WorldPropPlacements): THRE
         const rz = plot.z - lx * sin + lz * cos;
         if (!isClearPlacement(rx, rz, 8) || distanceToDirtRoads(rx, rz) < Math.hypot(subLen * 0.51, 1.3)) continue;
         const ryHeight = samplePoValleyVisualY(rx, rz);
-        pushBox(parts, 2.6, 0.55, subLen * 1.02, rx, ryHeight - 0.08, rz, plot.ry, soilDark);
-        pushBox(parts, 1.25, 1.45, subLen * 0.94, rx, ryHeight + 0.68, rz, plot.ry, col);
+        vinePanel(parts, rx, ryHeight, rz, subLen, plot.ry, col);
       }
     }
   }
@@ -330,7 +346,7 @@ function buildFloraVineyardsAndBanksMesh(placements?: WorldPropPlacements): THRE
         bush.scale(1.2, 0.85, 1.15);
         bush.rotateY(rand() * Math.PI);
         bush.translate(rx + Math.cos(a) * 1.9, ry + br * 0.58, rz + Math.sin(a) * 1.9);
-        parts.push(colorize(bush, alderPalette[i % alderPalette.length]!));
+        parts.push(colorize(bush, alderPalette[i % alderPalette.length]!, 11));
       }
     }
   }
@@ -372,7 +388,7 @@ function buildFloraVineyardsAndBanksMesh(placements?: WorldPropPlacements): THRE
             alder.translate(bx, by + br * 0.56, bz);
             const color = alderPalette[Math.floor(rand() * alderPalette.length)]!;
             if (Math.abs(bz - convoyZAtX(bx)) < 13) alder.dispose();
-            else parts.push(colorize(alder, color));
+            else parts.push(colorize(alder, color, 11));
           }
         }
       }
@@ -380,8 +396,6 @@ function buildFloraVineyardsAndBanksMesh(placements?: WorldPropPlacements): THRE
   }
 
   // 4b) Pillar 1: Kitchen gardens (orti) & lush perimeter foundation shrubs around EVERY village/farmhouse building.
-  const ortoSoil = 0x4e3b27;
-  const ortoLeaf = 0x49522b;
   const shrubCols = [0x46502d, 0x5b6b46, 0x4e5e35] as const;
   const homesteads: Array<{
     x: number;
@@ -426,12 +440,7 @@ function buildFloraVineyardsAndBanksMesh(placements?: WorldPropPlacements): THRE
         Math.abs(gz - getPiaveCenterZ(gx)) > 156
       ) {
         const gy = samplePoValleyVisualY(gx, gz);
-        pushBox(parts, 5.5, 0.16, 4.0, gx, gy + 0.08, gz, home.ry, ortoSoil);
-        for (const rowOff of [-1.15, 0, 1.15]) {
-          const lx = gx + sin * rowOff;
-          const lz = gz + cos * rowOff;
-          pushBox(parts, 4.8, 0.58, 0.54, lx, gy + 0.36, lz, home.ry, ortoLeaf);
-        }
+        kitchenBed(parts, gx, gy, gz, home.ry);
       }
     }
     const shrubCount = 4 + (rand() < 0.5 ? 1 : 0);
@@ -446,7 +455,7 @@ function buildFloraVineyardsAndBanksMesh(placements?: WorldPropPlacements): THRE
       shrub.scale(1.15, 0.85 + rand() * 0.25, 1.08);
       shrub.rotateY(rand() * Math.PI);
       shrub.translate(sx, sy + r * 0.62, sz);
-      parts.push(colorize(shrub, shrubCols[k % shrubCols.length]!));
+      parts.push(colorize(shrub, shrubCols[k % shrubCols.length]!, 11));
     }
   }
 
@@ -462,7 +471,7 @@ function buildFloraVineyardsAndBanksMesh(placements?: WorldPropPlacements): THRE
       rock.scale(1.3, 0.55, 1.05);
       rock.rotateY(rand() * Math.PI);
       rock.translate(jitterX, 0.28 + rockR * 0.22, rockZ);
-      parts.push(colorize(rock, rockPalette[Math.floor(rand() * rockPalette.length)]!));
+      parts.push(colorize(rock, rockPalette[Math.floor(rand() * rockPalette.length)]!, 12));
 
       const tuftCount = 2 + (rand() < 0.45 ? 1 : 0);
       for (let t = 0; t < tuftCount; t += 1) {
@@ -480,47 +489,17 @@ function buildFloraVineyardsAndBanksMesh(placements?: WorldPropPlacements): THRE
         const s = 0.66 + rand() * 0.24;
         const trunk = new THREE.CylinderGeometry(0.26 * s, 0.42 * s, 3.6 * s, 5, 1, true);
         trunk.translate(px, py + 1.6 * s, pz);
-        parts.push(colorize(trunk, trunkWood));
+        parts.push(colorize(trunk, trunkWood, 0));
         const crown = new THREE.IcosahedronGeometry(2.8 * s, 0);
         crown.scale(0.85, 1.55, 0.85);
         crown.rotateY(rand() * Math.PI);
         crown.translate(px, py + 5.8 * s, pz);
-        parts.push(colorize(crown, poplarPalette[Math.floor(rand() * poplarPalette.length)]!));
+        parts.push(colorize(crown, poplarPalette[Math.floor(rand() * poplarPalette.length)]!, 11));
       }
     }
   }
 
   return mergeStaticMesh(parts, 'countryside_flora_vineyards', false);
-}
-
-function appendStaffCar(
-  parts: THREE.BufferGeometry[],
-  x: number,
-  z: number,
-  ry: number,
-): void {
-  const gy = samplePoValleyVisualY(x, z);
-  const cos = Math.cos(ry);
-  const sin = Math.sin(ry);
-  const at = (lx: number, ly: number, lz: number): [number, number, number] => [
-    x + lx * cos + lz * sin,
-    gy + ly,
-    z - lx * sin + lz * cos,
-  ];
-  const feldgrau = 0x3d4347;
-  const roofDark = 0x2b2f32;
-  const black = 0x1a1c1e;
-
-  const [bx, by, bz] = at(0, 0.85, 0);
-  pushBox(parts, 1.85, 0.85, 4.5, bx, by, bz, ry, feldgrau);
-  const [cx, cy, cz] = at(0, 1.55, 0.3);
-  pushBox(parts, 1.65, 0.72, 2.1, cx, cy, cz, ry, roofDark);
-  for (const lz of [-1.45, 1.45]) {
-    for (const side of [-0.9, 0.9]) {
-      const [ux, uy, uz] = at(side, 0.42, lz);
-      pushBox(parts, 0.34, 0.84, 0.84, ux, uy, uz, ry, black);
-    }
-  }
 }
 
 function appendRoggiaCrossing(parts: THREE.BufferGeometry[]) {
@@ -601,16 +580,6 @@ function buildRoadPropsMesh(placements?: WorldPropPlacements): THREE.Mesh {
     }
   }
 
-  // 2 staff cars parked along access tracks near the south and north Flak sites
-  const staffCars: Array<[number, number, number]> = [
-    [-58, 2175, 0.85],
-    [262, 2728, -0.55],
-  ];
-  for (const [sx, sz, ry] of staffCars) {
-    if (!isClearPlacement(sx, sz, 10)) continue;
-    appendStaffCar(parts, sx, sz, ry);
-  }
-
   const road = parts.length;
   const walls = appendRoggiaCrossing(parts);
   const start = (end: number) => parts.slice(0, end).reduce((n, part) => n + part.getAttribute('position').count, 0);
@@ -632,11 +601,25 @@ function buildRoadPropsMesh(placements?: WorldPropPlacements): THREE.Mesh {
   return mesh;
 }
 
-export function createCountryside(placements?: WorldPropPlacements): THREE.Group {
+export function createCountryside(placements?: WorldPropPlacements) {
   const group = new THREE.Group();
   group.name = 'po_valley_countryside';
   if (placements) placeFarmhouses(placements);
   group.add(buildFloraVineyardsAndBanksMesh(placements));
   group.add(buildRoadPropsMesh(placements));
-  return group;
+  const poses: THREE.Matrix4[] = [];
+  const staffCars: Array<[number, number, number]> = [
+    [-58, 2175, 0.85],
+    [262, 2728, -0.55],
+  ];
+  for (const [sx, sz, ry] of staffCars) {
+    if (!isClearPlacement(sx, sz, 10)) continue;
+    poses.push(new THREE.Matrix4().makeRotationY(ry).setPosition(sx, samplePoValleyVisualY(sx, sz), sz));
+  }
+
+  const cars = routeBatch(staffCar(), poses, routeMaterial());
+  cars.name = 'piave_staff_cars';
+  applyValleyMist(cars.material);
+  group.add(cars);
+  return Object.assign(group, { cars });
 }

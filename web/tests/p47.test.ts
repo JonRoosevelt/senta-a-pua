@@ -3,6 +3,10 @@ import * as T from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { expect, it, vi } from 'vitest';
 import { buildWorldRenderState, createInitialGameState } from '../src/core/state.ts';
+import { FIXED_DT } from '../src/core/clock.ts';
+import { computePropSpinRate } from '../src/flight/flightModel.ts';
+import { SegundaSession } from '../src/mission/segundaSession.ts';
+import { SegundaWorld } from '../src/world/segundaWorld.ts';
 import { PIAVE_RETURN, SUFFOLK_RETURN } from '../src/mission/campaignRunways.ts';
 import { PISA_RUNWAY } from '../src/mission/segundaRunway.ts';
 import { PoValleyWorldScene } from '../src/world/worldScene.ts';
@@ -28,45 +32,49 @@ async function aircraft() {
   return loader.parseAsync(new Uint8Array(bytes).buffer, '');
 }
 
-function checkClearance(plane: T.Group) {
+function checkPose(plane: T.Object3D, height: number) {
   const wheels = plane.getObjectByName('gear') as T.Mesh;
   const prop = plane.getObjectByName('propeller')!;
   const point = new T.Vector3();
+  plane.updateMatrixWorld();
+  expect(wheels.visible).toBe(height < 8);
+  const bottoms = [Infinity, Infinity, Infinity];
+  const positions = wheels.geometry.getAttribute('position');
+  for (let i = 0; i < positions.count; i++) {
+    point.fromBufferAttribute(positions, i);
+    const slot = Math.abs(point.x) < 1 ? 1 : point.x < 0 ? 0 : 2;
+    bottoms[slot] = Math.min(bottoms[slot]!, point.applyMatrix4(wheels.matrixWorld).y);
+  }
+  expect(Math.min(...bottoms)).toBeGreaterThanOrEqual(-0.0001);
+  if (height === FLIGHT_CONFIG.wheelHeight) {
+    expect(Math.max(...bottoms)).toBeLessThan(0.015);
+    expect(T.MathUtils.radToDeg(plane.rotation.x)).toBeCloseTo(4);
+  }
+
+  // Minimize world Y over a full turn around the shaft for every blade vertex.
+  let tip = Infinity;
+  prop.traverse(node => {
+    if (!(node instanceof T.Mesh)) return;
+    const vertices = node.geometry.getAttribute('position');
+    const m = node.matrixWorld.elements;
+    for (let i = 0; i < vertices.count; i++) {
+      point.fromBufferAttribute(vertices, i);
+      tip = Math.min(tip, m[13] + m[9] * point.z - Math.hypot(m[1], m[5]) * Math.hypot(point.x, point.y));
+    }
+  });
+  expect(tip).toBeGreaterThan(0.08);
+  expect(Number.isFinite(tip)).toBe(true);
+}
+
+function checkClearance(plane: T.Group) {
   for (const [pitch, bank] of [[14, 0], [-3, 12], [0, -12]] as const) {
     for (const lift of [0, 0.02, 0.25, 0.5, 1, 1.5, 2, 4, 7]) {
       const height = FLIGHT_CONFIG.wheelHeight + lift;
       plane.position.y = height;
       plane.rotation.set(T.MathUtils.degToRad(pitch), Math.PI, T.MathUtils.degToRad(bank), 'YXZ');
       poseP47(plane, height);
-      plane.updateMatrixWorld();
-      expect(wheels.visible).toBe(height < 8);
-      const bottoms = [Infinity, Infinity, Infinity];
-      const positions = wheels.geometry.getAttribute('position');
-      for (let i = 0; i < positions.count; i++) {
-        point.fromBufferAttribute(positions, i);
-        const slot = Math.abs(point.x) < 1 ? 1 : point.x < 0 ? 0 : 2;
-        bottoms[slot] = Math.min(bottoms[slot]!, point.applyMatrix4(wheels.matrixWorld).y);
-      }
-      expect(Math.min(...bottoms)).toBeGreaterThanOrEqual(-0.0001);
-      if (!lift) {
-        expect(Math.max(...bottoms)).toBeLessThan(0.015);
-        expect(T.MathUtils.radToDeg(plane.rotation.x)).toBeCloseTo(4);
-      }
+      checkPose(plane, height);
       if (lift >= 4) expect(T.MathUtils.radToDeg(plane.rotation.x)).toBeCloseTo(pitch);
-
-      // Minimize world Y over a full turn around the shaft for every blade vertex.
-      let tip = Infinity;
-      prop.traverse(node => {
-        if (!(node instanceof T.Mesh)) return;
-        const vertices = node.geometry.getAttribute('position');
-        const m = node.matrixWorld.elements;
-        for (let i = 0; i < vertices.count; i++) {
-          point.fromBufferAttribute(vertices, i);
-          tip = Math.min(tip, m[13] + m[9] * point.z - Math.hypot(m[1], m[5]) * Math.hypot(point.x, point.y));
-        }
-      });
-      expect(tip).toBeGreaterThan(0.08);
-      expect(Number.isFinite(tip)).toBe(true);
     }
   }
 }
@@ -117,6 +125,77 @@ it('keeps the proxy and shipped P-47 clear through rotation and flare, sharing o
   } finally {
     finish();
     load.mockRestore();
+  }
+});
+
+it('poses all three Pisa escorts through staggered takeoff and a delayed model swap', async () => {
+  const loader = new AssetLoader();
+  vi.spyOn(loader, 'loadManifest').mockResolvedValue({ schema: 1, assets: { p47: manifest.assets.p47! } });
+  const gltf = await aircraft();
+  let release!: () => void;
+  const delay = new Promise<void>(resolve => { release = resolve; });
+  const load = vi.spyOn(GLTFLoader.prototype, 'loadAsync').mockImplementation(async () => {
+    await delay;
+    return gltf;
+  });
+  try {
+    const world = new SegundaWorld(loader, new T.Vector3(0, 1, 0));
+    const planes = world.group.children.filter(node => node.getObjectByName('p47_proxy'));
+    expect(planes).toHaveLength(3);
+    const session = new SegundaSession();
+    const { wingmen } = session.formation;
+    const eye = new T.Vector3();
+    const phase = (node: T.Object3D) => node.getObjectByName('propeller')!.rotation.z;
+    for (const proxy of [true, false]) {
+      session.start(createInitialGameState(), true, null, 'takeoff');
+      const starts: number[] = [];
+      const angles = planes.map(phase);
+      for (let tick = 0; tick <= 12 / FIXED_DT; tick++) {
+        if (tick) {
+          session.formation.stepPisa(tick * FIXED_DT, FIXED_DT, false);
+          world.step(session, FIXED_DT);
+          wingmen.forEach((w, i) => {
+            if (w.speed > 0) starts[i] ??= tick;
+            angles[i]! += computePropSpinRate(0.86, w.speed) * FIXED_DT;
+          });
+        }
+        if (wingmen[0]!.phase === 'FORMATION') session.phase = 'climb';
+        world.sync(session, 0.5, eye);
+        planes.forEach((plane, i) => {
+          const w = wingmen[i]!;
+          const height = (w.prevPos.y + w.pos.y) / 2 - PISA_RUNWAY.center.y;
+          expect(plane.visible).toBe(true);
+          expect(phase(plane)).toBeCloseTo(angles[i]!, 8);
+          expect(plane.position.y).toBeCloseTo(PISA_RUNWAY.center.y + height);
+          expect(w.rotationDeg.x).toBe(w.phase === 'GROUND' ? 0 : 9);
+          checkPose(plane, height);
+          if (height >= 8) expect(T.MathUtils.radToDeg(plane.rotation.x)).toBeCloseTo(w.rotationDeg.x);
+        });
+      }
+      expect(starts).toEqual([1, 66, 132]);
+      for (const w of wingmen) w.pos.y = PISA_RUNWAY.center.y + 8;
+      world.sync(session, 1, eye);
+      for (const plane of planes) checkPose(plane, 8);
+      if (proxy) {
+        session.formation.stagePisa(false);
+        world.sync(session, 1, eye);
+        release();
+        await vi.waitFor(() => expect(world.group.getObjectByName('p47_proxy')).toBeUndefined());
+        planes.forEach((plane, i) => {
+          expect(phase(plane)).toBeCloseTo(angles[i]!, 8);
+          checkPose(plane, FLIGHT_CONFIG.wheelHeight);
+        });
+      }
+    }
+    session.start(createInitialGameState(), true, null, 'search');
+    for (const w of wingmen) w.pos.y = FLIGHT_CONFIG.wheelHeight;
+    world.sync(session, 1, eye);
+    for (const plane of planes) expect(plane.getObjectByName('gear')!.visible).toBe(false);
+    expect(load).toHaveBeenCalledTimes(1);
+  } finally {
+    release();
+    load.mockRestore();
+    loader.dispose();
   }
 });
 

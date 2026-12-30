@@ -1,3 +1,4 @@
+import { paintVegetation } from './vegetation.ts';
 import * as THREE from 'three';
 import { SHARED_HORIZON_SUN_DIR } from './poValley.ts';
 import { applyValleyMist } from './valleyMist.ts';
@@ -102,12 +103,13 @@ export function applyDecemberMist(material: THREE.MeshStandardMaterial) {
   };
 }
 
-export function shadeDecemberAsset(mesh: THREE.InstancedMesh, schedule?: (work: Generator<void, void>) => void) {
+export function shadeDecemberAsset(mesh: THREE.Mesh, schedule?: (work: Generator<void, void>) => void) {
   if (!(mesh.material instanceof THREE.MeshStandardMaterial)) return;
   const local = mesh.material.clone();
   // Cloning preserves flags but drops the other chapter's shader hook.
   delete local.userData.valleyMistPatched;
   if (mesh.name.startsWith('winter_')) local.color.multiplyScalar(0.81);
+  if (mesh.name === 'winter_poplar') paintVegetation(local);
   local.roughness = Math.max(0.82, local.roughness);
   local.metalness = Math.min(0.08, local.metalness);
   applyDecemberMist(local);
@@ -130,5 +132,5 @@ export function shadeDecemberAsset(mesh: THREE.InstancedMesh, schedule?: (work: 
     `);
   };
   mesh.material = local;
-  return winterSceneryShadow(local, mesh.name === 'winter_poplar' ? undefined : mesh, schedule);
+  return winterSceneryShadow(local, mesh.name !== 'winter_poplar' && mesh instanceof THREE.InstancedMesh ? mesh : undefined, schedule);
 }

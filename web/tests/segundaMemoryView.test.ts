@@ -285,7 +285,8 @@ it('builds Brazil across Italy and deck frames and releases each replay independ
   const { planes } = new SegundaMemoryFlight(() => {});
   const frame = { width: 640, height: 320, left: 0, right: 0, top: 0, bottom: 0 };
   const render = vi.fn();
-  const renderer = { render } as unknown as THREE.WebGLRenderer;
+  const compile = vi.fn();
+  const renderer = { render, compile } as unknown as THREE.WebGLRenderer;
   let time = 0;
   const clock = vi.spyOn(performance, 'now').mockImplementation(() => time += 2);
   try {
@@ -307,13 +308,20 @@ it('builds Brazil across Italy and deck frames and releases each replay independ
     expect(skipped['preparation'].next().done).toBe(true);
 
     const replay = new SegundaMemoryView(scene, trainer);
-    for (let i = 0; i < 130; i++) replay.render(renderer, { phase: 'deck', planes, paused: false }, frame, i / 60, 15 + i / 60);
+    for (let i = 0; i < 130 && !replay['ground']; i++) {
+      replay.render(renderer, { phase: 'deck', planes, paused: false }, frame, i / 60, 15 + i / 60);
+    }
+    replay.render(renderer, { phase: 'deck', planes, paused: true }, frame, 3, 18);
+    expect(compile).not.toHaveBeenCalled();
+    for (const t of [3, 4]) replay.render(renderer, { phase: 'deck', planes, paused: false }, frame, t, 15 + t);
+    expect(compile).toHaveBeenCalledExactlyOnceWith(replay['brazil'], replay['chase'].camera);
     expect(render).toHaveBeenCalledTimes(1);
     const parts = meshes(replay);
     expect(parts).toHaveLength(10);
     expect(parts.every(part => part.scale.x === 14)).toBe(true);
     const geometries = new Set(parts.map(part => part.geometry));
     expect(geometries.size).toBe(2);
+    for (const geometry of geometries) expect(geometry.boundingSphere).not.toBeNull();
     const disposed = [...geometries].map(geometry => vi.spyOn(geometry, 'dispose'));
     const ground = replay['ground'];
     replay.render(renderer, { phase: 'join', planes, paused: false }, frame, 0, 29);

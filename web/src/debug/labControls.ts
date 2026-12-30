@@ -1,3 +1,9 @@
+import { crossingViews, losses, winterViews } from './crossingYard.ts';
+import { structureViews } from './sceneryYard.ts';
+import { railViews } from './routeYard.ts';
+import { yardViews } from './suzzaraYard.ts';
+import { fieldViews } from './fieldProps.ts';
+import { farmViews } from './farm.ts';
 import { createFlightInput } from '../core/input.ts';
 import { ADMIN_ENABLED, LAB_URL } from './gate.ts';
 import { types, type Experiment } from './labSim.ts';
@@ -7,6 +13,8 @@ export function controls(
   canvas: HTMLCanvasElement,
   focus: () => void,
   sound: (on: boolean) => void,
+  retryAssets?: () => void,
+  available = (_model: string) => true,
 ) {
   const panel = document.createElement('section');
   panel.id = 'lab-tools';
@@ -30,6 +38,8 @@ export function controls(
       <label><input type="checkbox" checked> Shadows</label>
       <label><input type="checkbox"> Sound</label>
       <button data-blast>Destroy convoy</button>
+      <button data-retry>Retry assets</button>
+      <output data-assets></output>
       <p>Touch · drag to look, stick to move or steer, −/+ for altitude or power. Tap the hidden view to restore controls.</p>
       <p>Drag to look · WASD move · Q/E down/up · Shift fast · wheel zoom</p>
       <p>Fly with arrows · W/S power · A/D yaw · Space guns · B bomb · Esc release · H hide</p>
@@ -48,7 +58,9 @@ export function controls(
     HTMLInputElement,
   ];
   const button = (key: string) => panel.querySelector<HTMLButtonElement>('[data-' + key + ']')!;
+  const flyButton = button('fly');
   const tools = panel.querySelector('aside')!;
+  const issues = tools.querySelector('output')!;
   const stick = panel.querySelector<HTMLElement>('.lab-stick')!;
   const keys = new Set<string>();
   const input = createFlightInput();
@@ -76,8 +88,17 @@ export function controls(
       plane.innerHTML = e.state.planes
         .map((a, i) => `<option>${i + 1} · ${types[a.model]}</option>`)
         .join('');
-      plane.hidden = button('fly').hidden = !e.state.planes.length;
-      const views = e.name === 'Pisa tower' ? ['+Z', 'West']
+      plane.hidden = flyButton.hidden = !e.state.planes.length;
+      checkPilot();
+      const views = e.name === 'Crossings' ? Object.keys(crossingViews)
+        : e.name === 'Winter rail' ? Object.keys(winterViews)
+        : e.name === 'Farm' ? Object.keys(farmViews)
+        : e.name === 'Structures' ? Object.keys(structureViews)
+        : e.name === 'Rail yard' ? Object.keys(railViews)
+        : e.name === 'Convoy' ? ['Convoy', 'Staff car']
+        : e.name === 'Suzzara yard' ? Object.keys(yardViews)
+        : e.name === 'Field props' ? Object.keys(fieldViews)
+        : e.name === 'Pisa tower' ? ['+Z', 'West']
         : e.name === 'Suzzara depot' || e.name === 'Houses' ? ['+Z', '−Z', 'Top'] : [];
       view.hidden = !views.length;
       view.innerHTML = views.map(name => `<option>${name}</option>`).join('');
@@ -88,6 +109,7 @@ export function controls(
       center();
     },
     sample() {
+      checkPilot();
       const axis = (a: string, b: string) => Number(keys.has(a)) - Number(keys.has(b));
       const x = axis('KeyD', 'KeyA'),
         y = axis('KeyW', 'KeyS');
@@ -102,6 +124,7 @@ export function controls(
       input.fire = keys.has('Space');
       input.bomb = keys.has('KeyB');
     },
+    issues,
     status(text: string) {
       const label = panel.querySelector('footer b')!;
       if (label.textContent !== text) label.textContent = text;
@@ -115,7 +138,7 @@ export function controls(
     }
     saved = undefined;
     ui.pilot = -1;
-    button('fly').textContent = 'Fly';
+    flyButton.textContent = 'Fly';
     panel.classList.remove('flying');
     plane.disabled = false;
     keys.clear();
@@ -126,6 +149,12 @@ export function controls(
     ui.dx = ui.dy = ui.zoom = 0;
     focus();
   }
+  function checkPilot() {
+    const aircraft = ui.current.state.planes[plane.selectedIndex];
+    const disabled = !!aircraft && !available(aircraft.model);
+    if (flyButton.disabled !== disabled) flyButton.disabled = disabled;
+  }
+  plane.onchange = checkPilot;
   function fly() {
     if (ui.pilot >= 0) release();
     else {
@@ -139,7 +168,7 @@ export function controls(
       if (pilot.p.isOnGround) pilot.p.takeoffMode = true;
       if (!ui.current.rate) ui.current.rate = 1;
       rate.value = String(ui.current.rate);
-      button('fly').textContent = 'Release';
+      flyButton.textContent = 'Release';
       panel.classList.add('flying');
       plane.disabled = true;
     }
@@ -158,11 +187,21 @@ export function controls(
     release();
     center();
   };
-  button('fly').onclick = fly;
+  flyButton.onclick = fly;
+  button('retry').onclick = () => retryAssets?.();
   button('reset').onclick = () => {
+    retryAssets?.();
     release();
     ui.current.reset();
     if (!depot.hidden) depot.selectedIndex = 0;
+    const restore: Record<string, string> = {
+      'East hit': 'East hidden', 'East firing': 'East hidden', 'Engine hit': 'Train pass',
+      'Wagon spark': 'Cargo', 'Engine disabled': 'Engine steam',
+      'Wagon disabled': 'Wagon firing', 'Crossing disabled': 'Crossing fire',
+      'Gun wreck': 'Gun pit', 'Depot blast': 'Depot yard', Hit: 'Face', Passed: 'Gate', Impact: 'Disc',
+    };
+    if (restore[view.value]) view.value = restore[view.value]!;
+    else if (view.value in losses) view.selectedIndex = 0;
     center();
   };
   button('suzzara').onclick = () => location.assign(LAB_URL + '&exercise=suzzara');

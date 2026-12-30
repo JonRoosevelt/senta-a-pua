@@ -1,3 +1,4 @@
+import { paintedScene } from '../render/assetRecovery.ts';
 import { CAST } from '../audio/characters.ts';
 import { waitingForSpeech, type SpeechClock } from '../audio/radioQueue.ts';
 import type { Object3D, Scene, WebGLRenderer } from 'three';
@@ -68,7 +69,8 @@ export class SegundaMemory {
   private readonly clock = new FixedTimestepClock();
   private plates: HTMLImageElement[] = [];
   private trainer?: Object3D;
-  private loading?: Promise<void>;
+  private readonly requests = new Map<string, Promise<void>>();
+  readonly failures = new Set<string>();
   private flight?: SegundaMemoryFlight;
   private view?: SegundaMemoryView;
   private touch?: TouchControls;
@@ -155,7 +157,7 @@ export class SegundaMemory {
   }
 
   get active() { return !!this.flight; }
-  get ready() { return !!this.trainer; }
+  get ready() { return !!this.trainer && !!this.plates[0] && !!this.plates[1]; }
   get paused() { return this.flight?.paused ?? false; }
   get entering() { return this.flight?.phase === 'approach' && this.phaseSeconds < this.fade; }
   get onDeck() { return this.flight?.phase === 'deck'; }
@@ -165,9 +167,24 @@ export class SegundaMemory {
   }
 
   prepare() {
-    this.loading ??= Promise.all([
-      new GLTFLoader().loadAsync(resolvePublicUrl('/assets/cadet_trainer.glb')),
-      ...['boarding', 'wake'].map(async name => {
+    const load = (id: string, fetch: () => Promise<void>) => {
+      const current = this.requests.get(id);
+      if (current) return current;
+      const request = fetch().then(() => {
+        this.failures.delete(id);
+      }, () => {
+        this.failures.add(id);
+        this.requests.delete(id);
+      });
+      this.requests.set(id, request);
+      return request;
+    };
+    return Promise.all([
+      load('cadet_trainer', async () => {
+        const model = await new GLTFLoader().loadAsync(resolvePublicUrl('/assets/cadet_trainer.glb'));
+        this.trainer = paintedScene(model);
+      }),
+      ...['boarding', 'wake'].map((name, index) => load(name + '.webp', async () => {
         const image = new Image();
         image.className = 'segunda-memory-plate';
         image.alt = name === 'boarding'
@@ -175,17 +192,13 @@ export class SegundaMemory {
           : 'Ramos à esquerda e Peixoto à direita observam a esteira do navio e o porto de Maceió ao longe.';
         image.src = resolvePublicUrl('/briefing/segunda/' + name + '.webp');
         await image.decode();
-        return image;
-      }),
-    ] as const).then(([model, ...plates]) => {
-      this.trainer = model.scene;
-      this.plates = plates;
-    }).catch(() => {});
-    return this.loading;
+        this.plates[index] = image;
+      })),
+    ]);
   }
 
   start(scene: Scene, onEnd: (joinedCalled: boolean) => void, joelOnLeft = () => false) {
-    if (!this.trainer || this.active) return false;
+    if (!this.ready || !this.trainer || this.active) return false;
     try {
       this.view = new SegundaMemoryView(scene, this.trainer);
     } catch {

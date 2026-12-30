@@ -90,7 +90,7 @@ export function buildPrologueHudOverlay(
       id: 'prologue_trucks',
       label: 'Caminhões',
       done: trucks >= PROLOGUE_CONFIG.trucksRequired,
-      detail: `${trucks}/${PROLOGUE_CONFIG.trucksRequired}`,
+      detail: `${Math.min(trucks, PROLOGUE_CONFIG.trucksRequired)}/${PROLOGUE_CONFIG.trucksRequired}`,
     },
     {
       id: 'prologue_hangar',

@@ -1,3 +1,5 @@
+import { paintRailHeads, railPost, routeBatch, routeMaterial, sleeper } from './routeProps.ts';
+import { applyGroundDetail } from './groundDetail.ts';
 import * as THREE from 'three';
 import { SOUTH_END, NORTH_END, HINGE_Y, tippedSpan, railSurfaceYAtZ, railPitchAtS, RAIL_PATH, RAIL_POINTS, railLength, railPoseAt, sAtZ } from '../combat/railPath.ts';
 import type { CombatState } from '../combat/targets.ts';
@@ -102,23 +104,13 @@ function appendColoredBox(
   nonIdx.dispose();
 }
 
-function buildEmbankmentAndPolesMesh(): THREE.Mesh {
+export function piaveBallast(segments: TrackNode[][], ground = samplePoValleyVisualY) {
   const positions: number[] = [];
   const colors: number[] = [];
 
   const grass = new THREE.Color(PALETTE.fieldOlive);
   const clay = new THREE.Color(0xaa915f);
   const ballastCol = new THREE.Color(0x5b564e);
-  const poleWood = new THREE.Color(0x4e3a28);
-  const insulatorCol = new THREE.Color(0xd9d4c5);
-
-  const sSouthEnd = sAtZ(ABUTMENT_SOUTH_Z);
-  const sNorthStart = sAtZ(ABUTMENT_NORTH_Z);
-  const segments: TrackNode[][] = [
-    sampleTrackNodes(0, sSouthEnd),
-    sampleTrackNodes(sNorthStart, railLength),
-  ];
-
   function profile(node: TrackNode) {
     const { x, y, z, ux, uz, groundY } = node;
     const rise = Math.max(0, y - groundY);
@@ -128,7 +120,7 @@ function buildEmbankmentAndPolesMesh(): THREE.Mesh {
       const width = Math.min(9 + setback * 0.4, 5 + rise * (1.65 + 0.14 * Math.sin(z * 0.042 + side)));
       const tx = x + side * ux * width;
       const tz = z + side * uz * width;
-      const toe = samplePoValleyVisualY(tx, tz, true) - 0.35;
+      const toe = ground(tx, tz, true) - 0.35;
       const turf = grass.clone().lerp(clay, 0.33 + 0.3 * Math.sin(z * 0.034 + side));
       const shoulder = clay.clone().lerp(grass, 0.25 + 0.24 * Math.sin(z * 0.061 - side));
       const bank = [
@@ -156,9 +148,21 @@ function buildEmbankmentAndPolesMesh(): THREE.Mesh {
       }
     }
   }
+  return { positions, colors, ballastCol };
+}
+
+function buildEmbankmentAndPolesMesh() {
+  const sSouthEnd = sAtZ(ABUTMENT_SOUTH_Z);
+  const sNorthStart = sAtZ(ABUTMENT_NORTH_Z);
+  const segments: TrackNode[][] = [
+    sampleTrackNodes(0, sSouthEnd),
+    sampleTrackNodes(sNorthStart, railLength),
+  ];
+
+  const { positions, colors, ballastCol } = piaveBallast(segments);
   const bankVertices = positions.length / 3;
 
-  // Merge telegraph poles along the visible rail corridor (+0 DC).
+  const poses: THREE.Matrix4[] = [];
   const sPoleMin = sAtZ(-1400);
   const sPoleMax = sAtZ(4400);
   for (let s = sPoleMin; s <= sPoleMax; s += 56) {
@@ -170,12 +174,7 @@ function buildEmbankmentAndPolesMesh(): THREE.Mesh {
     const px = pose.x + Math.cos(pose.headingRad) * sideOffset;
     const pz = pose.z - Math.sin(pose.headingRad) * sideOffset;
     const py = samplePoValleyVisualY(px, pz, true);
-    appendColoredBox(positions, colors, 0.28, 6.6, 0.28, px, py + 3.3, pz, pose.headingRad, poleWood);
-    appendColoredBox(positions, colors, 1.9, 0.2, 0.2, px, py + 5.9, pz, pose.headingRad, poleWood);
-    const ux = Math.cos(pose.headingRad) * 0.72;
-    const uz = -Math.sin(pose.headingRad) * 0.72;
-    appendColoredBox(positions, colors, 0.16, 0.22, 0.16, px + ux, py + 6.1, pz + uz, pose.headingRad, insulatorCol);
-    appendColoredBox(positions, colors, 0.16, 0.22, 0.16, px - ux, py + 6.1, pz - uz, pose.headingRad, insulatorCol);
+    poses.push(new THREE.Matrix4().makeRotationY(pose.headingRad).setPosition(px, py, pz));
   }
 
   const abutmentCol = new THREE.Color(0x726958);
@@ -218,11 +217,12 @@ function buildEmbankmentAndPolesMesh(): THREE.Mesh {
   mesh.name = 'railway_embankment';
   mesh.receiveShadow = true;
   mesh.frustumCulled = false;
-  return mesh;
+  const posts = routeBatch(railPost('piave'), poses, routeMaterial());
+  posts.name = 'piave_rail_posts';
+  return { mesh, mat, posts };
 }
 
 function buildSteelRailsMesh() {
-  const positions: number[] = [];
   const nodes = sampleTrackNodes(0, railLength);
   const { bridgeGapStartZ, bridgeGapEndZ } = RAIL_POINTS;
   for (const z of [ABUTMENT_SOUTH_Z, bridgeGapStartZ, bridgeGapEndZ, ABUTMENT_NORTH_Z]) {
@@ -230,6 +230,12 @@ function buildSteelRailsMesh() {
     const s = sAtZ(z);
     if (nodes[i]!.z !== z) nodes.splice(i, 0, ...sampleTrackNodes(s, s));
   }
+  return piaveRailHeads(nodes);
+}
+
+export function piaveRailHeads(nodes: TrackNode[]) {
+  const { bridgeGapStartZ, bridgeGapEndZ } = RAIL_POINTS;
+  const positions: number[] = [];
   const middle: number[] = [];
   for (const offset of [-0.88, 0.88]) {
     const left = offset - 0.14;
@@ -258,12 +264,10 @@ function buildSteelRailsMesh() {
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.computeVertexNormals();
 
-  const mat = new THREE.MeshStandardMaterial({
-    color: 0x3a3d40,
-    roughness: 0.48,
-    metalness: 0.52,
-    flatShading: true,
-  });
+  paintRailHeads(geo);
+  const mat = routeMaterial();
+  mat.roughness = 0.48;
+  mat.metalness = 0.52;
   const mesh = new THREE.Mesh(geo, mat);
   mesh.name = 'railway_steel_rails';
   mesh.frustumCulled = false;
@@ -290,13 +294,9 @@ function buildHeroSleepersMesh() {
 
   const outsideCount = poses.length;
   poses.push(...middle);
-  const geo = new THREE.BoxGeometry(3.2, 0.04, 0.36);
-  const mat = new THREE.MeshStandardMaterial({
-    color: 0x5c4332,
-    roughness: 0.94,
-    metalness: 0.0,
-    flatShading: true,
-  });
+  const geo = sleeper('piave');
+  const mat = routeMaterial();
+  mat.roughness = 0.94;
   const mesh = new THREE.InstancedMesh(geo, mat, Math.max(1, poses.length));
   mesh.name = 'railway_sleepers';
   mesh.frustumCulled = false;
@@ -318,18 +318,21 @@ function buildHeroSleepersMesh() {
 export function createEndlessRailway() {
   const group = new THREE.Group();
   group.name = 'endless_railway';
-  group.add(buildEmbankmentAndPolesMesh());
+  const bank = buildEmbankmentAndPolesMesh();
+  group.add(bank.mesh);
   const { mesh, outsideCount } = buildSteelRailsMesh();
   group.add(mesh);
   const sleepers = buildHeroSleepersMesh();
-  group.add(sleepers.mesh);
+  group.add(sleepers.mesh, bank.posts);
   applyValleyMistToObject(group);
+  applyGroundDetail(bank.mat, 'ballast');
   const position = mesh.geometry.getAttribute('position');
   const level = position.clone();
   const ties = sleepers.mesh.instanceMatrix.array.slice();
   const point = new THREE.Vector3();
   const matrix = new THREE.Matrix4();
   return Object.assign(group, {
+    posts: bank.posts,
     setBridgeDown(down: boolean, combat: CombatState) {
       for (let i = 0; i < outsideCount; i++) {
         const z = level.getZ(i);

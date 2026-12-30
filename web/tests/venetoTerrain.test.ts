@@ -269,6 +269,9 @@ describe('Wave 10 Veneto terrain relief, clearance & draw-call budgets', () => {
     const instanced = foliage.children.filter((c) => c instanceof THREE.InstancedMesh);
     expect(instanced.length).toBe(4);
     const poplars = foliage.getObjectByName('grove-poplar') as THREE.InstancedMesh;
+    expect(poplars.count).toBe(58);
+    expect(poplars.geometry).toBe((asset.scene.children[0] as THREE.Mesh).geometry);
+    expect(poplars.geometry.getAttribute('uv').normalized).toBe(true);
     expect(poplars.castShadow).toBe(true);
     expect(poplars.receiveShadow).toBe(true);
 
@@ -326,6 +329,6 @@ describe('Wave 10 Veneto terrain relief, clearance & draw-call budgets', () => {
 
     const countryside = createCountryside();
     const countryMeshes = countryside.children.filter((c) => c instanceof THREE.Mesh);
-    expect(countryMeshes.map(mesh => mesh.name)).toEqual(['countryside_flora_vineyards', 'countryside_road_props']);
+    expect(countryMeshes.map(mesh => mesh.name)).toEqual(['countryside_flora_vineyards', 'countryside_road_props', 'piave_staff_cars']);
   });
 });

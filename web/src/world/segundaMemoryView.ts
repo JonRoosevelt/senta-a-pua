@@ -1,3 +1,4 @@
+import { SceneryGroup } from './sceneryKit.ts';
 import * as THREE from 'three';
 import { computePropSpinRate } from '../flight/flightModel.ts';
 import { SEGUNDA_CONFIG } from '../mission/segundaSession.ts';
@@ -50,7 +51,8 @@ export class SegundaMemoryView {
   private readonly camera = new THREE.PerspectiveCamera(42, 1, 0.1, 9500);
   private readonly brazil = new THREE.Scene();
   private ground?: ReturnType<typeof brazilLandscape>;
-  private readonly preparation = this.prepareGround();
+  private shadersQueued = false;
+  private readonly preparation: Generator<void, void>;
   private readonly cadets = new THREE.Group();
   private readonly italy = new THREE.Group();
   private readonly player: THREE.Object3D;
@@ -63,11 +65,13 @@ export class SegundaMemoryView {
 
   constructor(sortie: THREE.Scene, trainer: THREE.Object3D) {
     const player = sortie.getObjectByName('player_aircraft');
-    const escorts = sortie.getObjectByName('segunda_world_root')?.children.filter(
+    const root = sortie.getObjectByName('segunda_world_root');
+    const escorts = root?.children.filter(
       node => node.getObjectByName('propeller')) ?? [];
     const joel = escorts[0];
     if (!player?.getObjectByName('fuselage') || !joel?.getObjectByName('fuselage') ||
       !trainer.getObjectByName('propeller')) throw new Error('Memory aircraft unavailable');
+    this.preparation = this.prepareGround(root?.children.find(node => node instanceof SceneryGroup));
     this.sortie = sortie;
     this.player = player;
     this.escorts = escorts;
@@ -98,18 +102,24 @@ export class SegundaMemoryView {
     this.brazil.add(this.cadets, new THREE.HemisphereLight(0xfff5dc, 0x9ca87c, 1.7), sun);
   }
 
-  private *prepareGround() {
-    this.ground = yield* buildBrazilLandscape(this.brazil, 14);
+  private *prepareGround(landscape?: SceneryGroup) {
+    this.ground = yield* buildBrazilLandscape(this.brazil, 14, landscape);
   }
 
   render(renderer: THREE.WebGLRenderer, flight: Pick<SegundaMemoryFlight, 'phase' | 'planes' | 'paused'>,
     frame: MemoryFrame, phaseSeconds: number, elapsedSeconds: number) {
     const { phase, planes } = flight;
     if (phase === 'finished' || phase === 'cancelled') return;
-    if (!this.ground && !flight.paused && phase !== 'italy') {
+    if (!flight.paused && phase !== 'italy' && !this.shadersQueued) {
       try {
-        if (phase === 'approach' || phase === 'deck') advanceBuild(this.preparation, 1);
-        else finishBuild(this.preparation);
+        if (!this.ground) {
+          if (phase === 'approach' || phase === 'deck') advanceBuild(this.preparation, 1);
+          else finishBuild(this.preparation);
+        } else if (phase === 'deck') {
+          // Avoid compileAsync polling disposed materials if the player skips the flashback.
+          renderer.compile(this.brazil, this.chase.camera);
+          this.shadersQueued = true;
+        }
       } catch (error) {
         console.error('Could not prepare Brazil scenery', error);
         return false;

@@ -1,3 +1,6 @@
+import { SceneryGroup } from './sceneryKit.ts';
+import { railPost, routeBatch, routeMaterial, segundaRailSection, sleeper, sluice, westernSignal } from './routeProps.ts';
+import { paintVegetation, plantTile } from './vegetation.ts';
 import { finishBuild } from './worldBuild.ts';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
@@ -15,7 +18,7 @@ import { preparePiaveBatch } from './piaveStatic.ts';
 import { applyDecemberMist, shadeDecemberAsset } from './segundaHorizon.ts';
 import { winterSceneryShadow } from './segundaShadows.ts';
 
-export function batch(group: THREE.Group, name: string, geometry: THREE.BufferGeometry) {
+export function batch(group: THREE.Group, name: string, geometry: THREE.BufferGeometry, vegetation = false) {
   const matrices: THREE.Matrix4[] = [];
   const colors: number[] = [];
   const tmp = new THREE.Object3D();
@@ -30,6 +33,7 @@ export function batch(group: THREE.Group, name: string, geometry: THREE.BufferGe
     },
     finish(castShadow = true) {
       const material = new THREE.MeshStandardMaterial({ roughness: 1, vertexColors: geometry.hasAttribute('color') });
+      if (vegetation) paintVegetation(material);
       applyDecemberMist(material);
       if (castShadow) winterSceneryShadow(material);
       const mesh = new THREE.InstancedMesh(geometry, material, matrices.length);
@@ -45,6 +49,18 @@ export function batch(group: THREE.Group, name: string, geometry: THREE.BufferGe
       return mesh;
     },
   };
+}
+
+export function poplarBranches(box: ReturnType<typeof batch>['add'], x: number, z: number, h: number) {
+  box(x, h / 2, z, 0.62, h, 0.62, 0x443938);
+  for (let i = 0; i < 8; i++) {
+    const angle = i * 2.4;
+    const y = h * (0.32 + i * 0.072);
+    const length = h * (0.37 - i * 0.029);
+    const r = length * 0.22;
+    box(x + r * Math.cos(angle), y + length * 0.46, z - r * Math.sin(angle),
+      0.32, length, 0.32, 0x50443e, angle, -0.46);
+  }
 }
 
 export function winterRoots(group: THREE.Group) {
@@ -72,6 +88,66 @@ export function winterRoots(group: THREE.Group) {
 
 type Point = [number, number, number];
 
+export function segundaTrack(...[a, b, quad]: Parameters<typeof segundaRailSection>) {
+  quad(a(-6, -0.89), b(-6, -0.89), b(-3, -0.4), a(-3, -0.4), 0x787047);
+  quad(a(-3, -0.4), b(-3, -0.4), b(-2.2, -0.25), a(-2.2, -0.25), 0x92816a);
+  quad(a(-2.2, -0.25), b(-2.2, -0.25), b(2.2, -0.25), a(2.2, -0.25), 0xbfb39d);
+  quad(a(2.2, -0.25), b(2.2, -0.25), b(3, -0.4), a(3, -0.4), 0x84735e);
+  quad(a(3, -0.4), b(3, -0.4), b(6, -0.89), a(6, -0.89), 0x625c3f);
+  segundaRailSection(a, b, quad);
+}
+
+export const keeper = { offset: -36, width: 21, height: 12, depth: 16, wall: 0xbf926a };
+
+export function addWinterHouse(
+  { fallback, sites }: { fallback: ReturnType<typeof batch>; sites: InstancedAssetTransform[] },
+  asset: 'house01' | 'hamlet' | 'shed' | 'smoke' | 'farmhouse',
+  x: number, z: number, w: number, h: number, d: number, wall: number, roof: number, turn: boolean,
+) {
+  const box = turn
+    ? (px: number, y: number, pz: number, width: number, height: number, depth: number, color: number, yaw = 0, tilt = 0) =>
+      fallback.add(x + pz - z, y, z - (px - x), width, height, depth, color, yaw + Math.PI / 2, tilt)
+    : fallback.add;
+  if (asset === 'smoke' || asset === 'shed') {
+    sites.push({ pos: { x, y: 0, z }, rotY: 0, scale: asset === 'smoke' ? 1 : { x: w / 12, y: 1, z: d / 8 } });
+  } else {
+    const [width, height, depth] = asset === 'farmhouse' ? [14, 9.1, 9.35] as const
+      : asset === 'house01' ? [10, 7, 7.25] as const : [10.003, 7.026, 7.25] as const;
+    sites.push({
+      pos: { x, y: asset === 'hamlet' ? 0 : 0.18, z },
+      rotY: (x < 0 ? Math.PI : 0) + (turn ? Math.PI / 2 : 0),
+      scale: { x: w / width, y: (h + 2) / height, z: d / depth },
+    });
+  }
+  box(x, h / 2, z, w, h, d, wall);
+  for (const side of [-1, 1]) {
+    box(x, h + d * 0.09, z + side * d / 4, d * 0.55 + 0.6, 0.46, w + 1, roof, Math.PI / 2, side * 0.36);
+    for (let k = -1; k <= 1; k++) {
+      box(x + k * w * 0.32, h * 0.65, z + side * d / 2, 1.2, 1.65, 0.18, 0x493e37);
+    }
+  }
+  box(x, h + d * 0.08, z, w, d * 0.16, d * 0.56, wall);
+  box(x - w * 0.3, h + 1, z, 0.95, 4, 1.1, 0x996c56);
+  box(x, 1.4, z + d / 2, 2, 2.8, 0.22, 0x604738);
+}
+
+export function courtWall(box: ReturnType<typeof batch>['add'], x: number, z: number) {
+  box(x + 12, 0.9, z + 18, 22, 1.8, 0.65, 0xbfa37d);
+}
+
+export function courtEnclosure(box: ReturnType<typeof batch>['add'], x: number, z: number) {
+  box(x - 24, 1.5, z, 1, 3, 38, 0xc2a17a);
+  box(x + 24, 1.5, z, 1, 3, 38, 0xc2a17a);
+  for (const side of [-1, 1]) box(x + side * 15, 1.5, z + 19, 18, 3, 1, 0xba9367);
+}
+
+export function hamletTower(box: ReturnType<typeof batch>['add'], x: number, z: number) {
+  box(x, 16, z, 8, 32, 8, 0xb39b7c);
+  box(x, 28, z, 8.2, 5, 4, 0x56473d);
+  box(x, 32, z, 10, 1, 10, 0xd2bd9e);
+  box(x, 34, z, 8, 3, 8, 0x89563f);
+}
+
 export type UpdateBatch = (view: THREE.Frustum, light: THREE.Frustum | null, eye: THREE.Vector3) => void;
 
 export function createSegundaLandscape(loader?: AssetLoader, onReady?: (updates: UpdateBatch[], obstacles: THREE.InstancedMesh[]) => void) {
@@ -81,7 +157,7 @@ export function createSegundaLandscape(loader?: AssetLoader, onReady?: (updates:
 }
 
 export function* buildSegundaLandscape(loader?: AssetLoader, schedule?: (work: Generator<void, void>) => void) {
-  const group = new THREE.Group();
+  const group = new SceneryGroup();
   group.name = 'segunda_world_root';
   const rng = createRng(10121944);
   const scatter = createRng(784);
@@ -130,16 +206,7 @@ export function* buildSegundaLandscape(loader?: AssetLoader, schedule?: (work: G
     const width = (h / 14) * treeShape.range(0.84, 1.64);
     trees.sites.push({ pos: { x, y: -0.09, z }, rotY: treeShape.range(0, Math.PI * 2),
       scale: { x: width, y: h / 14, z: width * treeShape.range(0.74, 1.1) } });
-    const box = trees.fallback.add;
-    box(x, h / 2, z, 0.62, h, 0.62, 0x443938);
-    for (let i = 0; i < 8; i++) {
-      const angle = i * 2.4;
-      const y = h * (0.32 + i * 0.072);
-      const length = h * (0.37 - i * 0.029);
-      const r = length * 0.22;
-      box(x + r * Math.cos(angle), y + length * 0.46, z - r * Math.sin(angle),
-        0.32, length, 0.32, 0x50443e, angle, -0.46);
-    }
+    poplarBranches(trees.fallback.add, x, z, h);
   }
 
   const crossing = segundaRailPoseAt(1150);
@@ -167,9 +234,9 @@ export function* buildSegundaLandscape(loader?: AssetLoader, schedule?: (work: G
   const crops = [0xb39c6a, 0x77835b, 0x926f54, 0x928958, 0xbba376, 0x795e50, 0x92a06e, 0x756f48, 0xa28665];
   const planting = createRng(31244);
   const roots = winterRoots(group);
-  const pollards = batch(group, 'winter_pollards', winterCrown(true));
-  const slender = batch(group, 'winter_alders', winterCrown(false));
-  const hedges = batch(group, 'winter_hedges', new THREE.IcosahedronGeometry(0.5));
+  const pollards = batch(group, 'winter_pollards', winterCrown(true), true);
+  const slender = batch(group, 'winter_alders', winterCrown(false), true);
+  const hedges = batch(group, 'winter_hedges', plantTile(new THREE.IcosahedronGeometry(0.5), 10), true);
   const blades = rushClump();
   const stems = blades.getAttribute('position');
   const straw: number[] = [];
@@ -186,7 +253,7 @@ export function* buildSegundaLandscape(loader?: AssetLoader, schedule?: (work: G
   }
   blades.setAttribute('color', new THREE.Float32BufferAttribute(straw, 3));
   blades.computeVertexNormals();
-  const rushes = batch(group, 'winter_rushes', blades);
+  const rushes = batch(group, 'winter_rushes', blades, true);
   const pools: number[] = [];
   const poolColors: number[] = [];
   function thicket(x: number, z: number, h: number, w: number) {
@@ -533,38 +600,14 @@ export function* buildSegundaLandscape(loader?: AssetLoader, schedule?: (work: G
   };
   function house(x: number, z: number, w: number, h: number, d: number, wall: number,
     asset: keyof typeof houses = 'hamlet', turn = false) {
-    const { fallback, sites } = houses[asset];
-    const box = turn
-      ? (px: number, y: number, pz: number, width: number, height: number, depth: number, color: number, yaw = 0, tilt = 0) =>
-        fallback.add(x + pz - z, y, z - (px - x), width, height, depth, color, yaw + Math.PI / 2, tilt)
-      : fallback.add;
-    if (asset === 'smoke' || asset === 'shed') {
-      sites.push({ pos: { x, y: 0, z }, rotY: 0, scale: asset === 'smoke' ? 1 : { x: w / 12, y: 1, z: d / 8 } });
-    } else {
-      const [width, height, depth] = asset === 'farmhouse' ? [14, 9.1, 9.35] as const
-        : asset === 'house01' ? [10, 7, 7.25] as const : [10.003, 7.026, 7.25] as const;
-      sites.push({
-        pos: { x, y: asset === 'hamlet' ? 0 : 0.18, z },
-        rotY: (x < 0 ? Math.PI : 0) + (turn ? Math.PI / 2 : 0),
-        scale: { x: w / width, y: (h + 2) / height, z: d / depth },
-      });
-    }
-    box(x, h / 2, z, w, h, d, wall);
-    const roof = rng.next() < 0.5 ? 0x94563e : 0x9e694e;
-    for (const side of [-1, 1]) {
-      box(x, h + d * 0.09, z + side * d / 4, d * 0.55 + 0.6, 0.46, w + 1, roof, Math.PI / 2, side * 0.36);
-      for (let k = -1; k <= 1; k++) {
-        box(x + k * w * 0.32, h * 0.65, z + side * d / 2, 1.2, 1.65, 0.18, 0x493e37);
-      }
-    }
-    box(x, h + d * 0.08, z, w, d * 0.16, d * 0.56, wall);
-    box(x - w * 0.3, h + 1, z, 0.95, 4, 1.1, 0x996c56);
-    box(x, 1.4, z + d / 2, 2, 2.8, 0.22, 0x604738);
+    addWinterHouse(houses[asset], asset, x, z, w, h, d, wall, rng.next() < 0.5 ? 0x94563e : 0x9e694e, turn);
     const [width, depth] = turn ? [d, w] : [w, d];
     // The raised yard must reach the plinth even at its most worn corners.
     wornPatch(x - width / 2 - 2, z - depth / 2 - 2, width + 4, depth + 5, 0.19, 0x796346,
       asset === 'house01' || asset === 'farmhouse' ? 2 : undefined);
   }
+  const masonry = batch(group, 'winter_masonry', new THREE.BoxGeometry());
+  const courts: [number, number][] = [], enclosures: [number, number][] = [], hamlets: [number, number][] = [];
   function court(x: number, z: number, cottages: 'house01' | 'shed' = 'shed') {
     wornPatch(x - 26, z - 20, 52, 41, 0.14, 0xb3986d);
     wornPatch(x - 19, z - 4, 35, 7, 0.16, 0x9a7f57);
@@ -573,7 +616,8 @@ export function* buildSegundaLandscape(loader?: AssetLoader, schedule?: (work: G
     const sideCourt = cottages === 'house01';
     house(x + (sideCourt ? 10 : 16), z + 1, 12, 4, 9, 0xb98466, cottages, sideCourt);
     house(x - 15, z + 13, 14, 4, 8, 0xc3a17a, cottages);
-    box(x + 12, 0.9, z + 18, 22, 1.8, 0.65, 0xbfa37d);
+    courts.push([x, z]);
+    courtWall(masonry.add, x, z);
     for (let k = 0; k < 5; k++) poplar(x - scatter.range(29, 35), z - 20 + k * 8 + scatter.range(-2, 2));
   }
   for (const [x, z] of [[-470, 380], [175, 380], [-545, -460], [530, -1180], [1420, 230], [-1510, 120]] as const) {
@@ -627,23 +671,18 @@ export function* buildSegundaLandscape(loader?: AssetLoader, schedule?: (work: G
     return (offset: number, height: number): Point =>
       [pose.x + run * sin + offset * cos, pose.y + height, pose.z + run * cos - (extra - run) - offset * sin];
   }
+  const ties: THREE.Matrix4[] = [];
+  const posts: THREE.Matrix4[] = [];
   function* railway(start: number, end: number, west: boolean) {
     for (let s = start - 4200; s < end + (west ? 2300 : 4200); s += 10) {
       if ((s - start) % 500 === 0) yield;
       const a = track(s, west);
       const b = track(s + 10, west);
-      quad(a(-6, -0.89), b(-6, -0.89), b(-3, -0.4), a(-3, -0.4), 0x787047);
-      quad(a(-3, -0.4), b(-3, -0.4), b(-2.2, -0.25), a(-2.2, -0.25), 0x92816a);
-      quad(a(-2.2, -0.25), b(-2.2, -0.25), b(2.2, -0.25), a(2.2, -0.25), 0xbfb39d);
-      quad(a(2.2, -0.25), b(2.2, -0.25), b(3, -0.4), a(3, -0.4), 0x84735e);
-      quad(a(3, -0.4), b(3, -0.4), b(6, -0.89), a(6, -0.89), 0x625c3f);
-      for (const u of [-0.86, 0.86]) {
-        quad(a(u - 0.12, 0), b(u - 0.12, 0), b(u + 0.12, 0), a(u + 0.12, 0), 0x423e39);
-      }
+      segundaTrack(a, b, quad);
     }
     for (let s = start; s < end; s += 1.2) {
       const p = west ? segundaWestRailPoseAt(s) : segundaRailPoseAt(s);
-      box(p.x, p.y - 0.17, p.z, 3.1, 0.19, 0.34, 0x503f31, p.headingRad);
+      ties.push(new THREE.Matrix4().makeRotationY(p.headingRad).setPosition(p.x, p.y - 0.17, p.z));
     }
   }
   yield* railway(0, SEGUNDA_RAIL.length, false);
@@ -715,12 +754,15 @@ export function* buildSegundaLandscape(loader?: AssetLoader, schedule?: (work: G
     group.add(mesh);
   }
 
+  // Cargo sight uses per-part boxes, including the spaces under the crossarms.
+  const sight = batch(group, 'winter_route_sight', new THREE.BoxGeometry());
   function pole(x: number, z: number, headingRad: number) {
     const y = SEGUNDA_RAIL.groundY;
-    box(x, y + 4.5, z, 0.52, 9, 0.52, 0x392d25, headingRad);
-    box(x, y + 8.1, z, 4.6, 0.52, 0.46, 0x392d25, headingRad);
+    posts.push(new THREE.Matrix4().makeRotationY(headingRad).setPosition(x, y, z));
+    sight.add(x, y + 4.5, z, 0.52, 9, 0.52, 0x392d25, headingRad);
+    sight.add(x, y + 8.1, z, 4.6, 0.52, 0.46, 0x392d25, headingRad);
     for (const u of [-1.8, 1.8]) {
-      box(x + u * Math.cos(headingRad), y + 8.65, z - u * Math.sin(headingRad),
+      sight.add(x + u * Math.cos(headingRad), y + 8.65, z - u * Math.sin(headingRad),
         0.48, 0.62, 0.48, 0xe7d9bb, headingRad);
     }
   }
@@ -745,9 +787,9 @@ export function* buildSegundaLandscape(loader?: AssetLoader, schedule?: (work: G
   }
   const [sx, , sz] = track(1400, true)(-6, 0);
   const yaw = segundaWestRailPoseAt(1400).headingRad;
-  box(sx, 5, sz, 0.55, 10, 0.55, 0xe9dcc1, yaw);
-  box(sx, 9, sz, 4.8, 1, 0.65, 0xad3925, yaw);
-  box(sx, 7, sz, 1.3, 1.9, 0.8, 0x302b29, yaw);
+  sight.add(sx, 5, sz, 0.55, 10, 0.55, 0xe9dcc1, yaw);
+  sight.add(sx, 9, sz, 4.8, 1, 0.65, 0xad3925, yaw);
+  sight.add(sx, 7, sz, 1.3, 1.9, 0.8, 0x302b29, yaw);
 
   // Place the yards inside field corners after the original scenery has consumed its random sequence.
   for (const [i, j, count] of [[2, 5, 2], [2, 7, 5], [5, 6, 3], [5, 9, 6],
@@ -761,10 +803,8 @@ export function* buildSegundaLandscape(loader?: AssetLoader, schedule?: (work: G
     }
     if (count < 5) continue;
     house(x + 49, z + 52, 33, 11, 17, 0xc3ac8b);
-    box(x + 40, 16, z + 68, 8, 32, 8, 0xb39b7c);
-    box(x + 40, 28, z + 68, 8.2, 5, 4, 0x56473d);
-    box(x + 40, 32, z + 68, 10, 1, 10, 0xd2bd9e);
-    box(x + 40, 34, z + 68, 8, 3, 8, 0x89563f);
+    hamlets.push([x + 40, z + 68]);
+    hamletTower(masonry.add, x + 40, z + 68);
   }
   court(475, -655, 'house01');
   wornPatch(486, -657, 112, 16, 0.15, 0xa98d66);
@@ -792,9 +832,8 @@ export function* buildSegundaLandscape(loader?: AssetLoader, schedule?: (work: G
   }
   for (const [x, z] of [[-845, 214], [-1495, -315], [-2130, -540], [2620, -1810], [3920, -2490]] as const) {
     court(x, z);
-    box(x - 24, 1.5, z, 1, 3, 38, 0xc2a17a);
-    box(x + 24, 1.5, z, 1, 3, 38, 0xc2a17a);
-    for (const side of [-1, 1]) box(x + side * 15, 1.5, z + 19, 18, 3, 1, 0xba9367);
+    enclosures.push([x, z]);
+    courtEnclosure(masonry.add, x, z);
     for (let i = 0; i < 3; i++) thicket(x + 32, z - 10 + i * 8, 20 + i * 3, 6);
   }
   for (const [x, z, width, depth, count] of [
@@ -854,24 +893,24 @@ export function* buildSegundaLandscape(loader?: AssetLoader, schedule?: (work: G
     wornPatch(x - 16, z - 11, 33, 22, 0.15, 0x93805e);
   }
 
-  const keeperX = lockX - 36;
+  const keeperX = lockX + keeper.offset;
   wornPatch(keeperX - 14, lockZ - 16, 31, 32, 0.16, 0xa58460);
-  house(keeperX, lockZ, 21, 12, 16, 0xbf926a, 'house01', true);
+  house(keeperX, lockZ, keeper.width, keeper.height, keeper.depth, keeper.wall, 'house01', true);
   for (const side of [-1, 1]) {
-    box(lockX + side * 10, 1.9, lockZ, 5, 3.8, 12, 0xa17b59);
-    box(lockX + side * 10, 3.95, lockZ, 5.4, 0.4, 12.4, 0xc39c73);
-    box(lockX + side * 7, 5.15, lockZ, 0.86, 3, 0.86, 0x46372c);
+    sight.add(lockX + side * 10, 1.9, lockZ, 5, 3.8, 12, 0xa17b59);
+    sight.add(lockX + side * 10, 3.95, lockZ, 5.4, 0.4, 12.4, 0xc39c73);
+    sight.add(lockX + side * 7, 5.15, lockZ, 0.86, 3, 0.86, 0x46372c);
   }
-  box(lockX, 1.6, lockZ, 15, 2.8, 1, 0x392e27);
-  box(lockX, 3.35, lockZ, 15, 0.7, 4, 0xb38b66);
-  box(lockX, 6.35, lockZ, 15, 0.55, 0.65, 0x49382d);
+  sight.add(lockX, 1.6, lockZ, 15, 2.8, 1, 0x392e27);
+  sight.add(lockX, 3.35, lockZ, 15, 0.7, 4, 0xb38b66);
+  sight.add(lockX, 6.35, lockZ, 15, 0.55, 0.65, 0x49382d);
   const axle = lockX + 7;
-  box(axle, 6.35, lockZ, 3, 0.85, 0.85, 0x41332b);
+  sight.add(axle, 6.55, lockZ, 3, 0.85, 0.85, 0x41332b);
   for (let i = 0; i < 10; i++) {
     const angle = i * Math.PI / 5;
-    box(axle + 1, 6.35 + 2 * Math.sin(angle), lockZ + 2 * Math.cos(angle),
+    sight.add(axle + 1, 6.55 + 2 * Math.sin(angle), lockZ + 2 * Math.cos(angle),
       1.38, 0.45, 0.5, 0x392f28, -Math.PI / 2, angle + Math.PI / 2);
-    if (i < 3) box(axle + 1, 6.35, lockZ, 4, 0.28, 0.34, 0x392f28, -Math.PI / 2, i * Math.PI / 3);
+    if (i < 3) sight.add(axle + 1, 6.55, lockZ, 4, 0.28, 0.34, 0x392f28, -Math.PI / 2, i * Math.PI / 3);
   }
 
   const holdings = [
@@ -942,68 +981,105 @@ export function* buildSegundaLandscape(loader?: AssetLoader, schedule?: (work: G
   const hamlet = houses.hamlet.fallback.finish();
   yield;
   const structures = props.finish();
-  const fixedObstacles = [structures, branches, sheds, hearth, hamlet, grove, alders, hedge];
+  const walls = masonry.finish();
+  const proxies = sight.finish(false);
+  proxies.visible = proxies.receiveShadow = false;
+
+  // Only root instances and ordinary meshes participate in cargo recognition.
+  const route = new THREE.Group();
+  group.add(route);
+  const paint = routeMaterial();
+  applyDecemberMist(paint);
+  winterSceneryShadow(paint);
+  function display(name: string, geometry: THREE.BufferGeometry, poses: THREE.Matrix4[]) {
+    const mesh = routeBatch(geometry, poses, paint);
+    mesh.name = name;
+    route.add(mesh);
+    return mesh;
+  }
+  const sleepers = display('winter_sleepers', sleeper('segunda'), ties);
+  const poles = display('winter_rail_posts', railPost('segunda'), posts);
+  display('winter_signal', westernSignal(), [new THREE.Matrix4().makeRotationY(yaw).setPosition(sx, 0, sz)]);
+  display('winter_sluice', sluice(), [new THREE.Matrix4().makeTranslation(lockX, 0, lockZ)]);
+  const fixedObstacles = [structures, walls, proxies, branches, sheds, hearth, hamlet, grove, alders, hedge];
   const obstacles: THREE.InstancedMesh[] = [...fixedObstacles];
   const updates: UpdateBatch[] = [];
-  for (const mesh of [structures, grove, alders, hedge]) {
+  for (const mesh of [sleepers, poles, structures, grove, alders, hedge]) {
     yield;
     updates.push(preparePiaveBatch(mesh, 96));
   }
   yield;
+  let wallsReplaced = false;
+  group.whenReady(() => {
+    wallsReplaced = true;
+    // Preserve the original per-wall sight boxes even after the visible mesh changes.
+    walls.visible = false;
+    for (const [kind, sites] of [['low', courts], ['enclosure', enclosures], ['tower', hamlets]] as const) {
+      updates.push(preparePiaveBatch(group.place(route, kind, sites), 96));
+    }
+  });
   const cullRushes = preparePiaveBatch(rush, 150);
   updates.push(view => cullRushes(view, null));
   const layers = new Map<THREE.InstancedMesh, Int32Array>();
   function prepareAsset(mesh: THREE.InstancedMesh, include?: (index: number) => boolean) {
     return preparePiaveBatch(mesh, include, layers.get(mesh));
   }
-  function load(id: string, sites: InstancedAssetTransform[], fallback?: THREE.Object3D[]) {
+  function load(id: string, sites: InstancedAssetTransform[], fallback: THREE.Object3D[] | undefined,
+    install: (mesh: THREE.InstancedMesh) => void) {
     return loader?.loadInstancedAsset(id === 'church' ? 'seconda-church' : id, sites, group, fallback, {
       name: 'winter_' + id.replace(/^winter-/, ''),
       matteClamp: false, frustumCulled: true, castShadow: true,
       onLoaded(mesh) {
+        if (group.disposed) {
+          mesh.removeFromParent();
+          mesh.dispose();
+          return;
+        }
+        if (id === 'winter-outbuilding' || id === 'winter-farmhouse-lod') group.supply(mesh);
         const indices = shadeDecemberAsset(mesh, schedule);
         if (indices) layers.set(mesh, indices);
         if (id === 'winter-poplar') group.add(treeFloor(mesh, () => 0, 'winter', applyDecemberMist));
-        if (!fallback) mesh.visible = false;
+        install(mesh);
       },
     });
   }
-  async function prop(id: string, sites: InstancedAssetTransform[], proxy: THREE.InstancedMesh) {
-    const mesh = await load(id, sites, [proxy]);
-    if (mesh) updates.push(prepareAsset(mesh));
+  function prop(id: string, sites: InstancedAssetTransform[], proxy: THREE.InstancedMesh) {
+    return load(id, sites, [proxy], mesh => updates.push(prepareAsset(mesh)));
   }
   async function landmark(id: string, lod: string | null, sites: InstancedAssetTransform[], proxy: THREE.InstancedMesh,
     extras: THREE.Object3D[] = []) {
     const fallback = [proxy, ...extras];
     const cottages = id === 'house01';
-    const [far, near] = await Promise.all([
-      lod && load(lod, cottages ? sites.concat(houses.hamlet.sites) : sites, cottages ? [...fallback, hamlet] : fallback),
-      load(cottages ? 'segunda-house' : id, sites),
-    ]);
-    // Cargo rays use the original landmark bounds even when the distant mesh is active.
-    obstacles.push(near || proxy);
-    if (!near) {
-      if (far) updates.push(prepareAsset(far));
-      return;
-    }
-    if (!far) {
-      for (const node of fallback) node.visible = false;
-      near.visible = true;
-      updates.push(prepareAsset(near));
-      return;
-    }
     const close = new Uint8Array(sites.length);
     const village = sites.map(({ pos }) =>
       cottages && Math.abs(pos.x + 380) < 200 && Math.abs(pos.z + 1350) < 100);
-    const detail = prepareAsset(near, i => !!close[i]);
-    const distant = prepareAsset(far, i => !close[i]);
+    let detail: ReturnType<typeof prepareAsset> | undefined;
+    let distant: ReturnType<typeof prepareAsset> | undefined;
+    let settled = false;
+    const [, near] = await Promise.all([
+      lod && load(lod, sites.concat(houses.hamlet.sites), [...fallback, hamlet], mesh => {
+        distant = prepareAsset(mesh, i => !detail || !close[i]);
+      }),
+      load(cottages ? 'segunda-house' : id, sites, undefined, mesh => {
+        detail = prepareAsset(mesh, i => !distant || !!close[i]);
+        mesh.visible = settled;
+        if (settled) for (const node of fallback) node.visible = false;
+      }),
+    ]);
+    settled = true;
+    // Keep the original sight boxes stable across retries and LOD changes.
+    obstacles.push(near || proxy);
+    if (near && !distant) {
+      for (const node of fallback) node.visible = false;
+      near.visible = true;
+    }
     updates.push((view, light, eye) => {
-      for (let i = 0; i < sites.length; i++) {
+      if (detail && distant) for (let i = 0; i < sites.length; i++) {
         const { x, y, z } = sites[i]!.pos;
         close[i] = village[i] || (eye.x - x) ** 2 + (eye.y - y) ** 2 + (eye.z - z) ** 2 < 300 ** 2 ? 1 : 0;
       }
-      detail(view, light);
-      distant(view, light);
+      detail?.(view, light);
+      distant?.(view, light);
     });
   }
   const farmhouse = houses.farmhouse.fallback.finish();
@@ -1021,7 +1097,14 @@ export function* buildSegundaLandscape(loader?: AssetLoader, schedule?: (work: G
         { pos: { x: 525, y: 0, z: -638 }, rotY: 0, scale: 2 },
       ], church, [spire, steeple]),
     ];
-    if (onReady) void Promise.all(loads).then(() => onReady(updates, obstacles));
+    if (onReady) void Promise.all(loads).then(() => {
+      if (group.disposed) return;
+      if (!wallsReplaced) {
+        const cullWalls = preparePiaveBatch(walls, 96);
+        updates.push((view, light) => { if (!wallsReplaced) cullWalls(view, light); });
+      }
+      onReady(updates, obstacles);
+    });
   }
   function surface(name: string, positions: number[], shades: number[], texcoords?: number[]) {
     const geometry = new THREE.BufferGeometry();

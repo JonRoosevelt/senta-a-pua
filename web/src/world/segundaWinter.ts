@@ -1,3 +1,4 @@
+import { plantUV } from './vegetation.ts';
 import * as THREE from 'three';
 import { createRng } from '../core/rng.ts';
 import { SHARED_HORIZON_SUN_DIR } from './poValley.ts';
@@ -6,7 +7,7 @@ export function winterCrown(spreading: boolean) {
   const colors: number[] = [];
   const rng = createRng(spreading ? 391 : 727);
   const vertices: number[] = [];
-  const boughs: number[] = [];
+  const boughs: number[] = [], coords: number[] = [];
   function limb(a: THREE.Vector3, b: THREE.Vector3, base: number, tip: number) {
     // At 3 m per texel, crossed tapers carry the trunk and main forks without rasterizing every twig.
     if (base >= 0.009) {
@@ -18,6 +19,9 @@ export function winterCrown(spreading: boolean) {
     const radial = new THREE.Vector3(axis.y, -axis.x, 0).normalize();
     const ring = (p: THREE.Vector3, r: number) => p.clone().addScaledVector(radial, r).toArray();
     for (let i = 0; i < 3; i++) {
+      const tile = base > 0.01 ? 0 : 10;
+      coords.push(...plantUV(tile, 0, 1), ...plantUV(tile, 1, 1), ...plantUV(tile, 0, 0),
+        ...plantUV(tile, 0, 0), ...plantUV(tile, 1, 1), ...plantUV(tile, 1, 0));
       const lo = ring(a, base);
       const hi = ring(b, tip);
       radial.applyAxisAngle(axis, Math.PI * 2 / 3);
@@ -61,6 +65,7 @@ export function winterCrown(spreading: boolean) {
             point.y *= 0.65;
             point.applyEuler(turn).add(center);
             vertices.push(point.x, point.y, point.z);
+            coords.push(0.875, 0.875);
             colors.push(2.85 * shade, 1.88 * shade, 0.9 * shade);
           }
         }
@@ -69,6 +74,7 @@ export function winterCrown(spreading: boolean) {
   }
   while (colors.length < vertices.length) colors.push(1, 1, 1);
   const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(coords, 2));
   geometry.userData.winterBoughs = new THREE.Float32BufferAttribute(boughs, 3);
   geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
@@ -78,7 +84,7 @@ export function winterCrown(spreading: boolean) {
 
 export function vergeGrass() {
   const rng = createRng(1209);
-  const vertices: number[] = [], colors: number[] = [];
+  const vertices: number[] = [], colors: number[] = [], coords: number[] = [];
   for (let i = 0; i < 16; i++) {
     const angle = i * 2.4;
     const dx = Math.cos(angle), dz = Math.sin(angle);
@@ -86,6 +92,7 @@ export function vergeGrass() {
     const h = rng.range(0.42, 1.06) - r * 0.3;
     const blade = (spread: number, y: number, edge: number) => {
       vertices.push(dx * spread - dz * w * edge + y * y * 0.09, h * y, dz * spread + dx * w * edge);
+      coords.push(...plantUV(4, (edge + 1) / 2, 1 - y));
       colors.push(0.24 + y, 0.29 + y, 0.22 + y * 0.84);
     };
     blade(r, 0, -1); blade(r, 0, 1); blade(r * 1.1, 0.56, 0.62);
@@ -95,20 +102,23 @@ export function vergeGrass() {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
   geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(coords, 2));
   geometry.computeVertexNormals();
   return geometry;
 }
 
 export function rushClump() {
-  const vertices: number[] = [];
+  const vertices: number[] = [], coords: number[] = [];
   for (let i = 0; i < 9; i++) {
     const x = Math.sin(i * 2.4) * 0.42;
     const z = Math.cos(i * 2.4) * 0.42;
+    coords.push(...plantUV(4, 0, 1), ...plantUV(4, 1, 1), ...plantUV(4, 0.5, 0));
     vertices.push(x - z * 0.36, 0, z + x * 0.36, x + z * 0.36, 0, z - x * 0.36,
       x * 1.34, 0.68 + (i % 4) * 0.12, z * 1.34);
   }
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(coords, 2));
   geometry.computeVertexNormals();
   return geometry;
 }
@@ -161,33 +171,4 @@ export function winterWater(material: THREE.MeshStandardMaterial) {
       #include <opaque_fragment>
     `);
   };
-}
-
-export function winterFlock() {
-  const geometry = new THREE.BufferGeometry();
-  const vertices = new THREE.BufferAttribute(new Float32Array(4 * 3 * 9), 3);
-  geometry.setAttribute('position', vertices);
-  const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color: 0xe9dfca, side: THREE.DoubleSide }));
-  mesh.name = 'winter_geese';
-  geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 22);
-  function fly(time: number) {
-    const turn = time * 0.21;
-    mesh.position.set(-1133 + 30 * Math.cos(turn), 4 + Math.sin(turn), 270 + 74 * Math.sin(turn));
-    mesh.rotation.y = Math.atan2(-30 * Math.sin(turn), 74 * Math.cos(turn));
-    for (let i = 0; i < 4; i++) {
-      const x = [0, -4, 5, -9][i]!;
-      const z = -i * 3.8;
-      const y = Math.sin(i + time * 2) * 0.5;
-      const flap = Math.sin(time * 17 + i * 1.7) * 0.83;
-      vertices.set([x - 0.22, y, z - 0.6, x, y, z + 1, x + 0.22, y, z - 0.6], i * 27);
-      for (const side of [-1, 1]) {
-        vertices.set([x, y, z + 0.35, x + side * 1.4, y + flap, z - 0.4, x, y, z - 0.35],
-          i * 27 + (side < 0 ? 9 : 18));
-      }
-    }
-    vertices.needsUpdate = true;
-    geometry.computeVertexNormals();
-  }
-  fly(0);
-  return { mesh, fly };
 }
