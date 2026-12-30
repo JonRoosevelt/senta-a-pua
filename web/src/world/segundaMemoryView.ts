@@ -3,7 +3,8 @@ import { computePropSpinRate } from '../flight/flightModel.ts';
 import { SEGUNDA_CONFIG } from '../mission/segundaSession.ts';
 import { ChaseCameraController } from '../render/camera.ts';
 import type { SegundaMemoryFlight } from '../mission/segundaMemoryFlight.ts';
-import { brazilLandscape } from './segundaBrazil.ts';
+import { type brazilLandscape, buildBrazilLandscape } from './segundaBrazil.ts';
+import { advanceBuild, finishBuild } from './worldBuild.ts';
 
 export const WING_DIP_SEC = 3.1;
 export interface MemoryFrame {
@@ -48,7 +49,8 @@ export class SegundaMemoryView {
   private readonly trainerCorners: THREE.Vector3[] = [];
   private readonly camera = new THREE.PerspectiveCamera(42, 1, 0.1, 9500);
   private readonly brazil = new THREE.Scene();
-  private readonly ground: ReturnType<typeof brazilLandscape>;
+  private ground?: ReturnType<typeof brazilLandscape>;
+  private readonly preparation = this.prepareGround();
   private readonly cadets = new THREE.Group();
   private readonly italy = new THREE.Group();
   private readonly player: THREE.Object3D;
@@ -66,7 +68,6 @@ export class SegundaMemoryView {
     const joel = escorts[0];
     if (!player?.getObjectByName('fuselage') || !joel?.getObjectByName('fuselage') ||
       !trainer.getObjectByName('propeller')) throw new Error('Memory aircraft unavailable');
-    this.ground = brazilLandscape(this.brazil, 14);
     this.sortie = sortie;
     this.player = player;
     this.escorts = escorts;
@@ -97,10 +98,24 @@ export class SegundaMemoryView {
     this.brazil.add(this.cadets, new THREE.HemisphereLight(0xfff5dc, 0x9ca87c, 1.7), sun);
   }
 
-  render(renderer: THREE.WebGLRenderer, flight: Pick<SegundaMemoryFlight, 'phase' | 'planes'>,
+  private *prepareGround() {
+    this.ground = yield* buildBrazilLandscape(this.brazil, 14);
+  }
+
+  render(renderer: THREE.WebGLRenderer, flight: Pick<SegundaMemoryFlight, 'phase' | 'planes' | 'paused'>,
     frame: MemoryFrame, phaseSeconds: number, elapsedSeconds: number) {
     const { phase, planes } = flight;
-    if (phase === 'deck' || phase === 'finished' || phase === 'cancelled') return;
+    if (phase === 'finished' || phase === 'cancelled') return;
+    if (!this.ground && !flight.paused && phase !== 'italy') {
+      try {
+        if (phase === 'approach' || phase === 'deck') advanceBuild(this.preparation, 1);
+        else finishBuild(this.preparation);
+      } catch (error) {
+        console.error('Could not prepare Brazil scenery', error);
+        return false;
+      }
+    }
+    if (phase === 'deck') return;
     if (phase === 'approach' || phase === 'italy') {
       const returning = phase === 'italy';
       const duration = returning ? 1.4 : 2.6;
@@ -140,6 +155,7 @@ export class SegundaMemoryView {
       }
       return;
     }
+    if (!this.ground) return;
     const { ramos, peixoto } = planes;
     for (const [index, pose] of [ramos, peixoto].entries()) {
       const trainer = this.cadets.children[index]!;
@@ -211,6 +227,8 @@ export class SegundaMemoryView {
   }
 
   dispose() {
-    this.ground.dispose();
+    this.preparation.return();
+    this.ground?.dispose();
+    this.ground = undefined;
   }
 }

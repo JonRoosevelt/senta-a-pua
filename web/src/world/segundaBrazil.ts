@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { finishBuild } from './worldBuild.ts';
 
 type Point = [number, number, number];
 const { sin, cos, PI } = Math;
@@ -17,10 +18,14 @@ function batch() {
     face(a, b, c, tint, light);
     face(a, c, d, tint, light);
   }
-  function mesh(fog: boolean) {
+  function* mesh(fog: boolean) {
+    const position = new THREE.Float32BufferAttribute(vertices, 3);
+    vertices.length = 0;
+    yield;
+    const color = new THREE.Float32BufferAttribute(colors, 3);
     const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
-    geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    geometry.setAttribute('position', position);
+    geometry.setAttribute('color', color);
     return new THREE.Mesh(
       geometry,
       new THREE.MeshBasicMaterial({
@@ -34,7 +39,7 @@ function batch() {
   return { face, quad, mesh, vertices, colors };
 }
 
-function skyline() {
+function* skyline() {
   const sky = batch();
   const point = (angle: number, height: number, radius: number): Point => [
     radius * sin(angle),
@@ -48,6 +53,7 @@ function skyline() {
     return new THREE.Color(tint).lerp(glow, 0.9 * Math.exp(-radius * 145));
   };
   for (let i = 0; i < steps; i++) {
+    if (i && i % 8 === 0) yield;
     const a = (i * 2 * PI) / steps;
     const b = ((i + 1) * 2 * PI) / steps;
     const bands = [
@@ -98,17 +104,20 @@ function skyline() {
     }
   }
   const sun = new THREE.IcosahedronGeometry(5, 2);
-  sun.translate(-137, 47, -200);
-  const position = sun.getAttribute('position');
-  for (let i = 0; i < position.count; i++) {
-    sky.vertices.push(position.getX(i), position.getY(i), position.getZ(i));
-    sky.colors.push(1, 0.95, 0.73);
+  try {
+    sun.translate(-137, 47, -200);
+    const position = sun.getAttribute('position');
+    for (let i = 0; i < position.count; i++) {
+      sky.vertices.push(position.getX(i), position.getY(i), position.getZ(i));
+      sky.colors.push(1, 0.95, 0.73);
+    }
+  } finally {
+    sun.dispose();
   }
-  sun.dispose();
-  return sky.mesh(false);
+  return yield* sky.mesh(false);
 }
 
-function valley() {
+function* valley(crown: THREE.IcosahedronGeometry) {
   const { face, quad, mesh } = batch();
   let seed = 41;
   const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
@@ -116,7 +125,6 @@ function valley() {
     const t = ((z + 37) * PI) / 32;
     return -8 - 5 * sin(t) + 1.8 * sin(2 * t) - 6 * ((1 + cos(((z + 54) * PI) / 32)) / 2) ** 6;
   };
-  const crown = new THREE.IcosahedronGeometry(1);
   const points = crown.getAttribute('position');
   function tree(x: number, z: number, size: number, palm = false) {
     const h = size * (palm ? 1.65 : 0.68);
@@ -150,7 +158,8 @@ function valley() {
       face(p(i), p(i + 1), p(i + 2), tint, 0.74 + 0.48 * points.getY(i) + 0.22 * random() - 0.23 * points.getX(i));
     }
   }
-  for (let z = -96; z < 96; z += 6)
+  for (let z = -96; z < 96; z += 6) {
+    if (z % 24 === 0) yield;
     for (let x = -96; x < 96; x += 8) {
       const corner = (u: number, v: number): Point => [
         u === 96 || u === -96 ? u : u + 2 * sin((v * PI) / 24),
@@ -164,7 +173,9 @@ function valley() {
       face(a, b, c, 0x799439, 0.8 + 0.28 * random());
       face(a, c, d, 0x799439, 0.8 + 0.28 * random());
     }
+  }
   for (let z = -96; z < 96; z++) {
+    if (z % 16 === 0) yield;
     const bank = (v: number, dx: number): Point => [creek(v) + dx, 0.03, v];
     const bands = [-1.52, -1.23, -0.92, 0.93, 1.14, 1.31];
     [0x526732, 0x457a72, 0x398d98, 0x70b6ae, 0xd3b067].forEach((color, i) => {
@@ -173,6 +184,7 @@ function valley() {
       quad(bank(z, a), bank(z + 1, a), bank(z + 1, b), bank(z, b), color, 0.96 + 0.08 * random());
     });
   }
+  yield;
   const bridge = creek(-24);
   const roadZ = (d: number) => -24 - 0.24 * d - 0.025 * Math.max(0, d - 24, -48 - d) ** 2;
   for (const [a, b, y, color] of [
@@ -214,6 +226,7 @@ function valley() {
   tree(22, -76, 1.3, true);
   tree(23.5, -77, 1.1, true);
   for (let i = 0; i < 455; i++) {
+    if (i % 8 === 0) yield;
     const z = random() * 188 - 94,
       x = i < 65 ? creek(z) + (random() < 0.5 ? -1 : 1) * (2.8 + random() * 2) : random() * 188 - 94;
     if (
@@ -235,19 +248,40 @@ function valley() {
     tree(x + 0.65, z + 0.86, 1.36);
     tree(x + 0.42, z - 0.76, 1.08);
   }
-  crown.dispose();
-  return mesh(true);
+  yield;
+  return yield* mesh(true);
 }
 
 export function brazilLandscape(scene: THREE.Scene, scale = 1) {
-  const sky = skyline();
-  const land = valley();
-  sky.scale.setScalar(scale);
-  land.scale.setScalar(scale);
+  return finishBuild(buildBrazilLandscape(scene, scale));
+}
+
+export function* buildBrazilLandscape(scene: THREE.Scene, scale = 1) {
+  const sky = yield* skyline();
   const width = tile * scale;
-  scene.add(sky);
-  const tiles = Array.from({ length: 9 }, () => land.clone());
-  scene.add(...tiles);
+  const tiles: (typeof sky)[] = [];
+  let land: typeof sky | undefined;
+  let crown: THREE.IcosahedronGeometry | undefined;
+  let attached = false;
+  function dispose() {
+    scene.remove(sky, ...tiles);
+    for (const part of [sky, land]) {
+      part?.geometry.dispose();
+      part?.material.dispose();
+    }
+  }
+  try {
+    crown = new THREE.IcosahedronGeometry(1);
+    land = yield* valley(crown);
+    sky.scale.setScalar(scale);
+    land.scale.setScalar(scale);
+    for (let i = 0; i < 9; i++) tiles.push(land.clone());
+    scene.add(sky, ...tiles);
+    attached = true;
+  } finally {
+    crown?.dispose();
+    if (!attached) dispose();
+  }
   return {
     move(camera: THREE.Camera) {
       sky.position.copy(camera.position);
@@ -259,11 +293,6 @@ export function brazilLandscape(scene: THREE.Scene, scale = 1) {
         );
       }
     },
-    dispose() {
-      for (const part of [sky, land]) {
-        part.geometry.dispose();
-        part.material.dispose();
-      }
-    },
+    dispose,
   };
 }

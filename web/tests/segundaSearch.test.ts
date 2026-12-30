@@ -26,6 +26,7 @@ import { confirmCargo, flyPisaDeparture } from './segundaFlightFixture.ts';
 vi.mock('../src/world/segundaMemoryView.ts', () => ({
   WING_DIP_SEC: 3.1,
   SegundaMemoryView: class {
+    render() {}
     dispose() {}
   },
 }));
@@ -39,6 +40,38 @@ const idle = createFlightInput();
 afterEach(() => {
   vi.restoreAllMocks();
   document.body.replaceChildren();
+});
+
+it('resumes once after an entry skip or failed scenery during the deck fade', async () => {
+  vi.spyOn(HTMLImageElement.prototype, 'decode').mockResolvedValue(undefined);
+  vi.spyOn(GLTFLoader.prototype, 'loadAsync').mockResolvedValue({ scene: new Group() } as GLTF);
+  const memory = new SegundaMemory(document.body, { sample: () => idle }, vi.fn());
+  const resume = vi.fn();
+  const dispose = vi.spyOn(SegundaMemoryView.prototype, 'dispose');
+  const render = vi.spyOn(SegundaMemoryView.prototype, 'render').mockReturnValue(false);
+  await memory.prepare();
+  expect(memory.start(new Scene(), resume)).toBe(true);
+  expect(memory.entering).toBe(true);
+  document.querySelector<HTMLButtonElement>('.segunda-memory-skip')!.click();
+  expect(resume).toHaveBeenCalledExactlyOnceWith(false);
+  expect(dispose).toHaveBeenCalledOnce();
+  expect(render).not.toHaveBeenCalled();
+
+  resume.mockClear();
+  dispose.mockClear();
+  expect(memory.start(new Scene(), resume)).toBe(true);
+  for (let i = 0; i < (approachSec + 1) * 60 && !memory.onDeck; i++) memory.tick(FIXED_DT, 'touch', 'generic');
+  expect(memory.onDeck).toBe(true);
+  const panel = document.querySelector<HTMLElement>('.segunda-memory')!;
+  Object.defineProperties(panel, { clientWidth: { value: 640 }, clientHeight: { value: 320 } });
+  const renderer = {} as Parameters<SegundaMemory['render']>[0];
+  memory.render(renderer);
+  memory.render(renderer);
+  expect(render).toHaveBeenCalledOnce();
+  expect(render.mock.calls[0]![1].phase).toBe('approach');
+  expect(memory.active).toBe(false);
+  expect(resume).toHaveBeenCalledExactlyOnceWith(false);
+  expect(dispose).toHaveBeenCalledOnce();
 });
 
 it.each(['play', 'skip', 'fail'] as const)('holds boarding captions during cold decode before %s', async outcome => {
