@@ -47,7 +47,10 @@ interface QueuedLoadTask {
 }
 
 // These small, uncompressed models share maps. A stalled map must not block mission trains.
-const INDEPENDENT_LOADS = new Set(['p47', 'hangar01', 'hangar02', 'tower', 'pisa-tower', 'bay', 'ruin']);
+const INDEPENDENT_LOADS = new Set([
+  'p47', 'hangar01', 'hangar02', 'tower', 'pisa-tower', 'bay', 'ruin',
+  'segunda-house', 'segunda-house-lod',
+]);
 const ASSET_LOAD_PRIORITY: Readonly<Record<string, number>> = {
   'piave-railway-bridge': 4,
   flak88: 6,
@@ -56,10 +59,8 @@ const ASSET_LOAD_PRIORITY: Readonly<Record<string, number>> = {
   'segunda-boxcar': 9,
   'seconda-church': 9,
   bf109: 10,
-  'segunda-house': 10,
   'winter-farmhouse-lod': 11,
   'suffolk-house': 10,
-  'segunda-house-lod': 13,
   ammo_depot: 14,
   bunker: 15,
   boxes01: 16,
@@ -174,6 +175,25 @@ function optimizeMaterialForMobile(material: THREE.Material): void {
   }
 }
 
+export function setAssetMatrices(
+  mesh: THREE.InstancedMesh,
+  transforms: ReadonlyArray<InstancedAssetTransform>,
+  local?: THREE.Matrix4,
+): void {
+  const dummy = new THREE.Object3D();
+  const hasLocal = local && !local.equals(dummy.matrix);
+  transforms.forEach(({ pos, rotY, pitch, roll, scale = 1 }, i) => {
+    dummy.position.copy(pos);
+    dummy.rotation.set(pitch ?? 0, rotY, roll ?? 0, 'YXZ');
+    if (typeof scale === 'number') dummy.scale.setScalar(scale);
+    else dummy.scale.copy(scale);
+    dummy.updateMatrix();
+    if (hasLocal) dummy.matrix.multiply(local);
+    mesh.setMatrixAt(i, dummy.matrix);
+  });
+  mesh.instanceMatrix.needsUpdate = true;
+}
+
 export function retireFallbackObject(target: THREE.Object3D | null): void {
   if (!target) return;
   target.visible = false;
@@ -182,6 +202,7 @@ export function retireFallbackObject(target: THREE.Object3D | null): void {
   const materials = new Set<THREE.Material>();
   target.traverse((child) => {
     if (child instanceof THREE.Mesh) {
+      if (child instanceof THREE.InstancedMesh) child.dispose();
       geometries.add(child.geometry);
       const mats = Array.isArray(child.material) ? child.material : [child.material];
       for (const m of mats) materials.add(m);
@@ -218,7 +239,7 @@ export class AssetLoader {
       name: 'shared-scenery-maps',
       loadTexture: index => {
         const uri = parser.json.images?.[parser.json.textures[index].source]?.uri;
-        if (!/^(winter-farm-(clay|relief|matte)|field-(paint|normal|orm))\.png$/.test(uri)) return null;
+        if (!/^(winter-farm-(clay|relief|matte)|field-(paint|normal|orm)|cerea-(lime|relief|matte))\.png$/.test(uri)) return null;
         const key = parser.options.path + uri;
         const cached = this.sharedTextures.get(key);
         if (cached) return cached;
@@ -297,31 +318,7 @@ export class AssetLoader {
     instanced.receiveShadow = options?.receiveShadow ?? true;
     instanced.frustumCulled = options?.frustumCulled ?? false;
 
-    const meshLocalMatrix = sourceMesh.matrixWorld;
-    const hasMeshMatrix = !meshLocalMatrix.equals(new THREE.Matrix4());
-    const dummy = new THREE.Object3D();
-    const composed = new THREE.Matrix4();
-
-    for (let i = 0; i < transforms.length; i += 1) {
-      const t = transforms[i]!;
-      dummy.position.set(t.pos.x, t.pos.y, t.pos.z);
-      dummy.rotation.set(t.pitch ?? 0, t.rotY, t.roll ?? 0, 'YXZ');
-      if (typeof t.scale === 'number') {
-        dummy.scale.setScalar(t.scale);
-      } else if (t.scale) {
-        dummy.scale.set(t.scale.x, t.scale.y, t.scale.z);
-      } else {
-        dummy.scale.set(1, 1, 1);
-      }
-      dummy.updateMatrix();
-      if (hasMeshMatrix) {
-        composed.multiplyMatrices(dummy.matrix, meshLocalMatrix);
-        instanced.setMatrixAt(i, composed);
-      } else {
-        instanced.setMatrixAt(i, dummy.matrix);
-      }
-    }
-    instanced.instanceMatrix.needsUpdate = true;
+    setAssetMatrices(instanced, transforms, sourceMesh.matrixWorld);
     if (instanced.frustumCulled) instanced.computeBoundingSphere();
 
     parent.add(instanced);

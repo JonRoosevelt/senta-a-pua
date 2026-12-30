@@ -2,7 +2,7 @@ import { PROLOGUE_CONFIG } from '../mission/prologueConfig.ts';
 import { createFlakGunGeometry, createTruckGeometry } from './combatVisuals.ts';
 import { applyGroundDetail } from './groundDetail.ts';
 import { landscapeBatch } from './landscape.ts';
-import { ITALIAN_BUILDINGS } from './poValley.ts';
+import { addCereaFallback, ITALIAN_BUILDINGS } from './poValley.ts';
 import { preparePiaveBatch } from './piaveStatic.ts';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
@@ -1230,6 +1230,7 @@ export function createPrologueWorld(assetLoader?: AssetLoader): PrologueWorld {
     const depotBunkerLoads: Array<Promise<THREE.InstancedMesh | null>> = [];
     for (const [key, list] of loadList) {
       const building = key === 'house01' || key === 'farmhouse';
+      const proxy = key === 'house01' ? addCereaFallback(instancedRoot, list, 'prologue_house01') : null;
       const p = assetLoader.loadInstancedAsset(building ? ITALIAN_BUILDINGS[key] : key, list, instancedRoot, undefined, {
         localMaterial: building,
         name: `prologue_${key}`,
@@ -1238,6 +1239,7 @@ export function createPrologueWorld(assetLoader?: AssetLoader): PrologueWorld {
         frustumCulled: true,
         matteClamp: true,
         onLoaded: (mesh) => {
+          retireFallbackObject(proxy);
           applyValleyMist(mesh.material);
           if (building) sceneryBatches.push(preparePiaveBatch(mesh));
         },

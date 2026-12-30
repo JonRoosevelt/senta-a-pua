@@ -78,7 +78,7 @@ export function controls(
         .join('');
       plane.hidden = button('fly').hidden = !e.state.planes.length;
       const views = e.name === 'Pisa tower' ? ['+Z', 'West']
-        : e.name === 'Suzzara depot' ? ['+Z', '−Z', 'Top'] : [];
+        : e.name === 'Suzzara depot' || e.name === 'Houses' ? ['+Z', '−Z', 'Top'] : [];
       view.hidden = !views.length;
       view.innerHTML = views.map(name => `<option>${name}</option>`).join('');
       depot.hidden = e.name !== 'Suzzara depot';

@@ -25,7 +25,7 @@ type Model = keyof typeof types;
 const cells = [
   ['Flight line', 0, 0, 48, 0, 'Propellers · gear demo · engine damage'],
   ['Convoy', 0, -50, 100, 12, 'Demo acceleration & braking · live damage'],
-  ['Structures', -350, 0, 51, 0, 'House and LOD · winter farm · Piave farm'],
+  ['Structures', -350, 0, 51, 0, 'Cerea full and LOD · winter farm · Piave farm'],
   ['Effects', 67, -16, 44, 5, 'Fire · smoke · debris · blast samples'],
   ['Gunnery', 120, -100, 122, 8, 'Live volleys · moving truck · bomb · flak'],
   ['Formation', -120, -230, 82, 0, 'Demo orbit · runtime wing slots'],
@@ -45,6 +45,7 @@ const cells = [
   ['Defenses', -790, 0, 42, 0, 'Depot · bunker · anti-aircraft guns'],
   ['Rail yard', -900, 0, 62, 0, 'Bridge · locomotive · freight cars'],
   ['Supplies', -1010, 0, 19, 0, 'Barrels · crates · barricade'],
+  ['Houses', -1120, 0, 23, 0, 'Cerea · Suffolk'],
 ] as const;
 export type TestName = (typeof cells)[number][0];
 const v = (x = 0, y = 0, z = 0) => ({ x, y, z });

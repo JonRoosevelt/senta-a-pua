@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs';
 import * as T from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { afterEach, expect, it, vi } from 'vitest';
+import { PoValleyWorldScene } from '../src/world/worldScene.ts';
+import { createSegundaLandscape } from '../src/world/segundaLandscape.ts';
 import { createMunitionsHangar } from '../src/world/prologueWorld.ts';
 import { createPisa } from '../src/world/segundaPisa.ts';
 import { createAirfieldStructures } from '../src/world/airfieldProps.ts';
@@ -15,9 +17,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function sceneryLoader(mobile: boolean) {
+function sceneryLoader(mobile: boolean, only?: string[]) {
   const loader = new AssetLoader({ mobile });
-  vi.spyOn(loader, 'loadManifest').mockResolvedValue(JSON.parse(readFileSync('public/assets/manifest.json', 'utf8')));
+  const manifest = JSON.parse(readFileSync('public/assets/manifest.json', 'utf8'));
+  if (only) manifest.assets = Object.fromEntries(only.map(id => [id, manifest.assets[id]]));
+  vi.spyOn(loader, 'loadManifest').mockResolvedValue(manifest);
   vi.spyOn(GLTFLoader.prototype, 'loadAsync').mockImplementation(function (this: GLTFLoader, url) {
     return this.parseAsync(new Uint8Array(readFileSync('public/' + url)).buffer, T.LoaderUtils.extractUrlBase(url));
   });
@@ -194,4 +198,137 @@ it.each(['bay', 'hangar01'])('keeps the failed %s proxy through a hit and a late
   expect(target.ruin.children).toEqual([target.ember, ruin]);
   expect(target.ruin.visible).toBe(false);
   expect(target.intact.visible).toBe(true);
+});
+
+const houses = ['segunda-house', 'segunda-house-lod'];
+const maps = ['cerea-lime.png', 'cerea-matte.png', 'cerea-relief.png'];
+const batches = ['scenery_house01', 'scenery_village_building', 'prologue_house01'];
+
+it.each([true, false])('shares Cerea maps across chapters and Gym with separate paint (mobile %s)', async mobile => {
+  const { loader, images } = sceneryLoader(mobile, houses);
+  const world = new PoValleyWorldScene(loader);
+  world.getPrologueWorld();
+  const ready = vi.fn();
+  const winter = createSegundaLandscape(loader, ready);
+  const proxies = batches.map(name => world.scene.getObjectByName(name + '_fallback') as T.InstancedMesh);
+  expect(proxies.map(mesh => mesh.count)).toEqual([28, 2, 20]);
+  const gym = await Promise.all(houses.map(id => loader.loadAssetOrProxy(id, () => { throw new Error(id); })));
+  await vi.waitFor(() => expect(ready).toHaveBeenCalledOnce());
+  const valley = batches.map((name, i) => {
+    const mesh = world.scene.getObjectByName(name) as T.InstancedMesh;
+    expect(proxies[i]!.parent).toBeNull();
+    expect(mesh.instanceMatrix.array).toEqual(proxies[i]!.instanceMatrix.array);
+    const paint = mesh.material as T.MeshStandardMaterial;
+    expect(paint.customProgramCacheKey()).toContain('valley-mist');
+    expect(paint.customProgramCacheKey()).not.toContain('winter');
+    return paint;
+  });
+  const originals = gym.map(({ object }) =>
+    (object.getObjectByProperty('isMesh', true) as T.Mesh).material as T.MeshStandardMaterial);
+  const december = houses.map(id => (winter.getObjectByName('winter_' + id) as T.InstancedMesh).material as T.MeshStandardMaterial);
+  const paints = [...valley, ...originals, ...december];
+  expect(new Set(paints).size).toBe(paints.length);
+  expect(images.mock.calls.map(([url]) => url).sort()).toEqual(maps.map(uri => './assets/' + uri));
+  for (const paint of paints) {
+    expect(paint.color.r).toBeCloseTo(december.includes(paint) ? 0.81 : 1);
+    expect(paint.metalness).toBe(0);
+    expect(paint.metalnessMap).toBe(paint.roughnessMap);
+    for (const slot of ['map', 'normalMap', 'roughnessMap'] as const) {
+      expect(paint[slot]).toBe(originals[0]![slot]);
+      expect(paint[slot]).toMatchObject({
+        colorSpace: slot === 'map' ? T.SRGBColorSpace : T.NoColorSpace,
+        generateMipmaps: true, minFilter: T.LinearMipmapLinearFilter,
+      });
+    }
+  }
+  loader.dispose();
+});
+
+it.each(maps)('rejects both Cerea templates on a failed %s and retries only that image', async missing => {
+  const { loader, images } = sceneryLoader(true);
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  const loadImage = images.getMockImplementation()!;
+  images.mockImplementation((url, onLoad, progress, fail) => {
+    if (!url.endsWith(missing)) return loadImage(url, onLoad, progress, fail);
+    fail?.(new Error('offline'));
+    return new T.Texture();
+  });
+  const load = () => Promise.all(houses.map(id => loader.loadAssetOrProxy(id, () => new T.Group())));
+  expect((await load()).map(model => model.source)).toEqual(['proxy', 'proxy']);
+  images.mockImplementation(loadImage);
+  expect((await load()).map(model => model.source)).toEqual(['glb', 'glb']);
+  expect(images).toHaveBeenCalledTimes(4);
+  expect(images.mock.calls.filter(([url]) => url.endsWith(missing))).toHaveLength(2);
+  loader.dispose();
+});
+
+it.each(houses)('keeps one roof per site while %s stalls and preserves cargo bounds', async held => {
+  const { loader } = sceneryLoader(false, houses);
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  const load = vi.mocked(GLTFLoader.prototype.loadAsync);
+  const parse = load.getMockImplementation()!;
+  load.mockImplementation(async function (this: GLTFLoader, url) {
+    if (url.endsWith(held + '.glb')) await hold;
+    return parse.call(this, url);
+  });
+  const ready = vi.fn<NonNullable<Parameters<typeof createSegundaLandscape>[1]>>();
+  const group = createSegundaLandscape(loader, ready);
+  const mesh = (name: string) => group.getObjectByName('winter_' + name) as T.InstancedMesh;
+  const nearFirst = held.endsWith('-lod');
+  try {
+    await vi.waitFor(() => expect(mesh(nearFirst ? 'segunda-house' : 'segunda-house-lod')).toBeDefined());
+    expect(ready).not.toHaveBeenCalled();
+    expect(mesh('village').visible).toBe(nearFirst);
+    expect(mesh('hamlet').visible).toBe(nearFirst);
+    if (nearFirst) expect(mesh('segunda-house').visible).toBe(false);
+    else expect(mesh('segunda-house-lod')).toMatchObject({ visible: true, count: 63 });
+  } finally {
+    release();
+  }
+  await vi.waitFor(() => expect(ready).toHaveBeenCalledOnce());
+  const [updates, obstacles] = ready.mock.calls[0]!;
+  expect(obstacles).toContain(mesh('segunda-house'));
+  expect(obstacles).not.toContain(mesh('segunda-house-lod'));
+  const all = new T.Frustum();
+  all.planes.forEach(plane => plane.constant = 10000);
+  updates.forEach(update => update(all, null, new T.Vector3(0, 1000, 0)));
+  expect(mesh('segunda-house').count).toBe(13);
+  expect(mesh('segunda-house-lod').count).toBe(50);
+  loader.dispose();
+});
+
+it('keeps all Italian house proxies and cargo obstacles when a shared map is missing', async () => {
+  const { loader, images } = sceneryLoader(true, houses);
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  images.mockImplementationOnce((_, _load, _progress, fail) => {
+    fail?.(new Error('offline'));
+    return new T.Texture();
+  });
+  const world = new PoValleyWorldScene(loader);
+  world.getPrologueWorld();
+  const ready = vi.fn<NonNullable<Parameters<typeof createSegundaLandscape>[1]>>();
+  const winter = createSegundaLandscape(loader, ready);
+  await vi.waitFor(() => expect(ready).toHaveBeenCalledOnce());
+  for (const name of batches) {
+    expect(world.scene.getObjectByName(name)).toBeUndefined();
+    expect(world.scene.getObjectByName(name + '_fallback')!.visible).toBe(true);
+  }
+  for (const name of ['winter_village', 'winter_hamlet']) {
+    const proxy = winter.getObjectByName(name)!;
+    expect(proxy.visible).toBe(true);
+    expect(ready.mock.calls[0]![1]).toContain(proxy);
+  }
+  expect(images).toHaveBeenCalledTimes(3);
+  loader.dispose();
+});
+
+it.each(houses)('retries %s independently after a failed GLB request', async id => {
+  const { loader } = sceneryLoader(true);
+  vi.mocked(GLTFLoader.prototype.loadAsync).mockRejectedValueOnce(new Error('offline'));
+  const load = (key: string) => loader.loadAssetOrProxy(key, () => new T.Group());
+  expect((await load(id)).source).toBe('proxy');
+  expect((await load(houses.find(key => key !== id)!)).source).toBe('glb');
+  expect((await load(id)).source).toBe('glb');
+  loader.dispose();
 });
