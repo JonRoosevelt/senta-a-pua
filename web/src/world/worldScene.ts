@@ -18,7 +18,7 @@ import { createP47, poseP47 } from './p47.ts';
 import { createPiaveRiverAndBridge, updatePiaveWater } from './piave.ts';
 import { preparePiaveBatch } from './piaveStatic.ts';
 import {
-  addCereaFallback,
+  addSceneryFallback,
   createEmptyWorldPropPlacements,
   createGermanScrambleStrip,
   createItalianVillages,
@@ -176,8 +176,7 @@ export class PoValleyWorldScene {
     const terrain = createPoValleyTerrain();
     this.piaveRoot.add(terrain);
     createItalianVillages(propPlacements);
-    const scrambleFallback = createGermanScrambleStrip(propPlacements);
-    this.piaveRoot.add(scrambleFallback);
+    createGermanScrambleStrip(propPlacements);
     this.piaveRoot.add(createRunwayGroup());
     const airfieldGroup = createAirfieldStructures(assetLoader, propPlacements);
     this.windsock = airfieldGroup.getObjectByName('airfield_windsock') ?? null;
@@ -227,45 +226,23 @@ export class PoValleyWorldScene {
     instancedScenery.name = 'world_instanced_scenery';
     this.piaveRoot.add(instancedScenery);
 
-    const sceneryLoads = new Map<keyof WorldPropPlacements, Promise<THREE.InstancedMesh | null>>();
     for (const key of INSTANCED_SCENERY_KEYS) {
       const { id, sites } = piaveScenery(key, propPlacements);
-      const proxy = id === 'segunda-house' ? addCereaFallback(instancedScenery, sites, `scenery_${key}`) : null;
-      sceneryLoads.set(
-        key,
-        assetLoader.loadInstancedAsset(id, sites, instancedScenery, undefined, {
-          name: `scenery_${key}`,
-          castShadow: true,
-          receiveShadow: true,
-          frustumCulled: true,
-          matteClamp: key !== 'piave-truck',
-          localMaterial: id !== key || key === 'piave-truck',
-          onLoaded: (mesh) => {
-            retireFallbackObject(proxy);
-            applyValleyMist(mesh.material);
-            batches.push(preparePiaveBatch(mesh, undefined, undefined, sunDir));
-          },
-        }),
-      );
-    }
-
-    const retireWhenLoaded = (
-      keys: ReadonlyArray<keyof WorldPropPlacements>,
-      fallback: THREE.Object3D | null,
-    ) => {
-      if (!fallback) return;
-      void Promise.all(keys.map((k) => sceneryLoads.get(k)!)).then((results) => {
-        if (results.every((mesh) => mesh !== null)) {
-          retireFallbackObject(fallback);
-        }
+      const proxy = addSceneryFallback(instancedScenery, id, sites, `scenery_${key}`);
+      void assetLoader.loadInstancedAsset(id, sites, instancedScenery, undefined, {
+        name: `scenery_${key}`,
+        castShadow: true,
+        receiveShadow: true,
+        frustumCulled: true,
+        matteClamp: key !== 'piave-truck',
+        localMaterial: id !== key || key === 'piave-truck',
+        onLoaded: (mesh) => {
+          retireFallbackObject(proxy);
+          applyValleyMist(mesh.material);
+          batches.push(preparePiaveBatch(mesh, undefined, undefined, sunDir));
+        },
       });
-    };
-
-    retireWhenLoaded(['ammo_depot', 'boxes01'], scrambleFallback);
-    retireWhenLoaded(
-      ['boxes01', 'barrel01', 'barricade01'],
-      airfieldGroup.getObjectByName('airfield_arch_props_fallback') ?? null,
-    );
+    }
 
     this.mobile = options?.mobile ?? false;
     this.atmosphere = createAtmosphere(sunDir);

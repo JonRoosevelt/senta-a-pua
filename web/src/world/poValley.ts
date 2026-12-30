@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { applyGroundDetail } from './groundDetail.ts';
 import { LIVE_EVENTS_CONFIG, TARGETS_CONFIG, TRUCKS_CONFIG } from '../combat/config.ts';
 import { railXAtZ } from '../combat/railPath.ts';
@@ -47,7 +46,7 @@ export const PIAVE_BUILDING_FIT = {
   village_building: [9.78 / 10, 10.729 / 7, 11 / 7.25],
 } as const;
 
-export function addCereaFallback(parent: THREE.Group, sites: InstancedAssetTransform[], name: string) {
+function cereaGeometry() {
   const geometry = new THREE.BoxGeometry(10, 5, 7.25, 1, 1, 2).translate(0, 2.5, 0);
   const position = geometry.getAttribute('position');
   const normal = geometry.getAttribute('normal');
@@ -59,7 +58,47 @@ export function addCereaFallback(parent: THREE.Group, sites: InstancedAssetTrans
   }
   geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   geometry.computeVertexNormals();
-  const material = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true });
+  return geometry;
+}
+
+export const CRATE_SIZE = { x: 1.034, y: 0.8, z: 0.956 };
+export const BARREL_AXIS = { x: -0.4305, z: -0.071 };
+
+export function addSceneryFallback(parent: THREE.Group, id: string, sites: InstancedAssetTransform[], name: string) {
+  let geometry: THREE.BufferGeometry;
+  let color = 0xffffff;
+  switch (id) {
+    case 'segunda-house':
+      geometry = cereaGeometry();
+      break;
+    case 'ammo_depot':
+      geometry = new THREE.BoxGeometry(13.8, 7.2, 11.4).translate(0, 3.6, 0);
+      color = 0x5c5347;
+      break;
+    case 'bunker':
+      geometry = new THREE.BoxGeometry(8.6, 4.6, 8.6).translate(0, 2.3, 0);
+      color = 0x62605a;
+      break;
+    case 'barrel01':
+      geometry = new THREE.CylinderGeometry(0.58, 0.58, 1.2, 8).translate(BARREL_AXIS.x, 0.6, BARREL_AXIS.z);
+      color = PALETTE.hangarDark;
+      break;
+    case 'boxes01':
+      geometry = new THREE.BoxGeometry(2.67, 1.6, 1.98).translate(0, 0.8, 0);
+      color = 0x9b7448;
+      break;
+    case 'barricade01':
+      geometry = new THREE.BoxGeometry(3.5, 0.97, 0.74).translate(0, 0.485, 0);
+      color = 0xb48b40;
+      break;
+    case 'crate':
+      geometry = new THREE.BoxGeometry(CRATE_SIZE.x, CRATE_SIZE.y, CRATE_SIZE.z).translate(0, CRATE_SIZE.y / 2, 0);
+      color = 0x927146;
+      break;
+    default:
+      return null;
+  }
+  const material = new THREE.MeshStandardMaterial({ color, vertexColors: geometry.hasAttribute('color'), flatShading: true });
   applyValleyMist(material);
   const mesh = new THREE.InstancedMesh(geometry, material, sites.length);
   mesh.name = name + '_fallback';
@@ -1223,151 +1262,80 @@ diffuseColor.rgb *= (1.0 - rutMask * 0.22 + crownLift + dirtPatch + grain);`,
   return mesh;
 }
 
-export function createGermanScrambleStrip(placements?: WorldPropPlacements): THREE.Mesh {
-  const parts: THREE.BufferGeometry[] = [];
-  const pushColored = (geo: THREE.BufferGeometry, hex: number) => {
-    const out = geo.index ? geo.toNonIndexed() : geo.clone();
-    geo.dispose();
-    out.deleteAttribute('uv');
-    out.computeVertexNormals();
-    const count = out.attributes.position!.count;
-    const col = new THREE.Color(hex);
-    const arr = new Float32Array(count * 3);
-    for (let i = 0; i < count; i += 1) {
-      arr[i * 3] = col.r;
-      arr[i * 3 + 1] = col.g;
-      arr[i * 3 + 2] = col.b;
-    }
-    out.setAttribute('color', new THREE.BufferAttribute(arr, 3));
-    parts.push(out);
-  };
-
-  const cx = 585;
-  const cz = 3015;
-
-  const huts: Array<[number, number, number, number, number]> = [
-    [cx - 35, cz - 53, 14, 5.2, 20],
-    [cx - 27, cz + 27, 12, 4.6, 17],
-  ];
-  for (const [hx, hz, w, h, d] of huts) {
-    const hy = samplePoValleyVisualY(hx, hz);
-    const wall = new THREE.BoxGeometry(w, h, d);
-    wall.translate(hx, hy + h * 0.5, hz);
-    pushColored(wall, 0x4a4138);
-    const roof = new THREE.ConeGeometry(Math.max(w, d) * 0.72, 2.8, 4);
-    roof.rotateY(Math.PI / 4);
-    roof.translate(hx, hy + h + 1.4, hz);
-    pushColored(roof, 0x353b40);
-  }
-
-  const depotX = 560;
-  const depotZ = 2980;
-  const dy = samplePoValleyVisualY(depotX, depotZ);
-  for (const [ox, oz] of [
-    [-4, -3],
-    [0, 0],
-    [4, 2],
-    [-2, 5],
-  ] as const) {
-    const box = new THREE.BoxGeometry(3.2, 2.4, 3.2);
-    box.translate(depotX + ox, dy + 1.2, depotZ + oz);
-    pushColored(box, 0x5c4a38);
-  }
-
-  if (placements) {
-    for (const col of LIVE_EVENTS_CONFIG.smokeColumns) {
-      if (col.kind !== 'depot') continue;
-      const rotY = col.id === 'depot_south' ? 0.35 : -0.45;
-      placements.ammo_depot.push({
-        pos: { x: col.pos.x, y: sampleGroundedY(col.pos.x, col.pos.z, 5.5, 0.2), z: col.pos.z },
-        rotY,
-        scale: 1.06,
-      });
-      const bx = col.pos.x + (col.id === 'depot_south' ? 8.5 : -8.5);
-      const bz = col.pos.z + 6.0;
-      placements.barrel01.push({
-        pos: { x: bx, y: sampleGroundedY(bx, bz, 1.0, 0.04), z: bz },
-        rotY: rotY + 0.5,
-        scale: 1.05,
-      });
-    }
-
-    const scrambleDepots: Array<[number, number, number, number]> = [
-      [550, 2962, -0.22, 1.12],
-      [558, 3042, -0.22 + Math.PI, 1.04],
-      [562, 2992, 0.45, 0.96],
-    ];
-    for (const [dx, dz, rotY, sc] of scrambleDepots) {
-      placements.ammo_depot.push({
-        pos: { x: dx, y: sampleGroundedY(dx, dz, 5.5, 0.2), z: dz },
-        rotY,
-        scale: sc,
-      });
-    }
-
-    const scrambleBoxes: Array<[number, number, number]> = [
-      [556, 2978, 0.25],
-      [563, 2976, -0.35],
-      [559, 2985, 0.85],
-    ];
-    for (const [bx, bz, rotY] of scrambleBoxes) {
-      placements.boxes01.push({
-        pos: { x: bx, y: sampleGroundedY(bx, bz, 1.2, 0.04), z: bz },
-        rotY,
-        scale: 1.1,
-      });
-    }
+export function createGermanScrambleStrip(placements: WorldPropPlacements): void {
+  for (const col of LIVE_EVENTS_CONFIG.smokeColumns) {
+    if (col.kind !== 'depot') continue;
+    const rotY = col.id === 'depot_south' ? 0.35 : -0.45;
+    placements.ammo_depot.push({
+      pos: { x: col.pos.x, y: sampleGroundedY(col.pos.x, col.pos.z, 5.5, 0.2), z: col.pos.z },
+      rotY,
+      scale: 1.06,
+    });
+    const bx = col.pos.x + (col.id === 'depot_south' ? 8.5 : -8.5);
+    const bz = col.pos.z + 6.0;
     placements.barrel01.push({
-      pos: { x: 566, y: sampleGroundedY(566, 2983, 1.0, 0.04), z: 2983 },
-      rotY: 0.4,
+      pos: { x: bx, y: sampleGroundedY(bx, bz, 1.0, 0.04), z: bz },
+      rotY: rotY + 0.5,
       scale: 1.05,
     });
-
-    // Flank concrete bunkers offset >= 20 m from Flak 88 towers (tower deck y = 8.4 untouched).
-    const flakBunkerSpecs: Array<[number, number, number, number]> = [
-      [-35, 2204, 0.25, 1.05],
-      [240, 2688, -0.45, 1.05],
-      [335, 2192, 0.65, 1.0],
-    ];
-    for (const [kx, kz, rotY, sc] of flakBunkerSpecs) {
-      placements.bunker.push({
-        pos: { x: kx, y: sampleGroundedY(kx, kz, 4.2, 0.18), z: kz },
-        rotY,
-        scale: sc,
-      });
-    }
-
-    const roadBarricades: Array<[number, number, number]> = [
-      [38, 2095, 0.4],
-      [-30, 2194, 0.2],
-      [132, 2800, -0.35],
-      [236, 2714, -0.5],
-    ];
-    for (const [bx, bz, rotY] of roadBarricades) {
-      placements.barricade01.push({
-        pos: { x: bx, y: sampleGroundedY(bx, bz, 1.4, 0.04), z: bz },
-        rotY,
-        scale: 1.1,
-      });
-    }
   }
 
-  const merged = mergeGeometries(parts, false);
-  for (const p of parts) p.dispose();
-  if (!merged) {
-    throw new Error('Failed to merge German scramble strip geometry');
+  const scrambleDepots: Array<[number, number, number, number]> = [
+    [550, 2962, -0.22, 1.12],
+    [558, 3042, -0.22 + Math.PI, 1.04],
+    [562, 2992, 0.45, 0.96],
+  ];
+  for (const [dx, dz, rotY, sc] of scrambleDepots) {
+    placements.ammo_depot.push({
+      pos: { x: dx, y: sampleGroundedY(dx, dz, 5.5, 0.2), z: dz },
+      rotY,
+      scale: sc,
+    });
   }
 
-  const mat = new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    roughness: 0.94,
-    metalness: 0.02,
-    flatShading: true,
+  const scrambleBoxes: Array<[number, number, number]> = [
+    [556, 2978, 0.25],
+    [563, 2976, -0.35],
+    [559, 2985, 0.85],
+  ];
+  for (const [bx, bz, rotY] of scrambleBoxes) {
+    placements.boxes01.push({
+      pos: { x: bx, y: sampleGroundedY(bx, bz, 1.2, 0.04), z: bz },
+      rotY,
+      scale: 1.1,
+    });
+  }
+  placements.barrel01.push({
+    pos: { x: 566, y: sampleGroundedY(566, 2983, 1.0, 0.04), z: 2983 },
+    rotY: 0.4,
+    scale: 1.05,
   });
-  applyValleyMist(mat);
-  const mesh = new THREE.Mesh(merged, mat);
-  mesh.name = 'scramble_procedural_fallback';
-  mesh.castShadow = true;
-  mesh.receiveShadow = true;
-  return mesh;
+
+  // Flank concrete bunkers offset >= 20 m from Flak 88 towers (tower deck y = 8.4 untouched).
+  const flakBunkerSpecs: Array<[number, number, number, number]> = [
+    [-35, 2204, 0.25, 1.05],
+    [240, 2688, -0.45, 1.05],
+    [335, 2192, 0.65, 1.0],
+  ];
+  for (const [kx, kz, rotY, sc] of flakBunkerSpecs) {
+    placements.bunker.push({
+      pos: { x: kx, y: sampleGroundedY(kx, kz, 4.2, 0.18), z: kz },
+      rotY,
+      scale: sc,
+    });
+  }
+
+  const roadBarricades: Array<[number, number, number]> = [
+    [38, 2095, 0.4],
+    [-30, 2194, 0.2],
+    [132, 2800, -0.35],
+    [236, 2714, -0.5],
+  ];
+  for (const [bx, bz, rotY] of roadBarricades) {
+    placements.barricade01.push({
+      pos: { x: bx, y: sampleGroundedY(bx, bz, 1.4, 0.04), z: bz },
+      rotY,
+      scale: 1.1,
+    });
+  }
 }

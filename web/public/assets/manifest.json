@@ -186,6 +186,19 @@
         0
       ]
     },
+    "crate": {
+      "url": "./assets/crate.glb",
+      "scale": [
+        1,
+        1,
+        1
+      ],
+      "rotationDeg": [
+        0,
+        0,
+        0
+      ]
+    },
     "barricade01": {
       "url": "./assets/barricade01.glb",
       "scale": [

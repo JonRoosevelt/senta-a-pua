@@ -44,7 +44,7 @@ const cells = [
   ['Farm', -680, 0, 53, 0, 'Winter farm · sheds · poplars'],
   ['Defenses', -790, 0, 42, 0, 'Depot · bunker · anti-aircraft guns'],
   ['Rail yard', -900, 0, 62, 0, 'Bridge · locomotive · freight cars'],
-  ['Supplies', -1010, 0, 19, 0, 'Barrels · crates · barricade'],
+  ['Supplies', -1010, 0, 19, 0, 'Barrel · stack · barricade · single crate'],
   ['Houses', -1120, 0, 23, 0, 'Cerea · Suffolk'],
 ] as const;
 export type TestName = (typeof cells)[number][0];

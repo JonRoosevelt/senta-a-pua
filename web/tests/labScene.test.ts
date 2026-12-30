@@ -2,6 +2,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import * as T from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { AssetLoader } from '../src/render/assetLoader.ts';
 import { rushClump, winterCrown } from '../src/world/segundaWinter.ts';
 import { fighterLoader, loadTrainer } from './trainer.ts';
@@ -127,7 +128,7 @@ it('waits for the trainer and renders four aircraft together before revealing th
     Farm: 6,
     Defenses: 4,
     'Rail yard': 4,
-    Supplies: 3,
+    Supplies: 4,
   };
   for (const [name, count] of Object.entries(counts)) {
     focus.value = name;
@@ -139,6 +140,12 @@ it('waits for the trainer and renders four aircraft together before revealing th
     const camera: T.PerspectiveCamera = render.mock.calls.at(-1)![1];
     if (name === 'Structures') {
       expect(tags()).toEqual(['Cerea · full', 'Cerea · LOD', 'Winter farm', 'Piave farm']);
+    }
+    if (name === 'Supplies') {
+      expect(tags()).toEqual(['Barrel', 'Stack', 'Barricade', 'Single crate']);
+      const crate = scene.getObjectByName('crate')!;
+      expect(crate.scale.toArray()).toEqual([1, 1, 1]);
+      expect(new T.Box3().setFromObject(crate).min.y).toBeCloseTo(0);
     }
     if (name === 'Houses') {
       const pair = scene.children.filter(g => Math.abs(g.position.x - camera.position.x) === 7);
@@ -343,4 +350,37 @@ it('marks a missing Suffolk house without showing another Cerea', async () => {
   const scene: T.Scene = render.mock.calls[0]![0];
   const camera: T.Camera = render.mock.calls[0]![1];
   expect(scene.children.find(g => g.position.x === camera.position.x + 7)!.children).toHaveLength(0);
+});
+
+it('starts the Effects fire on the steel axis, excluding the ground patch', async () => {
+  const frame = setup();
+  const world = labSim.createLab();
+  const effects = world.find(e => e.name === 'Effects')!;
+  effects.rate = 0;
+  vi.spyOn(labSim, 'createLab').mockReturnValue(world);
+  const bytes = readFileSync('public/' + manifest.assets.barrel01.url);
+  const gltf = new GLTFLoader().register(() => ({
+    name: 'geometry-only', loadTexture: async () => new T.Texture(),
+  }));
+  const { scene: barrel } = await gltf.parseAsync(new Uint8Array(bytes).buffer, '');
+  const vertices = (barrel.getObjectByProperty('isMesh', true) as T.Mesh).geometry.getAttribute('position');
+  const steel = new T.Box3();
+  for (let i = 0; i < vertices.count; i++) {
+    if (vertices.getY(i) > 0.05) steel.expandByPoint(new T.Vector3().fromBufferAttribute(vertices, i));
+  }
+  vi.spyOn(AssetLoader.prototype, 'loadAssetOrProxy').mockImplementation(async id =>
+    id === 'barrel01' ? { object: barrel.clone(), source: 'glb' } : asset(id));
+  await startLab();
+  frame();
+  const scene: T.Scene = render.mock.calls[0]![0];
+  const drum = scene.children.find(g => g.position.x === effects.x - 8 && g.position.z === effects.z)!;
+  const axis = steel.getCenter(new T.Vector3()).add(drum.position);
+  const particles = scene.children.find(g => g instanceof T.InstancedMesh && g.geometry instanceof T.IcosahedronGeometry) as T.InstancedMesh;
+  const matrix = new T.Matrix4();
+  const starts = Array.from({ length: particles.count }, (_, i) => {
+    particles.getMatrixAt(i, matrix);
+    return new T.Vector3().setFromMatrixPosition(matrix);
+  }).filter(p => p.y === 1 && p.z < 0);
+  expect(starts.some(p => Math.hypot(p.x - axis.x, p.z - axis.z) < 0.001)).toBe(true);
+  expect(starts.some(p => p.x === effects.x && p.z === effects.z)).toBe(true);
 });

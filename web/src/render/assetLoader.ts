@@ -66,16 +66,17 @@ const ASSET_LOAD_PRIORITY: Readonly<Record<string, number>> = {
   boxes01: 16,
   barrel01: 17,
   barricade01: 18,
+  crate: 19,
 };
 
 const HERO_AIRCRAFT_IDS = new Set(['p47', 'bf109']);
-const MATTE_SCENERY_IDS = new Set([
-  'hangar02',
+const STORE_IDS = new Set([
   'ammo_depot',
   'bunker',
   'barrel01',
   'boxes01',
   'barricade01',
+  'crate',
 ]);
 const GLASS_NAME_RE = /glass|canopy|windshield|cockpit_glass/i;
 
@@ -239,7 +240,7 @@ export class AssetLoader {
       name: 'shared-scenery-maps',
       loadTexture: index => {
         const uri = parser.json.images?.[parser.json.textures[index].source]?.uri;
-        if (!/^(winter-farm-(clay|relief|matte)|field-(paint|normal|orm)|cerea-(lime|relief|matte))\.png$/.test(uri)) return null;
+        if (!/^(winter-farm-(clay|relief|matte)|(field|stores|defense)-(paint|normal|orm)|cerea-(lime|relief|matte))\.png$/.test(uri)) return null;
         const key = parser.options.path + uri;
         const cached = this.sharedTextures.get(key);
         if (cached) return cached;
@@ -372,12 +373,9 @@ export class AssetLoader {
     try {
       while (this.loadQueue.length > 0) {
         const task = this.loadQueue.shift()!;
-        try {
-          const template = await this.loadGlbTemplate(task.id, task.entry);
-          task.resolve(template);
-        } catch (err) {
-          task.reject(err);
-        }
+        const load = this.loadGlbTemplate(task.id, task.entry).then(task.resolve, task.reject);
+        // Keep dispatch priority, but a stalled atlas must not hold up the other family or a later train.
+        if (!STORE_IDS.has(task.id)) await load;
         // Yield between models so WebKit can reclaim temporary ArrayBuffers/ImageBitmaps.
         if (this.loadQueue.length > 0) {
           await new Promise<void>((r) => setTimeout(r, 0));
@@ -405,7 +403,7 @@ export class AssetLoader {
     }
 
     const isHeroAircraft = HERO_AIRCRAFT_IDS.has(id);
-    const isMatteScenery = MATTE_SCENERY_IDS.has(id);
+    const isMatteScenery = id === 'hangar02' || STORE_IDS.has(id);
     const visitedMaterials = new Set<THREE.Material>();
     scene.traverse((child) => {
       if (child instanceof THREE.Mesh) {

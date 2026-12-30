@@ -131,23 +131,6 @@ function colorGeometry(geo: THREE.BufferGeometry, hex: number): THREE.BufferGeom
   return out;
 }
 
-function addColoredBox(
-  target: THREE.BufferGeometry[],
-  w: number,
-  h: number,
-  d: number,
-  x: number,
-  y: number,
-  z: number,
-  hex: number,
-  ry = 0,
-): void {
-  const box = new THREE.BoxGeometry(w, h, d);
-  if (ry !== 0) box.rotateY(ry);
-  box.translate(x, y, z);
-  target.push(colorGeometry(box, hex));
-}
-
 export function createRedWhiteWindsockMesh(): THREE.Mesh {
   const bands: THREE.BufferGeometry[] = [];
   const colors = [0xc94a38, 0xe6dec8, 0xc94a38, 0xe6dec8];
@@ -173,69 +156,6 @@ export function createRedWhiteWindsockMesh(): THREE.Mesh {
     side: THREE.DoubleSide,
   });
   return new THREE.Mesh(merged, mat);
-}
-
-function createAirfieldPropsFallback(): THREE.Mesh {
-  const parts: THREE.BufferGeometry[] = [];
-  const crateWood = 0x9b7448;
-  const barrierYellow = 0xd19e2b;
-  const barrierBlack = 0x2a2826;
-  const drumDark = PALETTE.hangarDark;
-
-  const crateStacks: Array<[number, number, number]> = [
-    [35, -618, 0.2],
-    [37, -598, -0.15],
-    [38, -578, 0.35],
-    [40, -548, 0.1],
-  ];
-  for (const [kx, kz, rot] of crateStacks) {
-    addColoredBox(parts, 1.8, 1.6, 1.8, kx, 0.8, kz, crateWood, rot);
-    addColoredBox(parts, 1.5, 1.3, 1.5, kx + 1.9, 0.65, kz + 0.4, 0x87643d, rot + 0.3);
-    addColoredBox(parts, 1.3, 1.2, 1.3, kx + 0.3, 2.2, kz + 0.1, crateWood, rot - 0.2);
-  }
-
-  const barriers: Array<[number, number, number]> = [
-    [25, -622, 0.04],
-    [25, -592, -0.05],
-    [26, -556, 0.08],
-    [26, -520, -0.03],
-  ];
-  for (const [bx, bz, rot] of barriers) {
-    addColoredBox(parts, 0.9, 1.25, 4.4, bx, 0.62, bz, barrierYellow, rot);
-    for (const offset of [-1.2, 0, 1.2]) {
-      addColoredBox(parts, 0.96, 1.05, 0.55, bx, 0.68, bz + offset, barrierBlack, rot);
-    }
-  }
-
-  const drumClusters: Array<[number, number]> = [
-    [34, -580],
-    [35.8, -578],
-    [36, -542],
-    [32, -634],
-  ];
-  for (const [dx, dz] of drumClusters) {
-    const drum = new THREE.CylinderGeometry(0.45, 0.45, 1.15, 7);
-    drum.translate(dx, 0.58, dz);
-    parts.push(colorGeometry(drum, drumDark));
-  }
-
-  const merged = mergeGeometries(parts, false);
-  for (const p of parts) p.dispose();
-  if (!merged) {
-    throw new Error('Failed to merge airfield props');
-  }
-  const mat = new THREE.MeshStandardMaterial({
-    vertexColors: true,
-    roughness: 0.92,
-    metalness: 0.02,
-    flatShading: true,
-  });
-  applyValleyMist(mat);
-  const mesh = new THREE.Mesh(merged, mat);
-  mesh.name = 'airfield_arch_props_fallback';
-  mesh.castShadow = true;
-  mesh.receiveShadow = true;
-  return mesh;
 }
 
 export function buildHangarProxyGroup(
@@ -376,8 +296,6 @@ export function createAirfieldStructures(
       name: 'piave_airfield_flag_brazil',
     }),
   );
-
-  group.add(createAirfieldPropsFallback());
 
   if (placements) {
     placements.church01.push({
