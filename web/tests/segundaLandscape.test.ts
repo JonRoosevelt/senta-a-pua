@@ -1,4 +1,4 @@
-import { Color, Frustum, type Group, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, Raycaster, type ShaderMaterial, Texture, Vector3 } from 'three';
+import { Box3, BufferGeometry, Color, Frustum, type Group, InstancedMesh, Matrix4, Mesh, MeshStandardMaterial, Raycaster, type ShaderMaterial, Texture, Vector3 } from 'three';
 import { expect, it, vi } from 'vitest';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { AssetLoader, type AssetManifest } from '../src/render/assetLoader.ts';
@@ -422,7 +422,10 @@ it('keeps cargo bounds and one visible model per winter site across close passes
   });
   const villageSites = (batch: InstancedMesh) => positions(batch).filter(
     ({ x, z }) => Math.abs(x + 380) < 200 && Math.abs(z + 1350) < 100);
-  const yard = group.getObjectByName('segunda_banks_and_rail')!;
+  const terrain = group.getObjectByName('segunda_banks_and_rail') as Mesh;
+  const ground = terrain.geometry.getAttribute('position');
+  expect(terrain.geometry.index).toBeNull();
+  const yard = new Mesh(new BufferGeometry().setAttribute('position', ground), terrain.material);
   const ray = new Raycaster(new Vector3(), new Vector3(0, -1, 0));
   const farms = mesh('farmhouse-lod');
   expect(obstacles).toContain(farms);
@@ -439,6 +442,16 @@ it('keeps cargo bounds and one visible model per winter site across close passes
     expect(base.size).toBeGreaterThan(0);
     for (let i = 0; i < batch.count; i++) {
       batch.getMatrixAt(i, matrix);
+      // Vertical rays can only hit triangles that overlap this footprint in XZ.
+      const { min, max } = new Box3().setFromPoints([...base.values()]).applyMatrix4(matrix);
+      const indices: number[] = [];
+      for (let j = 0; j < ground.count; j += 3) {
+        const x = ground.getX(j), x1 = ground.getX(j + 1), x2 = ground.getX(j + 2);
+        if (Math.max(x, x1, x2) < min.x || Math.min(x, x1, x2) > max.x) continue;
+        const z = ground.getZ(j), z1 = ground.getZ(j + 1), z2 = ground.getZ(j + 2);
+        if (Math.max(z, z1, z2) >= min.z && Math.min(z, z1, z2) <= max.z) indices.push(j, j + 1, j + 2);
+      }
+      yard.geometry.setIndex(indices);
       for (const point of base.values()) {
         ray.ray.origin.copy(point).applyMatrix4(matrix).setY(1);
         expect(ray.intersectObject(yard)[0]?.point.y).toBeCloseTo(0.19);

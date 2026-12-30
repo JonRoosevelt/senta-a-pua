@@ -1,37 +1,20 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { RAIL_POINTS } from '../combat/railPath.ts';
+import { crossingMaterial, projectStone } from './crossings.ts';
 import { isBridgeDestroyed, type CombatState } from '../combat/targets.ts';
 import { WORLD_CONFIG } from '../core/config.ts';
-import type { AssetLoader } from '../render/assetLoader.ts';
+import { retireFallbackObject, setAssetMatrices, type AssetLoader } from '../render/assetLoader.ts';
 import { getSunDirectionTuple, LIGHTING_CONFIG, PALETTE } from '../render/palette.ts';
 import { DEFAULT_LIVE_TUNING } from '../tuning/tuningSchema.ts';
 import { getPiaveCenterZ, samplePoValleyHeight, samplePoValleyVisualY } from './poValley.ts';
 import { bridgeEndTilt, createEndlessRailway } from './railway.ts';
-import { SHARED_VALLEY_MIST_UNIFORMS } from './valleyMist.ts';
+import { applyValleyMist, SHARED_VALLEY_MIST_UNIFORMS } from './valleyMist.ts';
 import {
   FARM_PONDS,
   getCanaleEstWaypoints,
   getRoggiaOvestWaypoints,
   sampleTributarySpline,
 } from './waterways.ts';
-
-function disposeGroupResources(group: THREE.Object3D): void {
-  const geometries = new Set<THREE.BufferGeometry>();
-  const materials = new Set<THREE.Material>();
-  group.traverse((child) => {
-    if (child instanceof THREE.Mesh) {
-      geometries.add(child.geometry);
-      if (Array.isArray(child.material)) {
-        for (const m of child.material) materials.add(m);
-      } else {
-        materials.add(child.material);
-      }
-    }
-  });
-  for (const g of geometries) g.dispose();
-  for (const m of materials) m.dispose();
-}
 
 export function createPiaveRiverAndBridge(
   assetLoader?: AssetLoader,
@@ -71,8 +54,8 @@ export function createPiaveRiverAndBridge(
   let down = false;
   const tipped = new Map<number, THREE.Matrix4>();
   const railway = createEndlessRailway();
-  const bridge = createPiaveRailwayBridge(tipped, assetLoader, mesh =>
-    onSpansLoaded?.(mesh, index => !down || ((index === 0 || index === 3) && !tipped.has(index))));
+  const include = (index: number) => !down || ((index === 0 || index === 3) && !tipped.has(index));
+  const bridge = createPiaveRailwayBridge(tipped, assetLoader, onSpansLoaded && (mesh => onSpansLoaded(mesh, include)));
   group.add(bridge, railway);
 
   return Object.assign(group, {
@@ -652,118 +635,37 @@ function createPiaveRiverRibbon(riverUniforms: RiverWaterUniforms): THREE.Mesh {
   return mesh;
 }
 
-function createProxyBridgeSpans(deckY: number, deckWidth: number, spanLength: number) {
-  const spansGroup = new THREE.Group();
+const spanScale = { x: 2.02, y: 1.78, z: 2.35 };
 
-  const deckGeo = new THREE.BoxGeometry(deckWidth, 1.48, 1);
-  const ironMat = new THREE.MeshStandardMaterial({
-    color: PALETTE.ironBridge,
-    roughness: 0.72,
-    metalness: 0.32,
-    flatShading: true,
-  });
-  const deck = new THREE.InstancedMesh(deckGeo, ironMat, 3);
-  const gap = RAIL_POINTS.bridgeGapEndZ - RAIL_POINTS.bridgeGapStartZ;
-  const end = (spanLength - gap) / 2;
-  for (const [i, side] of [-1, 1, 0].entries()) {
-    deck.setMatrixAt(i, new THREE.Matrix4().makeScale(1, 1, side ? end : gap)
-      .setPosition(0, 14.34, side * (gap + end) / 2));
-  }
-  const levelDeck = deck.instanceMatrix.array.slice();
-  deck.computeBoundingSphere();
-  spansGroup.add(deck);
-
-  const beamTransforms: THREE.Matrix4[] = [];
-  const pA = new THREE.Vector3();
-  const pB = new THREE.Vector3();
-  const mid = new THREE.Vector3();
-  const dir = new THREE.Vector3();
-  const up = new THREE.Vector3(0, 1, 0);
-  const quat = new THREE.Quaternion();
-  const scale = new THREE.Vector3();
-
-  const addBeam = (
-    ax: number,
-    ay: number,
-    az: number,
-    bx2: number,
-    by2: number,
-    bz2: number,
-    thickness: number,
-  ) => {
-    pA.set(ax, ay, az);
-    pB.set(bx2, by2, bz2);
-    mid.addVectors(pA, pB).multiplyScalar(0.5);
-    dir.subVectors(pB, pA);
-    const len = dir.length();
-    if (len < 0.01) return;
-    quat.setFromUnitVectors(up, dir.normalize());
-    scale.set(thickness, len, thickness);
-    beamTransforms.push(new THREE.Matrix4().compose(mid, quat, scale));
-  };
-
-  const bays = 6;
-  const spanStarts = [-160, 80, -80, 0];
-  let endBeams = 0;
-  const halfW = deckWidth * 0.5 - 0.6;
-  const maxArchH = 18;
-
-  for (const sStart of spanStarts) {
-    if (sStart === -80) endBeams = beamTransforms.length;
-    const spanLen = 80;
-    const archY = (i: number) => {
-      const t = i / bays;
-      return deckY + 1 + Math.sin(t * Math.PI) * maxArchH;
-    };
-
-    for (const side of [-halfW, halfW]) {
-      for (let i = 0; i < bays; i += 1) {
-        const z0 = sStart + (i / bays) * spanLen;
-        const z1 = sStart + ((i + 1) / bays) * spanLen;
-        const y0 = archY(i);
-        const y1 = archY(i + 1);
-
-        addBeam(side, y0, z0, side, y1, z1, 1.0);
-        if (i > 0) {
-          addBeam(side, deckY + 1, z0, side, y0, z0, 0.75);
-        }
-        addBeam(side, deckY + 1, z0, side, y1, z1, 0.65);
-      }
+function createProxyBridgeSpans() {
+  const parts: THREE.BufferGeometry[] = [new THREE.BoxGeometry(11.44, 1.48, 80).translate(0, 14.34, 0)];
+  for (const x of [-6.215, 6.12]) {
+    parts.push(new THREE.BoxGeometry(1.32, 1.4, 80).translate(x, 14.3, 0));
+    parts.push(new THREE.BoxGeometry(1.36, 1.64, 60.9).translate(x, 26.58, 0));
+    for (let z = -30; z <= 30; z += 10) {
+      parts.push(new THREE.BoxGeometry(0.79, 11.84, 0.73).translate(x, 20.75, z));
     }
-
-    for (let i = 1; i < bays; i += 1) {
-      const z0 = sStart + (i / bays) * spanLen;
-      const y0 = archY(i);
-      addBeam(-halfW, y0, z0, halfW, y0, z0, 0.75);
+    for (let i = 0; i < 8; i++) {
+      const a = Math.max(-38.96, i * 10 - 40), b = Math.min(38.96, i * 10 - 30);
+      const slope = Math.atan2(b - a, 11.88) * (i % 2 ? -1 : 1);
+      const beam = new THREE.BoxGeometry(0.94, Math.hypot(b - a, 11.88), i === 0 || i === 7 ? 1.14 : 0.91);
+      parts.push(beam.rotateX(slope).translate(x, 20.61, (a + b) / 2));
     }
   }
-
-  const unitBeam = new THREE.BoxGeometry(1, 1, 1);
-  const trussInstanced = new THREE.InstancedMesh(unitBeam, ironMat, beamTransforms.length);
-  for (let i = 0; i < beamTransforms.length; i += 1) {
-    trussInstanced.setMatrixAt(i, beamTransforms[i]!);
+  for (let z = -30; z <= 30; z += 10) {
+    parts.push(new THREE.BoxGeometry(12.41, 1.309, 0.81).translate(0, 26.28, z));
   }
-  trussInstanced.instanceMatrix.needsUpdate = true;
-  spansGroup.add(trussInstanced);
-
-  trussInstanced.computeBoundingSphere();
-  return Object.assign(spansGroup, {
-    setBridgeDown(down: boolean, tipped: ReadonlyMap<number, THREE.Matrix4>) {
-      const matrix = new THREE.Matrix4();
-      for (let i = 0; i < 2; i++) {
-        const tilt = tipped.get(i * 3);
-        matrix.fromArray(levelDeck, i * 16);
-        deck.setMatrixAt(i, tilt ? matrix.premultiply(tilt) : matrix);
-        for (let j = i * endBeams / 2; j < (i + 1) * endBeams / 2; j++) {
-          matrix.copy(beamTransforms[j]!);
-          trussInstanced.setMatrixAt(j, tilt ? matrix.premultiply(tilt) : matrix);
-        }
-      }
-      deck.instanceMatrix.needsUpdate = trussInstanced.instanceMatrix.needsUpdate = true;
-      deck.count = down ? 2 : 3;
-      trussInstanced.count = down ? endBeams : beamTransforms.length;
-    },
+  const geometry = mergeGeometries(parts)!;
+  // Share the native span's hinge and submerged transforms during loading.
+  geometry.rotateY(-Math.PI / 2).scale(1 / spanScale.x, 1 / spanScale.y, 1 / spanScale.z);
+  const material = new THREE.MeshStandardMaterial({
+    color: PALETTE.ironBridge, roughness: 0.72, metalness: 0.32, flatShading: true,
   });
+  applyValleyMist(material);
+  const spans = new THREE.InstancedMesh(geometry, material, 4);
+  spans.name = 'piave_proxy_spans';
+  spans.castShadow = spans.receiveShadow = true;
+  return spans;
 }
 
 function createPiaveRailwayBridge(
@@ -774,12 +676,8 @@ function createPiaveRailwayBridge(
   const bridge = new THREE.Group();
   const { x: bx, z: bz } = WORLD_CONFIG.landmarks.piaveBridgePos;
   bridge.position.set(bx, 0, bz);
-  const spanLength = 320;
   const deckY = 14;
-  const deckWidth = 14;
 
-  // Stout tapered pale-stone piers (#ABA38F) with stepped footing & cap matching concept art,
-  // aligned with TARGETS_CONFIG.pillarOffsetsZ so CombatVisuals hides each pier on destruction.
   const pierParts: THREE.BufferGeometry[] = [];
   const footing = new THREE.BoxGeometry(17.5, 2.4, 20.5);
   footing.translate(0, -(deckY + 2) * 0.5 + 1.2, 0);
@@ -796,17 +694,13 @@ function createPiaveRailwayBridge(
   pierParts.push(cap.toNonIndexed());
   cap.dispose();
   for (const part of pierParts) {
-    part.deleteAttribute('uv');
     part.computeVertexNormals();
+    projectStone(part, 0, true);
   }
   const pierGeo = mergeGeometries(pierParts, false) ?? new THREE.BoxGeometry(15, deckY + 2, 18);
   for (const part of pierParts) part.dispose();
-  const pierMat = new THREE.MeshStandardMaterial({
-    color: PALETTE.bridgePier,
-    roughness: 0.92,
-    metalness: 0.0,
-    flatShading: true,
-  });
+  const pierMat = crossingMaterial('limestone', PALETTE.bridgePier);
+  applyValleyMist(pierMat);
   const pierZs = [-80, 0, 80];
   const piers = new THREE.InstancedMesh(pierGeo, pierMat, pierZs.length);
   piers.name = 'piave_bridge_piers';
@@ -824,76 +718,73 @@ function createPiaveRailwayBridge(
   piers.instanceMatrix.needsUpdate = true;
   bridge.add(piers);
 
-  const proxySpans = createProxyBridgeSpans(deckY, deckWidth, spanLength);
-  bridge.add(proxySpans);
-
-  let wreckage: THREE.InstancedMesh | undefined;
+  const spanTransforms = [-120, -40, 40, 120].map(z => ({
+    pos: { x: 0, y: 0, z }, rotY: Math.PI / 2, scale: spanScale,
+  }));
+  const proxy = createProxyBridgeSpans();
+  setAssetMatrices(proxy, spanTransforms);
+  bridge.add(proxy);
+  const wreckage: THREE.InstancedMesh = new THREE.InstancedMesh(proxy.geometry, proxy.material, 4);
+  wreckage.name = 'piave_sunken_spans';
+  wreckage.castShadow = wreckage.receiveShadow = true;
+  wreckage.visible = false;
+  bridge.add(wreckage);
+  for (const [i, side] of [-1, 1].entries()) {
+    dummy.rotation.set(-side * 0.31, Math.PI / 2 + side * 0.16, 0, 'XYZ');
+    dummy.scale.set(1.48, spanScale.y, spanScale.z);
+    dummy.position.set(6 * side + 3, -25.6, 36 * side);
+    dummy.updateMatrix();
+    wreckage.setMatrixAt(i, dummy.matrix);
+  }
   let broken = false;
-  const ends = new Map<number, THREE.Matrix4>();
-  function syncWreckage() {
-    if (!wreckage) return;
+  let spans: THREE.InstancedMesh = proxy;
+  const level = proxy.instanceMatrix.array.slice();
+  function syncSpans() {
     wreckage.visible = broken;
     wreckage.count = 2;
-    for (const [index, tilt] of tipped) {
-      wreckage.setMatrixAt(wreckage.count++, new THREE.Matrix4().multiplyMatrices(tilt, ends.get(index)!));
+    const pack = spans === proxy || !onSpansLoaded;
+    if (pack) spans.count = 0;
+    for (let index = 0; index < 4; index++) {
+      if (broken && index !== 0 && index !== 3) continue;
+      const matrix = new THREE.Matrix4().fromArray(level, index * 16);
+      const tilt = tipped.get(index);
+      if (tilt) wreckage.setMatrixAt(wreckage.count++, matrix.premultiply(tilt));
+      else if (pack) spans.setMatrixAt(spans.count++, matrix);
+    }
+    if (pack) {
+      spans.instanceMatrix.needsUpdate = true;
+      spans.computeBoundingSphere();
     }
     wreckage.instanceMatrix.needsUpdate = true;
     wreckage.computeBoundingSphere();
   }
-  if (assetLoader) {
-    const spanTransforms = [-120, -40, 40, 120].map((z) => ({
-      pos: { x: 0, y: 0, z },
-      rotY: Math.PI / 2,
-      scale: { x: 2.02, y: 1.78, z: 2.35 },
-    }));
-    void assetLoader.loadInstancedAsset(
-      'piave-railway-bridge',
-      spanTransforms,
-      bridge,
-      proxySpans,
-      {
-        name: 'piave_bridge_spans',
-        matteClamp: false,
-        frustumCulled: true,
-        onLoaded: (mesh) => {
-          // Offset the warm base map (mean sRGB #5d554b) without tinting the shared material.
-          const ironTint = new THREE.Color(0.69, 0.88, 1.2);
-          for (let i = 0; i < mesh.count; i++) mesh.setColorAt(i, ironTint);
-          for (const index of [0, 3]) {
-            const matrix = new THREE.Matrix4();
-            mesh.getMatrixAt(index, matrix);
-            ends.set(index, matrix);
-          }
-          wreckage = new THREE.InstancedMesh(mesh.geometry, mesh.material, 4);
-          wreckage.name = 'piave_sunken_spans';
-          wreckage.setColorAt(2, ironTint);
-          wreckage.setColorAt(3, ironTint);
-          wreckage.castShadow = true;
-          wreckage.receiveShadow = true;
-          for (const [i, side] of [-1, 1].entries()) {
-            // Sink the inner ends, keeping the channel and surviving pier clear.
-            dummy.rotation.set(-side * 0.31, Math.PI / 2 + side * 0.16, 0, 'XYZ');
-            dummy.scale.set(1.48, 1.78, 2.35);
-            dummy.position.set(6 * side + 3, -25.6, 36 * side);
-            dummy.updateMatrix();
-            wreckage.setMatrixAt(i, dummy.matrix);
-            wreckage.setColorAt(i, ironTint);
-          }
-          syncWreckage();
-          bridge.add(wreckage);
-          onSpansLoaded?.(mesh);
-          bridge.remove(proxySpans);
-          disposeGroupResources(proxySpans);
-        },
-      },
-    );
-  }
+
+  void assetLoader?.loadInstancedAsset('piave-railway-bridge', spanTransforms, bridge, proxy, {
+    name: 'piave_bridge_spans',
+    matteClamp: false,
+    localMaterial: true,
+    frustumCulled: true,
+    onLoaded(mesh) {
+      applyValleyMist(mesh.material);
+      spans = mesh;
+      level.set(mesh.instanceMatrix.array);
+      wreckage.geometry = mesh.geometry;
+      wreckage.material = mesh.material;
+      const ironTint = new THREE.Color(0.69, 0.88, 1.2);
+      for (let i = 0; i < 4; i++) {
+        mesh.setColorAt(i, ironTint);
+        wreckage.setColorAt(i, ironTint);
+      }
+      syncSpans();
+      onSpansLoaded?.(mesh);
+      retireFallbackObject(proxy);
+    },
+  });
 
   return Object.assign(bridge, {
     setBridgeDown(down: boolean) {
       broken = down;
-      syncWreckage();
-      if (proxySpans.parent) proxySpans.setBridgeDown(down, tipped);
+      syncSpans();
     },
   });
 }

@@ -15,6 +15,7 @@ import {
   createFlakGunGeometry,
   createFlakTowerGeometry,
   FLAK_PLANK_Y,
+  TrainDrawbars,
 } from '../world/combatVisuals.ts';
 import { createLab, types, type Experiment, type TestName } from './labSim.ts';
 import { controls } from './labControls.ts';
@@ -138,12 +139,12 @@ export async function startLab() {
   const colors = new T.MeshStandardMaterial({ vertexColors: true });
   const paintHeight = 0.021;
   const paint = new Map<number, T.MeshStandardMaterial>();
-  function strip(x: number, z: number, w: number, d: number, color: number, h = 0.02) {
+  function strip(x: number, z: number, w: number, d: number, color: number, h = 0.02, base = 0) {
     if (!paint.has(color)) paint.set(color, new T.MeshStandardMaterial({
       color, polygonOffset: h === paintHeight, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
     }));
     const m = new T.Mesh(cube, paint.get(color));
-    m.position.set(x, h / 2, z);
+    m.position.set(x, base + h / 2, z);
     m.scale.set(w, h, d);
     m.receiveShadow = true;
     scene.add(m);
@@ -396,10 +397,18 @@ export async function startLab() {
     }
     if (name === 'Convoy') {
       strip(0, z + 8, 124, 10, 0x57595b);
-      strip(0, z - 6, 124, 5, 0x797673);
-      for (const side of [-1, 1]) strip(0, z - 6 + side * 0.86, 124, 0.2, 0x2d343b, 0.16);
+      strip(0, z - 6, 124, 5, 0x797673, 0.08);
+      for (const side of [-1, 1]) strip(0, z - 6 + side * 0.88, 124, 0.28, 0x3a3d40, 0.04, 0.12);
+      const ties = new T.InstancedMesh(new T.BoxGeometry(0.36, 0.04, 3.2), new T.MeshStandardMaterial({ color: 0x5c4332 }), 49);
+      ties.name = 'convoy_sleepers';
+      ties.position.set(0, 0.1, z - 6);
+      for (let i = 0; i < ties.count; i++) ties.setMatrixAt(i, new T.Matrix4().makeTranslation((i - 24) * 2.5, 0, 0));
+      ties.receiveShadow = true;
+      scene.add(ties);
     }
     const cars = name === 'Convoy' ? ['segunda-engine', 'segunda-boxcar', 'segunda-boxcar'].map((id) => load(id, x, z)) : [];
+    const drawbars = cars.length ? new TrainDrawbars(cars.length - 1, colors) : null;
+    if (drawbars) scene.add(drawbars);
     const gun = name === 'Gunnery' ? load('flak88', x + 32, z - 26) : null;
     if (gun) {
       load('piave-flak-tower', gun.position.x, gun.position.z);
@@ -500,10 +509,13 @@ export async function startLab() {
         m.rotation.z = a.destroyed ? 0.38 : 0;
         if (a.destroyed) smoke(a.pos.x, 1, a.pos.z, t);
       });
-      cars.forEach((g, i) => {
+      drawbars?.begin();
+      for (let i = 0; i < cars.length; i++) {
+        const g = cars[i]!;
         const car = i ? c.train.boxcars[i - 1]! : c.train.loco;
         g.position.copy(car.pos);
         g.rotation.set(0, car.headingRad, car.destroyed ? 0.22 : 0, 'YXZ');
+        if (!car.destroyed) drawbars!.place(g, i, false);
         if (car.destroyed) smoke(car.pos.x, 2.4, car.pos.z, t);
         else if (!i) {
           const stack = g.getObjectByName('StackLip');
@@ -511,7 +523,8 @@ export async function startLab() {
           else g.localToWorld(chimney.set(0, 4, 7.15));
           smoke(chimney.x, chimney.y, chimney.z, t, false);
         }
-      });
+      }
+      drawbars?.finish();
       const near = point.distanceTo(camera.position) < 180;
       if (c.nextEventId <= event) event = 0;
       for (const blast of c.explosions) {

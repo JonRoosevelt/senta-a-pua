@@ -26,7 +26,7 @@ function setup(manifest: AssetManifest | null, models?: (id: string) => Promise<
   return { world, load };
 }
 
-async function loadedWorld() {
+async function loadedWorld(pending?: Map<string, () => void>) {
   const manifest: AssetManifest = JSON.parse(readFileSync('public/assets/manifest.json', 'utf8'));
   const templates = new Map<string, Promise<Group>>();
   const convoy: AssetManifest = { schema: 1, assets: {} };
@@ -46,7 +46,9 @@ async function loadedWorld() {
     convoy.assets[key] = entry;
     const bytes = readFileSync('public/' + entry.url);
     const { scene } = await gltf.parseAsync(new Uint8Array(bytes).buffer, '');
-    templates.set(key, Promise.resolve(scene));
+    if (pending && !(key in assets)) {
+      templates.set(key, new Promise(resolve => pending.set(key, () => resolve(scene))));
+    } else templates.set(key, Promise.resolve(scene));
   }
   const loader = new AssetLoader();
   Object.assign(loader, { templateCache: templates });
@@ -55,6 +57,54 @@ async function loadedWorld() {
   await expect.poll(() => world.defenseStatus).toBe('ready');
   return world;
 }
+
+it.each(['engine', 'boxcar'])('keeps both trains coupled through braking and reset with %s first', async first => {
+  const pending = new Map<string, () => void>();
+  const world = await loadedWorld(pending);
+  const session = new SegundaSession();
+  session.start(createInitialGameState(), true);
+  for (const train of [session.train, session.westTrain]) {
+    Object.assign(train, { engineHealth: 0, departed: true, prevSpeed: 14, speed: 0, prevHeadS: 1049.9, headS: 1050 });
+  }
+  const bars = world.group.getObjectByName('train_drawbars') as InstancedMesh<BoxGeometry, MeshStandardMaterial>;
+  const dispose = vi.spyOn(bars.material, 'dispose');
+  const loaded = new Set<string>();
+  const check = (defended: boolean) => {
+    expect(bars.count).toBe(6);
+    expect(bars.castShadow).toBe(false);
+    expect(bars.children).toHaveLength(0);
+    expect(dispose).not.toHaveBeenCalled();
+    for (const [route, prefix] of ['segunda_', 'segunda_west_'].entries()) {
+      for (let i = 0; i < 3; i++) {
+        const m = new Matrix4();
+        bars.getMatrixAt(route * 3 + i, m);
+        for (const j of [i, i + 1]) {
+          const node = world.group.getObjectByName(prefix + SEGUNDA_TRAIN.cars[j]!.id)!;
+          const full = loaded.has(j ? 'boxcar' : 'engine') || (j === 3 && defended);
+          const y = full ? 0.92 : j ? 0.97 : 1.5;
+          const seat = full ? (j ? 6.95 : 9.15) : (j ? 6.85 : 7.75);
+          const sign = j === i ? 1 : -1;
+          const anchor = node.localToWorld(new Vector3(0, y, -sign * seat));
+          expect(new Vector3(0, 0, sign * 0.5).applyMatrix4(m).distanceTo(anchor)).toBeLessThan(0.001);
+        }
+      }
+    }
+  };
+  const brake = () => {
+    for (const alpha of [0, 0.5, 1]) {
+      world.sync(session, alpha, new Vector3());
+      check(true);
+    }
+    world.reset();
+    check(false);
+  };
+  brake();
+  for (const kind of [first, first === 'engine' ? 'boxcar' : 'engine']) {
+    pending.get('segunda-' + kind)!();
+    loaded.add(kind);
+    await vi.waitFor(brake);
+  }
+});
 
 it('recognizes the west wagon on the recorded 640 × 320 level pass above the flight strip', async () => {
   const world = await loadedWorld();
@@ -253,7 +303,19 @@ it('uses the painted train meshes at rail scale and anchors both plumes to the s
       mesh.geometry.computeBoundingBox();
       const bounds = mesh.geometry.boundingBox!.clone();
       bounds.applyMatrix4(node.matrixWorld.clone().invert().multiply(mesh.matrixWorld));
-      expect(bounds.min.y).toBeCloseTo(0);
+      expect(bounds.min.y).toBeCloseTo(-0.02, 4);
+      const points = mesh.geometry.getAttribute('position');
+      const local = node.matrixWorld.clone().invert().multiply(mesh.matrixWorld);
+      const point = new Vector3();
+      const tread = [Infinity, Infinity];
+      for (let j = 0; j < points.count; j++) {
+        point.fromBufferAttribute(points, j).applyMatrix4(local);
+        if (point.y < -0.001) expect(Math.abs(point.x)).toBeLessThan(0.74);
+        if (Math.abs(point.x) < 0.74 || Math.abs(point.x) > 0.98) continue;
+        const side = point.x < 0 ? 0 : 1;
+        tread[side] = Math.min(tread[side]!, point.y);
+      }
+      for (const y of tread) expect(y).toBeCloseTo(0, 4);
       expect(bounds.min.z).toBeCloseTo(-car.halfLength);
       expect(bounds.max.z).toBeCloseTo(car.halfLength);
       if (i) {

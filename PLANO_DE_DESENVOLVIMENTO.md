@@ -450,3 +450,9 @@ A direção de arte do projeto segue o estilo **low-poly de alto contraste**:
 > - [x] Prepare the Brazil scenery across frames during the approach and boarding. Pause preparation while the player pauses the flashback.
 > - [x] Compare one pair of simulated touch flights against `809c37d` in Chromium on a Mac. The gap between animation callbacks at entry fell from 53.7 to 21.2 ms. The fades matched in the sampled frames. Pause, skip and replay preserved the chapter and save bytes.
 > - [ ] Profile the first Rio draw under the wake and the return to rail flight. Gaps still reached 53.2 and 59.6 ms respectively. Check the Pisa climb and flashback transitions on a physical phone.
+
+> **Web staging · Piave bridge and railway · 2026-12-30**
+>
+> - [x] Align the train wheels and drawbars with the rails in Piave and Segunda Passagem. Grade the farm road over the ballast and leave the rail heads exposed.
+> - [x] Keep the engine level before it commits to the crossing. Once it commits, let it roll onto the fallen span before stopping. The paired desktop replay confirmed the stop at tick 188. All 1,270 tests passed on the candidate based on `ec5a046`.
+> - [ ] Revisit water contact at the tip of the collapsed south span. In late stops, the locomotive nose or the last boxcar can dip into the river.

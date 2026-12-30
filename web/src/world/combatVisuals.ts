@@ -22,7 +22,7 @@ import { PALETTE } from '../render/palette.ts';
 import { createP47, poseP47 } from './p47.ts';
 import { samplePoValleyVisualY } from './poValley.ts';
 import { sampleTruckPose } from './poValleyHeight.ts';
-import { carAnchor, piaveCarPose } from '../combat/railPath.ts';
+import { carAnchor, piaveCarPose, RAIL_POINTS, tippedSpan } from '../combat/railPath.ts';
 import {
   EMBER_COLORS,
   EMBER_STOPS,
@@ -309,6 +309,81 @@ export function createBombGeometry(): THREE.BufferGeometry {
   return mergeColored(parts);
 }
 
+const carForward = new THREE.Vector3(0, 0, 1);
+const firstSpacing = TRAIN_CONFIG.firstBoxcarOffset - TRAIN_CONFIG.locoCenterOffset;
+
+export class TrainDrawbars extends THREE.InstancedMesh {
+  private previous = -1;
+  private readonly rear = new THREE.Vector3();
+  private readonly tip = new THREE.Vector3();
+  private readonly forward = new THREE.Vector3();
+  private readonly delta = new THREE.Vector3();
+  private readonly bar = new THREE.Object3D();
+
+  constructor(capacity: number, material: THREE.Material) {
+    const geometry = coloredPart(new THREE.BoxGeometry(), 0x3a3f44);
+    const normal = geometry.getAttribute('normal');
+    const color = geometry.getAttribute('color');
+    const steel = new THREE.Color(0x858a8f);
+    for (let i = 0; i < normal.count; i++) {
+      if (normal.getY(i) > 0 || normal.getX(i) !== 0) color.setXYZ(i, steel.r, steel.g, steel.b);
+    }
+    super(geometry, material, capacity);
+    this.addEventListener('dispose', () => geometry.dispose());
+    this.name = 'train_drawbars';
+    this.raycast = () => {};
+    this.visible = false;
+    this.count = 0;
+    this.computeBoundingSphere();
+  }
+
+  begin(): void {
+    this.count = 0;
+    this.previous = -1;
+  }
+
+  place(root: THREE.Object3D, index: number, proxy: boolean,
+    spacing = index === 1 ? firstSpacing : TRAIN_CONFIG.boxcarSpacing, coupled = true): void {
+    const half = index === 0 ? TRAIN_CONFIG.locoVisualHalfLength : TRAIN_CONFIG.boxcarVisualHalfLength;
+    const height = proxy ? (index === 0 ? 1.5 : 0.97) : 0.92;
+    const seat = proxy ? (index === 0 ? 7.75 : 6.85) : half - 0.05;
+    const { position, quaternion } = root;
+    if (index > 0 && coupled && this.previous === index - 1) {
+      const gap = spacing - half - (index === 1 ? TRAIN_CONFIG.locoVisualHalfLength : half);
+      this.connect(root, gap, height, seat);
+    }
+    this.previous = index;
+    this.forward.copy(carForward).applyQuaternion(quaternion);
+    this.tip.set(0, 0.92, -half).applyQuaternion(quaternion).add(position);
+    this.rear.set(0, height, -seat).applyQuaternion(quaternion).add(position);
+  }
+
+  private connect(root: THREE.Object3D, gap: number, height: number, seat: number): void {
+    const { bar, delta, rear, tip, forward } = this;
+    const { position, quaternion } = root;
+    // Measure separation at the full-size shanks even while shorter proxies are on screen.
+    delta.set(0, 0.92, TRAIN_CONFIG.boxcarVisualHalfLength).applyQuaternion(quaternion).add(position).sub(tip);
+    if (delta.lengthSq() > (gap + 0.3) ** 2 || delta.dot(forward) >= 0 ||
+        delta.dot(forward.copy(carForward).applyQuaternion(quaternion)) >= 0) return;
+    bar.position.set(0, height, seat).applyQuaternion(quaternion).add(position);
+    delta.subVectors(rear, bar.position);
+    const length = delta.length();
+    if (!length) return;
+    bar.position.addScaledVector(delta, 0.5);
+    bar.scale.set(0.2, 0.2, length);
+    bar.quaternion.setFromUnitVectors(carForward, delta.divideScalar(length));
+    bar.updateMatrix();
+    this.setMatrixAt(this.count++, bar.matrix);
+  }
+
+  finish(): void {
+    this.visible = this.count > 0;
+    if (!this.visible) return;
+    this.computeBoundingSphere();
+    this.instanceMatrix.needsUpdate = true;
+  }
+}
+
 export function createLocoGeometry(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
   const black = 0x1e2022;
@@ -331,7 +406,7 @@ export function createLocoGeometry(): THREE.BufferGeometry {
   parts.push(coloredPart(smokebox, black));
 
   const chimney = new THREE.CylinderGeometry(0.42, 0.56, 1.7, 8);
-  chimney.translate(0, 2.6, -5.4);
+  chimney.translate(0, 4.89 - 2.5 - 0.85, -7.15);
   parts.push(coloredPart(chimney, black));
 
   const dome = new THREE.SphereGeometry(0.7, 8, 6, 0, Math.PI * 2, 0, Math.PI / 2);
@@ -352,13 +427,13 @@ export function createLocoGeometry(): THREE.BufferGeometry {
 
   for (const z of [-5.6, -2.2, 1.2, 4.6]) {
     for (const side of [-1, 1]) {
-      const wheel = new THREE.CylinderGeometry(0.85, 0.85, 0.35, 10);
+      const wheel = new THREE.CylinderGeometry(0.85, 0.85, 0.35, 12);
       wheel.rotateZ(Math.PI / 2);
-      wheel.translate(side * 1.65, -1.65, z);
+      wheel.translate(side * 0.86, -1.65, z);
       parts.push(coloredPart(wheel, steel));
     }
   }
-  return mergeColored(parts);
+  return mergeColored(parts).rotateY(Math.PI).translate(0, 2.5, 0);
 }
 
 export function createBoxcarGeometry(): THREE.BufferGeometry {
@@ -389,13 +464,13 @@ export function createBoxcarGeometry(): THREE.BufferGeometry {
     door.translate(side * 1.68, 0.5, 0);
     parts.push(coloredPart(door, stencil));
     for (const z of [-4.6, 4.6]) {
-      const wheel = new THREE.CylinderGeometry(0.72, 0.72, 0.3, 9);
+      const wheel = new THREE.CylinderGeometry(0.72, 0.72, 0.3, 12);
       wheel.rotateZ(Math.PI / 2);
-      wheel.translate(side * 1.55, -1.5, z);
+      wheel.translate(side * 0.86, -1.5, z);
       parts.push(coloredPart(wheel, steel));
     }
   }
-  return mergeColored(parts);
+  return mergeColored(parts).translate(0, 2.22, 0);
 }
 
 export function createTruckGeometry(): THREE.BufferGeometry {
@@ -552,6 +627,7 @@ export class CombatVisuals {
   private readonly flakCasemates: THREE.InstancedMesh;
   private readonly trainLoco: THREE.InstancedMesh;
   private readonly trainBoxcars: THREE.InstancedMesh;
+  private readonly drawbars: TrainDrawbars;
   private readonly trucks: THREE.InstancedMesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
   private vehicleLoader?: AssetLoader;
   private readonly bf109: THREE.Group;
@@ -726,6 +802,8 @@ export class CombatVisuals {
     flakSites.forEach((_, i) => this.placeFlak(i));
 
     this.trainLoco = new THREE.InstancedMesh(createLocoGeometry(), gunMat, 1);
+    this.trainLoco.name = 'train_loco_proxy';
+    this.trainLoco.castShadow = this.trainLoco.receiveShadow = true;
     this.trainLoco.frustumCulled = false;
     this.zeroAll(this.trainLoco);
     this.piaveEntitiesGroup.add(this.trainLoco);
@@ -735,7 +813,10 @@ export class CombatVisuals {
       gunMat,
       TRAIN_CONFIG.boxcarCount,
     );
+    this.trainBoxcars.castShadow = this.trainBoxcars.receiveShadow = true;
     this.addPool('train_boxcars', this.trainBoxcars, true);
+    this.drawbars = new TrainDrawbars(TRAIN_CONFIG.boxcarCount, gunMat);
+    this.piaveEntitiesGroup.add(this.drawbars);
 
     this.vehicleLoader = assetLoader;
     this.trucks = new THREE.InstancedMesh(
@@ -950,19 +1031,20 @@ export class CombatVisuals {
       }
     } else {
       if (locoVisible) {
-        tmpObj.position.copy(carAnchor(pose, 1.3));
-        tmpObj.rotation.set(-pose.pitchRad, pose.headingRad + Math.PI, 0, 'YXZ');
+        tmpObj.position.copy(pose);
+        tmpObj.rotation.set(pose.pitchRad, pose.headingRad, 0, 'YXZ');
         tmpObj.scale.set(1, 1, 1);
         tmpObj.updateMatrix();
-        this.chimney.set(0, 3.45, -5.4).applyMatrix4(tmpObj.matrix);
+        this.chimney.set(0, 4.89, 7.15).applyMatrix4(tmpObj.matrix);
         this.trainLoco.setMatrixAt(0, tmpObj.matrix);
-        tmpObj.rotation.order = 'XYZ';
       } else {
         this.trainLoco.setMatrixAt(0, ZERO_MATRIX);
       }
       this.trainLoco.instanceMatrix.needsUpdate = true;
     }
 
+    this.drawbars.begin();
+    if (locoVisible) this.drawbars.place(this.locoGlbNode ?? tmpObj, 0, !this.locoGlbNode);
     const model = this.boxcarModelMatrix;
     let count = 0;
     for (let i = 0; i < this.trainBoxcars.instanceMatrix.count; i += 1) {
@@ -970,15 +1052,26 @@ export class CombatVisuals {
       if (!car || !isTrainCarRenderedLive(train, car)) continue;
       const carPose = piaveCarPose(car, combat, bridgeDown, alpha);
       if (carPose.z >= TRAIN_HIDE_Z) continue;
-      tmpObj.position.copy(model ? carPose : carAnchor(carPose, 1.3));
+      tmpObj.position.copy(carPose);
       tmpObj.rotation.set(carPose.pitchRad, carPose.headingRad, 0, 'YXZ');
       tmpObj.scale.set(1, 1, 1);
       tmpObj.updateMatrix();
+      const lead = i === 0 ? loco : train.boxcars[i - 1];
+      const spacing = i === 0 ? firstSpacing : TRAIN_CONFIG.boxcarSpacing;
+      let coupled = !!lead && Math.abs(lerp(lead.prevS - car.prevS, lead.s - car.s, alpha) - spacing) < 1e-5;
+      if (bridgeDown && lead && coupled) {
+        const a = lerp(lead.prevPos.z, lead.pos.z, alpha);
+        const b = lerp(car.prevPos.z, car.pos.z, alpha);
+        coupled = (a <= RAIL_POINTS.bridgeGapStartZ || b >= RAIL_POINTS.bridgeGapEndZ) &&
+          tippedSpan(a, combat, true) === tippedSpan(b, combat, true);
+      }
+      this.drawbars.place(tmpObj, i + 1, !model, spacing, coupled);
       if (model) tmpObj.matrix.multiply(model);
       this.trainBoxcars.setMatrixAt(count++, tmpObj.matrix);
     }
     tmpObj.rotation.order = 'XYZ';
     this.submitPool(this.trainBoxcars, count);
+    this.drawbars.finish();
     return locoVisible;
   }
 

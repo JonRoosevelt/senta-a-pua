@@ -21,7 +21,7 @@ import {
   TRUCKS_CONFIG,
   WEAPONS_CONFIG,
 } from './config.ts';
-import { carAnchor, piaveCarPose, railPose, RAIL_POINTS, railPoseAt, sAtZ } from './railPath.ts';
+import { carAnchor, piaveCarPose, railPose, RAIL_POINTS, railPoseAt, sAtZ, SOUTH_END } from './railPath.ts';
 import { carContactT, deckContactT } from './piaveContact.ts';
 import { createWingmen } from './wingmen.ts';
 import {
@@ -361,6 +361,8 @@ function createFighter(): EnemyFighterState {
 
 const GAP_START_S = sAtZ(RAIL_POINTS.bridgeGapStartZ);
 const GAP_STOP_S = sAtZ(RAIL_POINTS.bridgeGapStartZ - TRAIN_CONFIG.gapStopMargin);
+const SOUTH_HINGE_S = sAtZ(SOUTH_END.z);
+const SOUTH_HINGE_STOP_S = sAtZ(SOUTH_END.z - TRAIN_CONFIG.gapStopMargin);
 const GAP_CLEARANCE_EPS = 1e-3;
 
 function makeTrainCar(id: string, kind: 'loco' | 'boxcar', index: number, health: number): TrainCarState {
@@ -441,13 +443,48 @@ export function isTrainCarOverBridgeGap(z: number, halfLength: number): boolean 
   return z + halfLength > RAIL_POINTS.bridgeGapStartZ && z - halfLength < RAIL_POINTS.bridgeGapEndZ;
 }
 
+interface SouthApproachLimit {
+  frontS: number;
+  limitS: number;
+  stopS: number;
+  onDroppedSouthSpan: boolean;
+}
+
+function getSouthApproachLimit(combat: CombatState): SouthApproachLimit | null {
+  const train = combat.train;
+  if (train.escaped || !isBridgeDestroyed(combat)) return null;
+
+  let frontS = -Infinity;
+  for (const car of trainCars(train)) {
+    if (car.destroyed || car.lostInGap) continue;
+    const carFrontS = car.s + trainCarHalfLength(car);
+    if (carFrontS <= GAP_START_S) frontS = Math.max(frontS, carFrontS);
+  }
+  if (frontS === -Infinity) return null;
+
+  const southDropped = Boolean(combat.pillars[0]?.destroyed);
+  if (southDropped && frontS <= SOUTH_HINGE_S) {
+    return {
+      frontS,
+      limitS: SOUTH_HINGE_S,
+      stopS: SOUTH_HINGE_STOP_S,
+      onDroppedSouthSpan: false,
+    };
+  }
+  return {
+    frontS,
+    limitS: GAP_START_S,
+    stopS: GAP_STOP_S,
+    onDroppedSouthSpan: southDropped,
+  };
+}
+
 export function syncTrainBridgeGap(combat: CombatState): void {
   const train = combat.train;
   if (train.escaped || !isBridgeDestroyed(combat)) return;
 
   let newlyLostLive = false;
   let anyLiveRemaining = false;
-  let maxSouthFrontS = -Infinity;
 
   for (const car of trainCars(train)) {
     const z = car.destroyed && car.destroyedPos ? car.destroyedPos.z : car.pos.z;
@@ -463,10 +500,6 @@ export function syncTrainBridgeGap(combat: CombatState): void {
       snapCarPose(car);
     }
     anyLiveRemaining = true;
-    const frontS = car.s + half;
-    if (frontS <= GAP_START_S) {
-      maxSouthFrontS = Math.max(maxSouthFrontS, frontS);
-    }
   }
 
   if (newlyLostLive) train.stopRequested = true;
@@ -478,10 +511,16 @@ export function syncTrainBridgeGap(combat: CombatState): void {
     return;
   }
 
-  if (maxSouthFrontS > -Infinity && train.speed > 0) {
+  const southLimit = getSouthApproachLimit(combat);
+  if (!southLimit) return;
+  if (southLimit.onDroppedSouthSpan) {
+    train.stopRequested = true;
+    return;
+  }
+  if (train.speed > 0) {
     const baseDecel = TRAIN_CONFIG.speed / Math.max(0.05, TRAIN_CONFIG.brakeTimeSec);
     const brakeDist = (train.speed * train.speed) / (2 * baseDecel);
-    if (GAP_STOP_S - maxSouthFrontS <= brakeDist) {
+    if (southLimit.stopS - southLimit.frontS <= brakeDist) {
       train.stopRequested = true;
     }
   }
@@ -798,23 +837,23 @@ export function stepTrain(combat: CombatState, dt: number): void {
   const bridgeDown = isBridgeDestroyed(combat);
   if (bridgeDown) syncTrainBridgeGap(combat);
 
-  let southFrontS = -Infinity;
-  if (bridgeDown) {
-    for (const car of trainCars(train)) {
-      if (car.destroyed || car.lostInGap) continue;
-      const frontS = car.s + trainCarHalfLength(car);
-      if (frontS <= GAP_START_S) southFrontS = Math.max(southFrontS, frontS);
-    }
-  }
+  const southLimit = bridgeDown ? getSouthApproachLimit(combat) : null;
 
   if (train.stopRequested && train.speed > 0) {
     const baseDecel = TRAIN_CONFIG.speed / Math.max(0.05, TRAIN_CONFIG.brakeTimeSec);
     let decel = baseDecel;
-    if (southFrontS > -Infinity) {
-      const distToCut = Math.max(0, GAP_START_S - GAP_CLEARANCE_EPS - southFrontS);
+    if (southLimit) {
+      const distToCut = Math.max(0, southLimit.limitS - GAP_CLEARANCE_EPS - southLimit.frontS);
       if (distToCut <= 0) {
         train.speed = 0;
       } else {
+        // A committed engine needs room to roll its tender past the crest before it settles.
+        const toClear = SOUTH_HINGE_S + TRAIN_CONFIG.locoCenterOffset - train.loco.s;
+        if (southLimit.onDroppedSouthSpan && !train.loco.destroyed && !train.loco.lostInGap && toClear > 0) {
+          const run = TRAIN_CONFIG.locoVisualHalfLength + TRAIN_CONFIG.locoCenterOffset;
+          const minDecel = TRAIN_CONFIG.speed ** 2 / (2 * run);
+          decel = Math.min(decel, Math.max(minDecel, train.speed ** 2 / (2 * toClear)));
+        }
         const neededDecel = (train.speed * train.speed) / (2 * distToCut);
         if (neededDecel > decel) decel = neededDecel;
       }
@@ -833,8 +872,8 @@ export function stepTrain(combat: CombatState, dt: number): void {
   }
 
   let stepS = train.speed * dt;
-  if (southFrontS > -Infinity) {
-    const maxStep = Math.max(0, GAP_START_S - GAP_CLEARANCE_EPS - southFrontS);
+  if (southLimit) {
+    const maxStep = Math.max(0, southLimit.limitS - GAP_CLEARANCE_EPS - southLimit.frontS);
     if (stepS >= maxStep) {
       stepS = maxStep;
       train.speed = 0;
@@ -1058,21 +1097,14 @@ export function getAimCandidates(
   }
   if (!combat.train.escaped) {
     const bridgeDown = isBridgeDestroyed(combat);
-    let maxSouthFrontS = -Infinity;
-    if (bridgeDown) {
-      for (const car of trainCars(combat.train)) {
-        if (!isTrainCarTargetable(combat.train, car)) continue;
-        const frontS = car.s + trainCarHalfLength(car);
-        if (frontS <= GAP_START_S) maxSouthFrontS = Math.max(maxSouthFrontS, frontS);
-      }
-    }
-    const southHeadroomS = maxSouthFrontS > -Infinity
-      ? Math.max(0, GAP_START_S - GAP_CLEARANCE_EPS - maxSouthFrontS)
+    const southLimit = getSouthApproachLimit(combat);
+    const southHeadroomS = southLimit
+      ? Math.max(0, southLimit.limitS - GAP_CLEARANCE_EPS - southLimit.frontS)
       : Infinity;
     for (const car of trainCars(combat.train)) {
       if (!isTrainCarTargetable(combat.train, car)) continue;
       const half = trainCarHalfLength(car);
-      const maxS = bridgeDown && car.s + half <= GAP_START_S
+      const maxS = southLimit && car.s + half <= GAP_START_S
         ? car.s + southHeadroomS
         : Infinity;
       out.push({
@@ -1081,7 +1113,7 @@ export function getAimCandidates(
         positionAt: (timeSec) => {
           const s = Math.min(car.s + combat.train.speed * timeSec, maxS);
           const p = railPoseAt(s);
-          return carAnchor(railPose(p, s, p.headingRad, combat, bridgeDown));
+          return carAnchor(railPose(p, s, p.headingRad, combat, bridgeDown, car.kind));
         },
       });
     }

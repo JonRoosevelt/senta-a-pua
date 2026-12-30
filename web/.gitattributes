@@ -5,3 +5,8 @@ public/assets/cerea-*.png -filter -diff -merge binary
 public/assets/stores-*.png -filter -diff -merge binary
 public/assets/defense-*.png -filter -diff -merge binary
 public/assets/flak-*.png -filter -diff -merge binary
+public/assets/bridge-*.png -filter -diff -merge binary
+public/assets/limestone.png -filter -diff -merge binary
+public/assets/bank.png -filter -diff -merge binary
+public/assets/dust.png -filter -diff -merge binary
+public/assets/timber.png -filter -diff -merge binary

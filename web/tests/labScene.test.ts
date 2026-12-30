@@ -81,6 +81,17 @@ it('waits for the trainer and renders four aircraft together before revealing th
   frame();
   expect(document.querySelector('#lab-loading')).toBeNull();
   const scene: T.Scene = render.mock.calls[0]![0];
+  const sleepers = scene.getObjectByName('convoy_sleepers') as T.InstancedMesh;
+  const timber = new T.Box3().setFromObject(sleepers);
+  expect(timber.min.y).toBeCloseTo(0.08, 4);
+  expect(timber.max.y).toBeCloseTo(0.12, 4);
+  for (const side of [-1, 1]) {
+    const rail = scene.children.find(node => node.position.z === sleepers.position.z + side * 0.88)!;
+    const steel = new T.Box3().setFromObject(rail);
+    expect(steel.min.y).toBeCloseTo(timber.max.y, 4);
+    expect(steel.max.y).toBeCloseTo(0.16, 4);
+    expect(steel.max.z - steel.min.z).toBeCloseTo(0.28, 4);
+  }
   const line = scene.children.filter(node => node instanceof T.Group && Math.abs(node.position.x) < 30 &&
     ['p47', 'bf109', 'cadet_trainer'].includes(node.children[0]?.name ?? ''));
   expect(line.map((node) => node.children[0]?.name)).toEqual(['p47', 'bf109', 'cadet_trainer', 'p47']);
@@ -150,6 +161,14 @@ it('waits for the trainer and renders four aircraft together before revealing th
         expect(slot.children[0]!.scale.toArray()).toEqual([1, 1, 1]);
         expect(slot.children[0]!.rotation.y).toBe(id === 'segunda-light-gun' ? Math.PI / 2 : 0);
       }
+    }
+    if (name === 'Rail yard') {
+      expect(tags()).toEqual(['Rail bridge', 'Engine', 'Boxcar', 'Open wagon']);
+      const bridge = scene.getObjectByName('piave-railway-bridge')!;
+      expect(bridge.parent!.position.toArray()).toEqual([camera.position.x, 0, -13]);
+      expect(bridge.scale.toArray()).toEqual([1, 1, 1]);
+      expect(bridge.rotation.y).toBe(0);
+      expect(new T.Box3().setFromObject(bridge).min.y).toBeCloseTo(0);
     }
     if (name === 'Supplies') {
       expect(tags()).toEqual(['Barrel', 'Stack', 'Barricade', 'Single crate']);
@@ -393,6 +412,64 @@ it('starts the Effects fire on the steel axis, excluding the ground patch', asyn
   }).filter(p => p.y === 1 && p.z < 0);
   expect(starts.some(p => Math.hypot(p.x - axis.x, p.z - axis.z) < 0.001)).toBe(true);
   expect(starts.some(p => p.x === effects.x && p.z === effects.z)).toBe(true);
+});
+
+it('links only the moving Gym convoy and drops both drawbars around a wreck', async () => {
+  const frame = setup();
+  const world = labSim.createLab();
+  const convoy = world.find(e => e.name === 'Convoy')!;
+  convoy.rate = 0;
+  vi.spyOn(labSim, 'createLab').mockReturnValue(world);
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  vi.spyOn(AssetLoader.prototype, 'loadAssetOrProxy').mockImplementation(async id => {
+    if (id === 'segunda-boxcar') await pending;
+    return asset(id);
+  });
+  await startLab();
+  frame();
+  const scene: T.Scene = render.mock.calls[0]![0];
+  const batches = scene.getObjectsByProperty('name', 'train_drawbars');
+  expect(batches).toHaveLength(1);
+  const bars = batches[0] as T.InstancedMesh<T.BufferGeometry, T.MeshStandardMaterial>;
+  expect(bars.material.vertexColors).toBe(true);
+  const normal = bars.geometry.getAttribute('normal');
+  const color = bars.geometry.getAttribute('color');
+  for (let i = 0; i < normal.count; i++) {
+    const dark = normal.getZ(i) !== 0 || normal.getY(i) < 0;
+    expect(new T.Color().fromBufferAttribute(color, i).getHex()).toBe(dark ? 0x3a3f44 : 0x858a8f);
+  }
+  const check = () => {
+    expect(bars.count).toBe(2);
+    const train = convoy.state.combat.train;
+    for (const [i, car] of train.boxcars.entries()) {
+      const m = new T.Matrix4();
+      bars.getMatrixAt(i, m);
+      const front = new T.Vector3(6.95, 0.92, 0).add(car.pos);
+      expect(front.distanceTo(new T.Vector3(0, 0, -0.5).applyMatrix4(m))).toBeLessThan(0.001);
+    }
+  };
+  check();
+  release();
+  await vi.waitFor(() => expect(scene.getObjectsByProperty('name', 'segunda-boxcar')).toHaveLength(3));
+  frame();
+  check();
+  convoy.state.combat.train.boxcars[0]!.destroyed = true;
+  frame();
+  expect(bars.count).toBe(0);
+  expect(bars.visible).toBe(false);
+  convoy.reset();
+  convoy.destroy();
+  frame();
+  expect(bars.count).toBe(1);
+  convoy.reset();
+  frame();
+  check();
+  const disposeGeometry = vi.spyOn(bars.geometry, 'dispose');
+  const disposePaint = vi.spyOn(bars.material, 'dispose');
+  bars.dispose();
+  expect(disposeGeometry).toHaveBeenCalledOnce();
+  expect(disposePaint).not.toHaveBeenCalled();
 });
 
 it('keeps the Gym range tilt and smoke through late tower loading and reset', async () => {
