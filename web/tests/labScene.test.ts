@@ -4,6 +4,8 @@ import { readFileSync } from 'node:fs';
 import * as T from 'three';
 import { AssetLoader } from '../src/render/assetLoader.ts';
 import { rushClump, winterCrown } from '../src/world/segundaWinter.ts';
+import { fighterLoader, loadTrainer } from './trainer.ts';
+import * as labSim from '../src/debug/labSim.ts';
 import { startLab } from '../src/debug/lab.ts';
 
 const render = vi.hoisted(() => vi.fn());
@@ -61,7 +63,10 @@ it('waits for the trainer and renders four aircraft together before revealing th
     ready = resolve;
   });
   vi.spyOn(AssetLoader.prototype, 'loadAssetOrProxy').mockImplementation(async (id) => {
-    if (id === 'cadet_trainer') await trainer;
+    if (id === 'cadet_trainer') {
+      await trainer;
+      return { object: await loadTrainer(), source: 'glb' };
+    }
     return asset(id);
   });
   const start = startLab();
@@ -75,11 +80,41 @@ it('waits for the trainer and renders four aircraft together before revealing th
   frame();
   expect(document.querySelector('#lab-loading')).toBeNull();
   const scene: T.Scene = render.mock.calls[0]![0];
-  const line = scene.children.filter((node) => node instanceof T.Group && node.position.y === 2);
+  const line = scene.children.filter(node => node instanceof T.Group && Math.abs(node.position.x) < 30 &&
+    ['p47', 'bf109', 'cadet_trainer'].includes(node.children[0]?.name ?? ''));
   expect(line.map((node) => node.children[0]?.name)).toEqual(['p47', 'bf109', 'cadet_trainer', 'p47']);
   const tags = () => Array.from(document.querySelectorAll('.lab-tag:not([hidden])'), (el) => el.textContent);
   expect(tags()).toHaveLength(4);
-  expect(tags().some((t) => t?.startsWith('Bf 109 ·'))).toBe(true);
+  expect(tags()).toContain('Cadet · fixed');
+  expect(tags()).toContain('Bf 109 · down');
+  const parked = line[2]!;
+  expect(parked.children).toHaveLength(1);
+  expect(new T.Box3().setFromObject(parked, true).min.y).toBeCloseTo(0);
+  expect(parked.position.y).toBe(1.537);
+  expect(T.MathUtils.radToDeg(parked.rotation.x)).toBeCloseTo(12.084, 4);
+  expect(parked.children[0]!.scale.toArray()).toEqual([11, 11, 11]);
+  const body = parked.getObjectByName('fuselage') as T.Mesh;
+  const vertices = body.geometry.getAttribute('position');
+  const point = new T.Vector3();
+  const bottoms = [Infinity, Infinity, Infinity];
+  for (let i = 0; i < vertices.count; i++) {
+    point.fromBufferAttribute(vertices, i);
+    const wheel = point.z > 0.36 ? 2 : point.x < 0 ? 0 : 1;
+    bottoms[wheel] = Math.min(bottoms[wheel]!, point.applyMatrix4(body.matrixWorld).y);
+  }
+  for (const y of bottoms) expect(Math.abs(y)).toBeLessThan(0.001);
+  const flying = scene.children.find(node => node.position.x === 670 && node.getObjectByName('propeller'))!;
+  expect(flying.rotation.x).toBeLessThan(0);
+  frame();
+  expect(parked.getObjectByName('propeller')!.rotation.z).not.toBe(flying.getObjectByName('propeller')!.rotation.z);
+  const stripes = scene.children.filter((node): node is T.Mesh => node instanceof T.Mesh &&
+    (node.scale.x === 0.4 || node.scale.x === 0.5) && node.scale.y === 0.021);
+  expect(stripes).toHaveLength(54);
+  for (const stripe of stripes) {
+    expect(stripe.material).toMatchObject({ polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+  }
+  const takeoff = scene.children.find(node => node.children[0]?.name === 'p47' && node.position.x === 270)!;
+  expect(takeoff.position.y - 1.5).toBeCloseTo(stripes[0]!.scale.y, 5);
   const focus = document.querySelector<HTMLSelectElement>('[aria-label="Focus"]')!;
   await vi.waitFor(() => expect(document.body.textContent).not.toContain('…'));
   const counts = {
@@ -132,15 +167,98 @@ it('waits for the trainer and renders four aircraft together before revealing th
   }
 });
 
-it('shows a proxy and a warning when an aircraft fails', async () => {
+it('parks the Bf 109 on three wheels and cycles only its own gear while the other fighters fly', async () => {
+  const frame = setup();
+  const loader = fighterLoader();
+  const model = await loader.loadAssetOrProxy('bf109', () => new T.Group());
+  expect(model.source).toBe('glb');
+  const world = labSim.createLab();
+  vi.spyOn(labSim, 'createLab').mockReturnValue(world);
+  vi.spyOn(AssetLoader.prototype, 'loadAssetOrProxy').mockImplementation(async id => {
+    if (id === 'bf109') return model;
+    const result = asset(id);
+    if (id === 'cadet_trainer') result.object.add(Object.assign(new T.Group(), { name: 'gear' }));
+    return result;
+  });
+  await startLab();
+  frame();
+  const scene: T.Scene = render.mock.calls[0]![0];
+  const fighters = scene.children.filter(g => g.getObjectByName('bf109'));
+  expect(fighters).toHaveLength(5);
+  const parked = fighters[0]!, pursuit = fighters[1]!;
+  const gear = parked.getObjectByName('gear') as T.Mesh;
+  expect(new T.Box3().setFromObject(parked, true).min.y).toBeCloseTo(0, 5);
+  expect(parked.children).toHaveLength(1);
+  expect(parked.getObjectsByProperty('name', 'gear')).toHaveLength(1);
+  expect(gear.visible).toBe(true);
+  expect(parked.position.y).toBe(1.23425);
+  expect(T.MathUtils.radToDeg(parked.rotation.x)).toBeCloseTo(11.04547, 5);
+  const vertices = gear.geometry.getAttribute('position');
+  const point = new T.Vector3();
+  const bottoms = [Infinity, Infinity, Infinity];
+  for (let i = 0; i < vertices.count; i++) {
+    point.fromBufferAttribute(vertices, i);
+    const wheel = point.z < -3 ? 2 : point.x < 0 ? 0 : 1;
+    bottoms[wheel] = Math.min(bottoms[wheel]!, point.applyMatrix4(gear.matrixWorld).y);
+  }
+  for (const y of bottoms) expect(Math.abs(y)).toBeLessThan(0.00001);
+  const rotor = parked.getObjectByName('propeller_blades') as T.Mesh;
+  const m = rotor.matrixWorld.elements;
+  const blades = rotor.geometry.getAttribute('position');
+  let clearance = Infinity;
+  for (let i = 0; i < blades.count; i++) {
+    point.fromBufferAttribute(blades, i);
+    clearance = Math.min(clearance, m[13] + m[9] * point.z - Math.hypot(m[1], m[5]) * Math.hypot(point.x, point.y));
+  }
+  expect(clearance).toBeGreaterThan(0.824);
+  const chase = world.find(e => e.name === 'Pursuit')!;
+  const enemy = chase.state.planes[1]!.p;
+  for (const mode of ['CHASE', 'EXTEND', 'RETURN'] as const) {
+    chase.state.combat.fighter.aiState = mode;
+    frame();
+    expect(pursuit.getObjectByName('propeller')!.rotation.z).toBeCloseTo(enemy.propAngle, 8);
+    expect(pursuit.rotation.x).toBeCloseTo(T.MathUtils.degToRad(enemy.rotationDeg.x), 8);
+    expect(pursuit.position.y).toBe(enemy.pos.y);
+  }
+  const states = new Set<boolean>();
+  for (let i = 0; i < 145; i++) {
+    frame();
+    states.add(gear.visible);
+    expect(document.body.textContent).toContain(gear.visible ? 'Bf 109 · down' : 'Bf 109 · up');
+    for (const plane of fighters.slice(1)) expect(plane.getObjectByName('gear')!.visible).toBe(false);
+  }
+  expect(states.size).toBe(2);
+  for (const plane of scene.getObjectsByProperty('name', 'cadet_trainer')) {
+    expect(plane.getObjectByName('gear')!.visible).toBe(true);
+  }
+  document.querySelector<HTMLSelectElement>('[aria-label="Aircraft"]')!.selectedIndex = 1;
+  const fly = document.querySelector<HTMLButtonElement>('[data-fly]')!;
+  fly.click();
+  frame();
+  frame();
+  expect(gear.visible).toBe(true);
+  fly.click();
+  frame();
+  expect(parked.position.y).toBe(1.23425);
+  loader.dispose();
+});
+
+it.each(['p47', 'bf109', 'cadet_trainer'])('warns when %s fails without substituting a different aircraft', async failed => {
   const frame = setup();
   vi.spyOn(AssetLoader.prototype, 'loadAssetOrProxy').mockImplementation(async (id) => {
-    if (id === 'bf109') throw new Error('unavailable');
+    if (id === failed) throw new Error('unavailable');
     return asset(id);
   });
   await startLab();
   frame();
   expect(document.querySelector('#lab-loading')).toBeNull();
-  expect(document.querySelector('footer b')?.textContent).toBe('Missing bf109');
-  expect(render.mock.calls[0]![0].getObjectByName('p47_proxy')).toBeTruthy();
+  expect(document.querySelector('footer b')?.textContent).toBe('Missing ' + failed);
+  const scene: T.Scene = render.mock.calls[0]![0];
+  const planes = scene.getObjectsByProperty('name', 'p47_proxy');
+  expect(planes).toHaveLength(failed === 'p47' ? 12 : 0);
+  for (const plane of planes) {
+    expect(plane.parent!.children).toHaveLength(1);
+    expect(plane.getObjectsByProperty('name', 'gear')).toHaveLength(1);
+    expect(plane.getObjectByName('gear')!.visible).toBe(plane.parent!.position.y < 8);
+  }
 });

@@ -100,7 +100,10 @@ export function controls(
   };
   let saved: (typeof ui.current.state.planes)[number] | undefined;
   function release() {
-    if (ui.pilot >= 0 && saved) ui.current.state.planes[ui.pilot] = saved;
+    if (ui.pilot >= 0 && saved) {
+      saved.p.propAngle = ui.current.state.planes[ui.pilot]!.p.propAngle;
+      ui.current.state.planes[ui.pilot] = saved;
+    }
     saved = undefined;
     ui.pilot = -1;
     button('fly').textContent = 'Fly';

@@ -31,3 +31,33 @@ for (const path of readdirSync('public', { recursive: true })) {
     assert(source.equals(readFileSync('dist/' + path)), path);
   }
 }
+
+const farmImages = new Set();
+let farmBytes = 0;
+for (const id of ['winter-farmhouse-lod', 'winter-outbuilding', 'winter-smoking-farmhouse']) {
+  const file = readFileSync('dist/' + expected.assets[id].url);
+  farmBytes += file.length;
+  assert.equal(file.toString('ascii', 0, 4), 'glTF');
+  const doc = JSON.parse(file.toString('utf8', 20, 20 + file.readUInt32LE(12)));
+  assert.equal(doc.meshes.length, 1);
+  assert.equal(doc.meshes[0].primitives.length, 1);
+  assert.equal(doc.materials.length, 1);
+  const { normalTexture, pbrMetallicRoughness: pbr } = doc.materials[0];
+  const maps = [pbr.baseColorTexture, normalTexture, pbr.metallicRoughnessTexture];
+  assert.deepEqual(maps.map(({ index }) => {
+    const texture = doc.textures[index];
+    const image = doc.images[texture.source];
+    assert.equal(image.bufferView, undefined);
+    assert.deepEqual(doc.samplers[texture.sampler], { magFilter: 9729, minFilter: 9987 });
+    farmImages.add(image.uri);
+    return image.uri;
+  }), ['winter-farm-clay.png', 'winter-farm-relief.png', 'winter-farm-matte.png']);
+}
+for (const uri of farmImages) {
+  const file = readFileSync('dist/assets/' + uri);
+  farmBytes += file.length;
+  assert.equal(file.readUInt32BE(), 0x89504e47);
+  const size = uri === 'winter-farm-clay.png' ? 1024 : 512;
+  assert.deepEqual([file.readUInt32BE(16), file.readUInt32BE(20)], [size, size]);
+}
+assert(farmBytes < 850_000, `Farm models and shared maps total ${farmBytes} bytes`);

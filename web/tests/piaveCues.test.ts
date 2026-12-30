@@ -204,6 +204,12 @@ describe('Piave display priorities, clearance and recon protections', () => {
 
       hud.update(buildWorldRenderState(state, 1), overlay, 'touch');
 
+      const marker = root.querySelector<HTMLElement>('.hud-target.is-piave.is-onscreen')!;
+      const { x, y } = overlay.target!;
+      expect(marker.style.transform).toBe(`translate3d(${Math.round(x * 2) / 2}px, ${Math.round(y * 2) / 2}px, 0)`);
+      const css = readFileSync(resolve(process.cwd(), 'src/ui/hud.css'), 'utf8');
+      expect(css).toMatch(/\.hud-target\.is-piave\.is-onscreen \.hud-target-diamond\s*\{\s*box-shadow: 0 0 0 2px var\(--bg-canvas\)/);
+
       // Bridge label shifted off the central reticle while the bridge diamond marker stays visible.
       const shifted = targetLabel.getBoundingClientRect();
       const reticleCenter = { left: cx - 22, right: cx + 22, top: cy - 10, bottom: cy + 10 };
@@ -288,6 +294,20 @@ describe('Piave display priorities, clearance and recon protections', () => {
       expect(hudCss).toContain('bottom: calc(max(10px, env(safe-area-inset-bottom)) + 42px)');
     } finally {
       root.remove();
+    }
+  });
+
+  it('keeps the BF-109 gun cue on a moving fighter at compact widths', () => {
+    const state = makeAirState();
+    const { combat } = createMissionSession(state);
+    const flow = createMissionFlowState('GERMAN_RESPONSE');
+    const { x, y, z } = state.player.pos;
+    Object.assign(combat.fighter, { active: true, alive: true, pos: { x, y, z: z + 180 }, velocity: { x: 0, y: 0, z: 45 } });
+    combat.gunAim = selectGunAim(state.player, getAimCandidates(combat, []));
+    for (const [w, h] of [[640, 320], [844, 390]] as const) {
+      const camera = cameraFor(x, y + 4, z - 20, x, y, z + 180, w / h);
+      const overlay = buildHudOverlay(state, combat, flow, camera, w, h, 0);
+      expect(overlay.aimLock).toMatchObject({ id: 'fighter', label: 'BF-109', onScreen: true });
     }
   });
 

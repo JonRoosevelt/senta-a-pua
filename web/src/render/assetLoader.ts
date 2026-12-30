@@ -47,17 +47,16 @@ interface QueuedLoadTask {
 }
 
 const ASSET_LOAD_PRIORITY: Readonly<Record<string, number>> = {
-  p47: 0,
   hangar01: 1,
   hangar02: 2,
   tower: 3,
   'piave-railway-bridge': 4,
-  bf109: 5,
   flak88: 6,
   'piave-truck': 7,
   'segunda-engine': 8,
   'segunda-boxcar': 9,
   'seconda-church': 9,
+  bf109: 10,
   'segunda-house': 10,
   'winter-farmhouse-lod': 11,
   'suffolk-house': 10,
@@ -168,12 +167,29 @@ function optimizeMaterialForMobile(material: THREE.Material): void {
     material.aoMap,
   ];
   for (const tex of textures) {
-    if (!tex) continue;
+    if (!tex || tex.userData.keepMipmaps || (!tex.generateMipmaps && tex.minFilter === THREE.LinearFilter)) continue;
     // Skipping mipmap pyramids saves ~33% GPU texture memory per map on iOS Safari.
     tex.generateMipmaps = false;
     tex.minFilter = THREE.LinearFilter;
     tex.needsUpdate = true;
   }
+}
+
+export function retireFallbackObject(target: THREE.Object3D | null): void {
+  if (!target) return;
+  target.visible = false;
+  target.parent?.remove(target);
+  const geometries = new Set<THREE.BufferGeometry>();
+  const materials = new Set<THREE.Material>();
+  target.traverse((child) => {
+    if (child instanceof THREE.Mesh) {
+      geometries.add(child.geometry);
+      const mats = Array.isArray(child.material) ? child.material : [child.material];
+      for (const m of mats) materials.add(m);
+    }
+  });
+  for (const g of geometries) g.dispose();
+  for (const m of materials) m.dispose();
 }
 
 export class AssetLoader {
@@ -183,6 +199,7 @@ export class AssetLoader {
   private readonly mobile: boolean;
   private manifestPromise: Promise<AssetManifest | null> | null = null;
   private readonly templateCache = new Map<string, Promise<THREE.Object3D>>();
+  private readonly farmTextures = new Map<string, Promise<THREE.Texture>>();
   private readonly loadQueue: QueuedLoadTask[] = [];
   private isDraining = false;
 
@@ -198,6 +215,25 @@ export class AssetLoader {
     this.gltfLoader = new GLTFLoader();
     this.gltfLoader.setDRACOLoader(this.dracoLoader);
     this.gltfLoader.setMeshoptDecoder(MeshoptDecoder);
+    this.gltfLoader.register(parser => ({
+      name: 'shared-farm-maps',
+      loadTexture: index => {
+        const uri = parser.json.images?.[parser.json.textures[index].source]?.uri;
+        if (!/^winter-farm-(clay|relief|matte)\.png$/.test(uri)) return null;
+        const key = parser.options.path + uri;
+        const cached = this.farmTextures.get(key);
+        if (cached) return cached;
+        const request = parser.loadTexture(index).then(texture => {
+          // GLTFLoader resolves failed image requests with null. Keep the proxy until a retry succeeds.
+          if (!texture) throw new Error('Missing farm map ' + key);
+          if (uri !== 'winter-farm-matte.png') texture.userData.keepMipmaps = true;
+          return texture;
+        });
+        this.farmTextures.set(key, request);
+        request.catch(() => this.farmTextures.delete(key));
+        return request;
+      },
+    }));
   }
 
   async loadManifest(): Promise<AssetManifest | null> {
@@ -309,7 +345,8 @@ export class AssetLoader {
     try {
       let templateReq = this.templateCache.get(id);
       if (!templateReq) {
-        templateReq = this.enqueueTemplateLoad(id, entry);
+        // A stalled P-47 request must not hold up the train assets required to start Segunda.
+        templateReq = id === 'p47' ? this.loadGlbTemplate(id, entry) : this.enqueueTemplateLoad(id, entry);
         this.templateCache.set(id, templateReq);
       }
       return await templateReq;
@@ -377,7 +414,7 @@ export class AssetLoader {
     const visitedMaterials = new Set<THREE.Material>();
     scene.traverse((child) => {
       if (child instanceof THREE.Mesh) {
-        child.castShadow = true;
+        child.castShadow = !(id === 'bf109' && child.name === 'Hood');
         child.receiveShadow = true;
         const mats = Array.isArray(child.material) ? child.material : [child.material];
         for (const mat of mats) {
@@ -402,6 +439,10 @@ export class AssetLoader {
   dispose(): void {
     this.dracoLoader.dispose();
     this.templateCache.clear();
+    for (const request of this.farmTextures.values()) {
+      void request.then(texture => texture.dispose(), () => {});
+    }
+    this.farmTextures.clear();
     this.loadQueue.length = 0;
   }
 }

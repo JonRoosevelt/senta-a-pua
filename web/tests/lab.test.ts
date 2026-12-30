@@ -2,6 +2,7 @@
 import { expect, it, vi } from 'vitest';
 import { TRAIN_CONFIG } from '../src/combat/config.ts';
 import { FIXED_DT } from '../src/core/clock.ts';
+import { computePropSpinRate } from '../src/flight/flightModel.ts';
 import { createFlightInput } from '../src/core/input.ts';
 import { controls } from '../src/debug/labControls.ts';
 import { createLab, types, type TestName } from '../src/debug/labSim.ts';
@@ -19,7 +20,10 @@ function rig() {
 it('runs runway, stall, turn and collision inputs through the flight model', () => {
   const { get, run } = rig();
   const plane = (name: TestName) => get(name).state.planes[0]!;
+  expect(plane('Collision').gear).toBe(true);
   run(0.5);
+  expect(plane('Collision').p.pos.y).toBeGreaterThan(8);
+  expect(plane('Collision').gear).toBe(true);
   expect(plane('Stall').status).toBe('Stall');
   run(2.5);
   expect(plane('Landing').p.isOnGround).toBe(true);
@@ -29,6 +33,25 @@ it('runs runway, stall, turn and collision inputs through the flight model', () 
   run(5);
   expect(plane('Takeoff').p.isOnGround).toBe(false);
   expect(plane('Takeoff').p.pos.y).toBeGreaterThan(3);
+});
+
+it('tracks both dogfight speeds and the inside and outside formation slots', () => {
+  const { get, run } = rig();
+  const { planes, combat } = get('Evasion').state;
+  const lead = planes[0]!.p, enemy = planes[1]!.p;
+  for (const mode of ['CHASE', 'EXTEND', 'RETURN'] as const) {
+    combat.fighter.aiState = mode;
+    const before = [lead.propAngle, enemy.propAngle];
+    run(FIXED_DT);
+    for (const [i, p] of [lead, enemy].entries()) {
+      const v = i ? combat.fighter.velocity : lead.velocity;
+      const speed = Math.hypot(v.x, v.y, v.z);
+      expect(p.propAngle - before[i]!).toBeCloseTo(computePropSpinRate(p.throttle, speed) * FIXED_DT, 8);
+    }
+  }
+  const formation = get('Formation').state.planes;
+  expect(formation[1]!.p.propAngle).toBeLessThan(formation[0]!.p.propAngle);
+  expect(formation[2]!.p.propAngle).toBeGreaterThan(formation[0]!.p.propAngle);
 });
 
 it('hits both trucks, fires flak, drops a bomb and restarts the range', () => {
@@ -110,8 +133,12 @@ it('focuses, pilots a chosen aircraft, releases, pauses, resets and hides contro
   ui.sample();
   for (let i = 0; i < 120; i++) ui.current.advance(FIXED_DT, ui.input, world);
   expect(pilot.p.speed).toBeGreaterThan(0);
+  const angle = pilot.p.propAngle;
+  ui.current.advance(FIXED_DT, ui.input, world);
+  expect(pilot.p.propAngle - angle).toBeCloseTo(computePropSpinRate(pilot.p.throttle, pilot.p.speed) * FIXED_DT, 8);
   click('fly');
   expect(ui.current.state.planes[2]!.owned).toBe(false);
+  expect(ui.current.state.planes[2]!.p.propAngle).toBe(pilot.p.propAngle);
   select('Focus', world.indexOf(get('Convoy')));
   click('more');
   click('blast');

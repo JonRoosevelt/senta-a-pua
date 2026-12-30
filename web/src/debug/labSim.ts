@@ -1,5 +1,6 @@
 import { FixedTimestepClock } from '../core/clock.ts';
 import { createFlightInput, type FlightInput } from '../core/input.ts';
+import { distVec3, lenVec3 } from '../core/math.ts';
 import { createRng } from '../core/rng.ts';
 import type { PlayerState } from '../core/state.ts';
 import { computePropSpinRate, stepPlayerFlight } from '../flight/flightModel.ts';
@@ -73,7 +74,7 @@ function aircraft(model: Model, x: number, y: number, z: number, speed = 0, pitc
     pitchRate: 0,
     rollRate: 0,
   };
-  return { model, p, gear: ground, status: '', owned: false };
+  return { model, p, gear: model === 'cadet_trainer' || ground, status: '', owned: false };
 }
 export type Aircraft = ReturnType<typeof aircraft>;
 
@@ -197,7 +198,7 @@ export class Experiment {
       groundY: 0,
       runway: strip?.runway ?? (this.hasRunway() ? this.runway : undefined),
     });
-    a.gear = p.pos.y < 8;
+    a.gear = a.model === 'bf109' ? p.isOnGround : a.model === 'cadet_trainer' || p.pos.y < 8;
     a.status = r.crashed
       ? 'Impact'
       : (r.runwayStatus ?? (r.stallAmount > 0 ? 'Stall' : p.isOnGround ? 'Roll' : 'Airborne'));
@@ -240,11 +241,8 @@ export class Experiment {
     }
     if (!lead) return;
     const p = lead.p;
-    for (const a of planes)
-      if (!a.owned && !a.p.isDead && !this.isFlight())
-        a.p.propAngle += computePropSpinRate(a.p.throttle, a.p.speed) * dt;
     if (name === 'Flight line') {
-      if (!planes[1]!.owned) planes[1]!.gear = Math.sin(t * 1.5) > 0;
+      if (!planes[1]!.owned) planes[1]!.gear = Math.sin(t * 1.5) >= 0;
     } else if (name === 'Gunnery') {
       const [parked, moving, bombTarget] = c.trucks;
       bombTarget!.pos = v(x, 0, z - 26);
@@ -257,14 +255,18 @@ export class Experiment {
       } else c.lockedTargetPos = null;
       stepFlak(c, p, dt, s.rng, 0, (d) => (p.health = Math.max(0, p.health - d)));
     } else if (name === 'Formation') {
-      const angle = t * 0.52;
+      const radius = 54, turnRate = 0.52;
+      const angle = t * turnRate;
       if (!lead.owned) {
-        p.pos = v(x + 54 * Math.cos(angle), 32, z - 54 * Math.sin(angle));
+        p.pos = v(x + radius * Math.cos(angle), 32, z - radius * Math.sin(angle));
+        p.speed = radius * turnRate;
         p.rotationDeg = v(0, (angle * 180) / Math.PI, 19);
       }
       planes.slice(1).forEach((a, i) => {
         if (a.owned) return;
-        a.p.pos = wingmanSlotTarget(p, v(i ? 15 : -15, 2, 14));
+        const next = wingmanSlotTarget(p, v(i ? 15 : -15, 2, 14));
+        if (dt) a.p.speed = Math.min(FLIGHT_CONFIG.hardMaxSpeed, distVec3(next, a.p.pos) / dt);
+        a.p.pos = next;
         a.p.rotationDeg = { ...p.rotationDeg };
       });
     } else if (follower) {
@@ -272,6 +274,7 @@ export class Experiment {
         const dodge = name === 'Evasion' ? 32 : 5;
         p.pos = v(x + dodge * Math.sin(t), 34, z + 70 - 25 * t);
         p.velocity = v(dodge * Math.cos(t), 0, -25);
+        p.speed = lenVec3(p.velocity);
         p.rotationDeg = v(0, (-Math.atan2(p.velocity.x, 25) * 180) / Math.PI, -dodge * Math.sin(t));
       }
       if (!follower.owned) {
@@ -279,6 +282,7 @@ export class Experiment {
           name === 'Intercept' ? v(p.pos.x + p.velocity.x, p.pos.y, p.pos.z + p.velocity.z) : p.pos;
         stepEnemyFighterAI(c.fighter, target, dt);
         follower.p.pos = { ...c.fighter.pos };
+        follower.p.speed = lenVec3(c.fighter.velocity);
         follower.p.rotationDeg = { ...c.fighter.rotationDeg };
         follower.status = c.fighter.aiState;
       }
@@ -293,6 +297,9 @@ export class Experiment {
       if (name === 'Turn') input.roll = t < 0.45 ? 0.75 : 0;
       this.fly(lead, input, dt);
     }
+    for (const a of planes)
+      if (!a.owned && !a.p.isDead && !this.isFlight())
+        a.p.propAngle += computePropSpinRate(a.p.throttle, a.p.speed) * dt;
   }
   isDogfight() {
     return this.name === 'Pursuit' || this.name === 'Evasion' || this.name === 'Intercept';

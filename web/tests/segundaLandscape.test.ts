@@ -344,13 +344,14 @@ it('keeps cargo bounds and one visible model per winter site across close passes
   const manifest: AssetManifest = JSON.parse(new TextDecoder().decode(fs.readFileSync(new URL('assets/manifest.json', root))));
   const loader = new AssetLoader();
   const cache = new Map<string, Promise<Group>>();
-  // Node has no image decoder. Check the embedded PNGs before substituting textures.
+  // Node has no image decoder. Check the PNGs before substituting textures.
   const gltf = new GLTFLoader().register(parser => ({
     name: 'embedded-png',
     async loadTexture(index) {
       const image = parser.json.images[parser.json.textures[index].source];
       expect(image.mimeType).toBe('image/png');
-      const data = await parser.loadBufferView(image.bufferView);
+      const data = image.uri ? new Uint8Array(fs.readFileSync(new URL('assets/' + image.uri, root))).buffer
+        : await parser.loadBufferView(image.bufferView);
       expect(new DataView(data).getUint32(0)).toBe(0x89504e47);
       return new Texture();
     },
@@ -400,11 +401,14 @@ it('keeps cargo bounds and one visible model per winter site across close passes
     expect(batch.geometry.boundingBox!.min.toArray()).toEqual([-5, 0, -3.625]);
     expect(batch.geometry.boundingBox!.max.toArray()).toEqual([5, 7, 3.625]);
   }
-  const paint = houses.material as MeshStandardMaterial;
-  const textures = [paint.map, paint.normalMap, paint.roughnessMap];
-  expect(textures.every(texture => texture instanceof Texture)).toBe(true);
-  expect(new Set(textures).size).toBe(3);
-  expect(houses.geometry.hasAttribute('uv')).toBe(true);
+  for (const batch of [houses, mesh('farmhouse-lod'), mesh('outbuilding'), mesh('smoking-farmhouse')]) {
+    const paint = batch.material as MeshStandardMaterial;
+    const textures = [paint.map, paint.normalMap, paint.roughnessMap];
+    expect(textures.every(texture => texture instanceof Texture), batch.name).toBe(true);
+    expect(new Set(textures).size).toBe(3);
+    expect(batch.geometry.hasAttribute('uv')).toBe(true);
+    expect(paint.transparent).toBe(false);
+  }
   expect((distant.material as MeshStandardMaterial).vertexColors).toBe(true);
   expect(distant.geometry.hasAttribute('color')).toBe(true);
   expect(distant.geometry.index!.count).toBeLessThan(houses.geometry.index!.count);
@@ -422,7 +426,6 @@ it('keeps cargo bounds and one visible model per winter site across close passes
   expect(obstacles).toContain(farms);
   expect(mesh('farms').visible).toBe(false);
   expect(farms.count).toBe(20);
-  expect(farms.geometry.hasAttribute('color')).toBe(true);
   for (const batch of [houses, farms]) {
     const vertices = batch.geometry.getAttribute('position');
     const base = new Map<string, Vector3>();
@@ -501,6 +504,7 @@ it('keeps cargo bounds and one visible model per winter site across close passes
   expect(mesh('poplar').receiveShadow).toBe(true);
   expect(mesh('outbuilding').count).toBe(38);
   expect(mesh('outbuilding').castShadow).toBe(true);
+  expect(mesh('smoking-farmhouse').count).toBe(1);
   mesh('smoking-farmhouse').getMatrixAt(0, matrix);
   expect(new Vector3(-6.3, 10, 0).applyMatrix4(matrix).toArray()).toEqual([-484.3, 10, 370]);
   expect(mesh('farmhouse-lod').count).toBe(20);

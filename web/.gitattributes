@@ -1,1 +1,2 @@
 *.glb -filter -diff -merge binary
+public/assets/winter-farm-*.png -filter -diff -merge binary
