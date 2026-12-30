@@ -292,6 +292,7 @@ function modeKey(ui: InputModeUi): string {
 }
 
 const SEGUNDA_CHECKPOINT_WRITE_WARNING = 'Não foi possível salvar o checkpoint atual. Continuar usa o último checkpoint salvo.';
+const SEGUNDA_SLOW_LOAD_MS = 10_000;
 
 export class AppScreens {
   private readonly callbacks: ScreenCallbacks;
@@ -410,6 +411,7 @@ export class AppScreens {
   private hoveredButton: HTMLElement | null = null;
   private pointerTarget: HTMLElement | null = null;
   private lastKey = '';
+  private segundaWaitSince: number | null = null;
   private farewellActive = false;
   private briefingMode: BriefingViewMode = 'cutscene';
   private slideIndex = 0;
@@ -2290,6 +2292,7 @@ export class AppScreens {
 
   show(screen: ScreenName | null, piaveScene: PiaveScene = 0): void {
     if (this.active === screen) return;
+    this.segundaWaitSince = null;
     const prev = this.active;
     const leavingSettings = prev === 'settings' && screen !== 'settings';
     if (this.isConfirmDialogOpen()) this.closeConfirmDialog(false);
@@ -2866,8 +2869,19 @@ export class AppScreens {
       this.lastKey = '';
     }
     const preparation = name === 'briefing' ? extras.worldPreparation : undefined;
-    const launchStatus = chapter === 'segunda' ? extras.segundaLaunchStatus : undefined;
-    const baseKey = `${this.buildKey(name, state, summary, muted, ordnance, modeUi)}|${this.replay}|${preparation ?? ''}|${launchStatus ?? ''}|${saveWarning}`;
+    const launchStatus = chapter === 'segunda' && (name === 'briefing' || name === 'debrief')
+      ? extras.segundaLaunchStatus : undefined;
+    const loadingAssets = launchStatus === 'idle' || launchStatus === 'loading';
+    let slowLoad = false;
+    if (loadingAssets && !preparation) {
+      const now = performance.now();
+      this.segundaWaitSince ??= now;
+      slowLoad = now - this.segundaWaitSince >= SEGUNDA_SLOW_LOAD_MS;
+    } else {
+      this.segundaWaitSince = null;
+    }
+    const unsaved = (slowLoad || launchStatus === 'failed') && state.save.lastWriteOk === false;
+    const baseKey = `${this.buildKey(name, state, summary, muted, ordnance, modeUi)}|${this.replay}|${preparation ?? ''}|${launchStatus ?? ''}|${slowLoad}|${unsaved}|${saveWarning}`;
     const key =
       name === 'suffolk_debrief' && extras.suffolkDebrief
         ? `${baseKey}|${JSON.stringify(extras.suffolkDebrief)}`
@@ -2914,12 +2928,14 @@ export class AppScreens {
     else if (name === 'out_of_ordnance') this.updateOrdnance(ordnance, extras.prologueMiss);
     this.updateAllPrompts();
     if (name === 'briefing' || name === 'debrief') {
-      const loadingAssets = launchStatus === 'idle' || launchStatus === 'loading';
+      const recovery = unsaved ? 'Recarregar a página pode apagar o progresso não salvo.'
+        : slowLoad ? 'Se a demora continuar, recarregue a página.'
+        : 'Para tentar de novo, recarregue a página.';
       const message = preparation === 'failed' ? 'Falha ao preparar o cenário. Volte ao menu e tente de novo.'
         : preparation === 'loading' ? 'Preparando o cenário…'
-        : launchStatus === 'failed'
-          ? 'Não foi possível carregar os recursos da missão. Verifique a conexão e recarregue a página para tentar voar.'
-          : loadingAssets ? 'Carregando os recursos da missão…' : '';
+        : launchStatus === 'failed' ? `Falha ao carregar os recursos da missão. Verifique a conexão. ${recovery}`
+        : slowLoad ? `Ainda carregando. Verifique a conexão. ${recovery}`
+        : loadingAssets ? 'Carregando os recursos da missão…' : '';
       const notice = q<HTMLElement>(this.screens[name], '[data-role="segunda-launch-status"]');
       const becameReady = !notice.hidden && !message;
       notice.hidden = !message;
