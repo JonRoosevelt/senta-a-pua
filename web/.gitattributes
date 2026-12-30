@@ -10,3 +10,5 @@ public/assets/limestone.png -filter -diff -merge binary
 public/assets/bank.png -filter -diff -merge binary
 public/assets/dust.png -filter -diff -merge binary
 public/assets/timber.png -filter -diff -merge binary
+public/assets/vegetation.png -filter -diff -merge binary
+public/assets/route.png -filter -diff -merge binary

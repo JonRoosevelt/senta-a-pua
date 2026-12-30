@@ -1,30 +1,25 @@
+import { paintSurface } from '../render/assetRecovery.ts';
 import * as THREE from 'three';
 
 type Surface = 'bank' | 'limestone' | 'dust' | 'timber';
-const maps = new Map<Surface, Promise<THREE.Texture>>();
 
-export function crossingMaterial(surface: Surface, color?: number) {
+export function crossingMaterial(surface: Surface, color?: number, tintReference?: number) {
   const material = new THREE.MeshStandardMaterial({
     color: color ?? 0xffffff, vertexColors: color === undefined, flatShading: true, roughness: 0.92,
   });
-  if (typeof document === 'undefined') return material;
-  let request = maps.get(surface);
-  if (!request) {
-    request = new THREE.TextureLoader().loadAsync('./assets/' + surface + '.png').then(map => {
-      map.colorSpace = THREE.SRGBColorSpace;
-      if (surface !== 'timber') map.wrapS = THREE.RepeatWrapping;
-      if (surface === 'bank') map.wrapT = THREE.RepeatWrapping;
-      return map;
-    });
-    maps.set(surface, request);
-    request.catch(() => maps.delete(surface));
-  }
-  void request.then(map => {
-    material.color.setHex(0xffffff);
-    material.vertexColors = false;
-    material.map = map;
-    material.needsUpdate = true;
-  }, () => {});
+  paintSurface(material, './assets/' + surface + '.png', map => {
+    if (surface !== 'timber') map.wrapS = THREE.RepeatWrapping;
+    if (surface === 'bank') map.wrapT = THREE.RepeatWrapping;
+    if (tintReference === undefined) {
+      material.color.setHex(0xffffff);
+      material.vertexColors = false;
+    } else {
+      // Constant UVs on the road and openings sample this texel. Cancel its tint in linear space.
+      const ref = new THREE.Color(tintReference);
+      material.color.setRGB(1 / ref.r, 1 / ref.g, 1 / ref.b);
+      material.vertexColors = true;
+    }
+  });
   return material;
 }
 

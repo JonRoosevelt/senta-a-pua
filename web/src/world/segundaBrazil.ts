@@ -1,34 +1,44 @@
+import { finishBuild } from './worldBuild.ts';
+import { type SceneryGroup, shedSites } from './sceneryKit.ts';
+import { paintVegetation, plantUV } from './vegetation.ts';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { crossingMaterial, timber } from './crossings.ts';
-import { finishBuild } from './worldBuild.ts';
 
 type Point = [number, number, number];
 const { sin, cos, PI } = Math;
 const tile = 192;
 
-function batch() {
+function batch(land = false) {
+  const coords: number[] = [];
   const vertices: number[] = [];
   const colors: number[] = [];
   const color = new THREE.Color();
-  function face(a: Point, b: Point, c: Point, tint: number, light = 1) {
+  function face(a: Point, b: Point, c: Point, tint: number, light = 1, tile = 15, second = false) {
+    if (land) {
+      if (tile === 15) coords.push(0.875, 0.875, 0.875, 0.875, 0.875, 0.875);
+      else if (second) coords.push(...plantUV(tile, 0, 1), ...plantUV(tile, 1, 0), ...plantUV(tile, 0, 0));
+      else coords.push(...plantUV(tile, 0, 1), ...plantUV(tile, 1, 1), ...plantUV(tile, 1, 0));
+    }
     vertices.push(...a, ...b, ...c);
     color.setHex(tint).multiplyScalar(light);
     for (let i = 0; i < 3; i++) colors.push(color.r, color.g, color.b);
   }
-  function quad(a: Point, b: Point, c: Point, d: Point, tint: number, light = 1) {
-    face(a, b, c, tint, light);
-    face(a, c, d, tint, light);
+  function quad(a: Point, b: Point, c: Point, d: Point, tint: number, light = 1, tile = 15) {
+    face(a, b, c, tint, light, tile);
+    face(a, c, d, tint, light, tile, true);
   }
   function* mesh(fog: boolean) {
     const position = new THREE.Float32BufferAttribute(vertices, 3);
     vertices.length = 0;
     yield;
     const color = new THREE.Float32BufferAttribute(colors, 3);
+    colors.length = 0;
+    if (land) yield;
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', position);
     geometry.setAttribute('color', color);
-    return new THREE.Mesh(
+    const result = new THREE.Mesh(
       geometry,
       new THREE.MeshBasicMaterial({
         vertexColors: true,
@@ -37,6 +47,11 @@ function batch() {
         fog,
       }),
     );
+    if (land) {
+      geometry.setAttribute('uv', new THREE.Float32BufferAttribute(coords, 2));
+      paintVegetation(result.material);
+    }
+    return result;
   }
   return { face, quad, mesh, vertices, colors };
 }
@@ -141,18 +156,11 @@ function creekBridge(x: number) {
   return bridge;
 }
 
-function* valley(crown: THREE.IcosahedronGeometry) {
-  const { face, quad, mesh } = batch();
-  let seed = 41;
-  const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
-  const creek = (z: number) => {
-    const t = ((z + 37) * PI) / 32;
-    return -8 - 5 * sin(t) + 1.8 * sin(2 * t) - 6 * ((1 + cos(((z + 54) * PI) / 32)) / 2) ** 6;
-  };
+function brazilTrees({ face, quad }: ReturnType<typeof batch>, random: () => number, crown = new THREE.IcosahedronGeometry(1)) {
   const points = crown.getAttribute('position');
   function tree(x: number, z: number, size: number, palm = false) {
     const h = size * (palm ? 1.65 : 0.68);
-    quad([x - size * 0.06, 0, z], [x + size * 0.06, 0, z], [x + 0.035, h, z], [x - 0.035, h, z], 0x604733);
+    quad([x - size * 0.06, 0, z], [x + size * 0.06, 0, z], [x + 0.035, h, z], [x - 0.035, h, z], 0x604733, 1, palm ? 8 : 0);
     const tint = random() < 0.5 ? 0x345d39 : 0x59842b;
     const sides = palm ? 10 : 8;
     const step = (2 * PI) / sides;
@@ -168,8 +176,8 @@ function* valley(crown: THREE.IcosahedronGeometry) {
         const tip = (t: number, r: number, y: number): Point => [x + cos(t) * size * r, y, z + sin(t) * size * r];
         const l = tip(a - 0.21, 0.34, h + 0.13),
           r = tip(a + 0.21, 0.34, h + 0.13);
-        face([x, h, z], l, r, tint, 1.3);
-        face(l, tip(a, 0.73, h - 0.32), r, tint);
+        face([x, h, z], l, r, tint, 1.3, 1);
+        face(l, tip(a, 0.73, h - 0.32), r, tint, 1, 1);
       }
     }
     if (palm) return;
@@ -179,9 +187,48 @@ function* valley(crown: THREE.IcosahedronGeometry) {
       z + points.getZ(i) * size * 0.72,
     ];
     for (let i = 0; i < points.count; i += 3) {
-      face(p(i), p(i + 1), p(i + 2), tint, 0.74 + 0.48 * points.getY(i) + 0.22 * random() - 0.23 * points.getX(i));
+      face(p(i), p(i + 1), p(i + 2), tint, 0.74 + 0.48 * points.getY(i) + 0.22 * random() - 0.23 * points.getX(i), 11);
     }
   }
+  return { tree, crown };
+}
+
+export function brazilTree(palm: boolean) {
+  const land = batch(true);
+  const { tree, crown } = brazilTrees(land, () => 0.4);
+  tree(0, 0, 0.76, palm);
+  crown.dispose();
+  const mesh = finishBuild(land.mesh(true));
+  mesh.scale.setScalar(14);
+  return mesh;
+}
+
+export function shedProxies(land = batch()) {
+  const { face, quad } = land;
+  for (const [x] of shedSites) {
+    const front = (d: number, h: number): Point => [x + d, h, -76];
+    const back = (d: number, h: number): Point => [x + d, h, -79];
+    quad(front(-1.3, 0), front(1.3, 0), front(1.3, 1), front(-1.3, 1), 0xffe3ab);
+    face(front(-1.3, 1), front(1.3, 1), front(0, 1.6), 0xffe3ab);
+    quad([x - 1, 0, -75.98], [x + 1, 0, -75.98], [x + 1, 0.85, -75.98], [x - 1, 0.85, -75.98], 0x4c3829);
+    for (const d of [-1.3, 1.3]) {
+      quad(front(d, 0), back(d, 0), back(d, 1), front(d, 1), 0xceaa78);
+      quad(front(d, 1), front(0, 1.6), back(0, 1.6), back(d, 1), d < 0 ? 0xd28351 : 0xa45031);
+    }
+  }
+  return land;
+}
+
+function* valley(crown: THREE.IcosahedronGeometry) {
+  const land = batch(true);
+  const { face, quad, mesh } = land;
+  let seed = 41;
+  const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const creek = (z: number) => {
+    const t = ((z + 37) * PI) / 32;
+    return -8 - 5 * sin(t) + 1.8 * sin(2 * t) - 6 * ((1 + cos(((z + 54) * PI) / 32)) / 2) ** 6;
+  };
+  const { tree } = brazilTrees(land, random, crown);
   for (let z = -96; z < 96; z += 6) {
     if (z % 24 === 0) yield;
     for (let x = -96; x < 96; x += 8) {
@@ -227,17 +274,6 @@ function* valley(crown: THREE.IcosahedronGeometry) {
     else quad(road(a, -0.42), road(a, 0.42), road(b, 0.42), road(b, -0.42), color);
   }
   quad([6, 0.01, -82], [6, 0.01, -58], [41, 0.01, -58], [41, 0.01, -82], 0xb8bc50);
-  for (const x of [13, 16, 19]) {
-    const front = (d: number, h: number): Point => [x + d, h, -76];
-    const back = (d: number, h: number): Point => [x + d, h, -79];
-    quad(front(-1.3, 0), front(1.3, 0), front(1.3, 1), front(-1.3, 1), 0xffe3ab);
-    face(front(-1.3, 1), front(1.3, 1), front(0, 1.6), 0xffe3ab);
-    quad([x - 1, 0, -75.98], [x + 1, 0, -75.98], [x + 1, 0.85, -75.98], [x - 1, 0.85, -75.98], 0x4c3829);
-    for (const d of [-1.3, 1.3]) {
-      quad(front(d, 0), back(d, 0), back(d, 1), front(d, 1), 0xceaa78);
-      quad(front(d, 1), front(0, 1.6), back(0, 1.6), back(d, 1), d < 0 ? 0xd28351 : 0xa45031);
-    }
-  }
   tree(22, -76, 1.3, true);
   tree(23.5, -77, 1.1, true);
   for (let i = 0; i < 455; i++) {
@@ -264,14 +300,17 @@ function* valley(crown: THREE.IcosahedronGeometry) {
     tree(x + 0.42, z - 0.76, 1.08);
   }
   yield;
-  return { land: yield* mesh(true), bridge };
+  // The nine tiles share this draw range. Trim the proxy faces together when the maps arrive.
+  const shedStart = land.vertices.length / 3;
+  shedProxies(land);
+  return { land: yield* mesh(true), bridge, shedStart };
 }
 
-export function brazilLandscape(scene: THREE.Scene, scale = 1) {
-  return finishBuild(buildBrazilLandscape(scene, scale));
+export function brazilLandscape(scene: THREE.Scene, scale = 1, landscape?: SceneryGroup) {
+  return finishBuild(buildBrazilLandscape(scene, scale, landscape));
 }
 
-export function* buildBrazilLandscape(scene: THREE.Scene, scale = 1) {
+export function* buildBrazilLandscape(scene: THREE.Scene, scale = 1, landscape?: SceneryGroup) {
   const sky = yield* skyline();
   const width = tile * scale;
   const tiles: (typeof sky)[] = [];
@@ -279,7 +318,11 @@ export function* buildBrazilLandscape(scene: THREE.Scene, scale = 1) {
   let crossing: ReturnType<typeof creekBridge> | undefined;
   let crown: THREE.IcosahedronGeometry | undefined;
   let attached = false;
+  const sheds: THREE.InstancedMesh[] = [];
+  let cancel: (() => void) | undefined;
   function dispose() {
+    cancel?.();
+    for (const row of sheds) row.dispose();
     scene.remove(sky, ...tiles);
     for (const part of [sky, land, crossing]) {
       part?.geometry.dispose();
@@ -287,9 +330,13 @@ export function* buildBrazilLandscape(scene: THREE.Scene, scale = 1) {
     }
   }
   try {
+    sky.geometry.computeBoundingSphere();
+    yield;
     crown = new THREE.IcosahedronGeometry(1);
     const terrain = yield* valley(crown);
     land = terrain.land;
+    yield;
+    land.geometry.computeBoundingSphere();
     yield;
     crossing = creekBridge(terrain.bridge);
     land.add(crossing);
@@ -297,6 +344,14 @@ export function* buildBrazilLandscape(scene: THREE.Scene, scale = 1) {
     land.scale.setScalar(scale);
     for (let i = 0; i < 9; i++) tiles.push(land.clone());
     scene.add(sky, ...tiles);
+    cancel = landscape?.whenReady(kit => {
+      terrain.land.geometry.setDrawRange(0, terrain.shedStart);
+      for (const tile of tiles) {
+        const row = kit.batch('shed', shedSites);
+        tile.add(row);
+        sheds.push(row);
+      }
+    });
     attached = true;
   } finally {
     crown?.dispose();

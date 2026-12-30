@@ -10,8 +10,7 @@ export function createP47(loader?: AssetLoader) {
   const wheels = proxy.getObjectByName('gear')!;
   wheels.visible = false;
   root.add(proxy);
-  void loader?.loadAssetOrProxy('p47', () => proxy).then(({ object, source }) => {
-    if (source !== 'glb') return;
+  loader?.placeModel('p47', object => {
     const gear = object.getObjectByName('gear');
     const prop = object.getObjectByName('propeller');
     if (gear) gear.visible = wheels.visible;

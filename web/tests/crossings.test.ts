@@ -73,7 +73,12 @@ it('carries both tire paths across the flared approaches, shares maps and retrie
   expect(road.material[0]!.map).toBeNull();
   expect(road.material[1]!.map).toBe(ramps.material.map);
   expect(boards.material.map).toBe(creek.material.map);
-  expect(load).toHaveBeenCalledTimes(5);
+  expect(load.mock.calls.filter(([url]) => url.endsWith('vegetation.png'))).toHaveLength(1);
+  expect(load.mock.calls.filter(([url]) => url.endsWith('route.png'))).toHaveLength(1);
+  expect(load).toHaveBeenCalledTimes(7);
+  const pollard = italy.getObjectByName('winter_pollards') as T.InstancedMesh<T.BufferGeometry, T.MeshStandardMaterial>;
+  expect(pollard.material.map).toBeTruthy();
+  expect(pollard.material.map).toBe((creek.parent as T.Mesh<T.BufferGeometry, T.MeshBasicMaterial>).material.map);
   expect(limestone.map).not.toBe(retry.material[1]!.map);
   for (const paint of [limestone, road.material[1]!, road.material[2]!, boards.material]) {
     expect(paint.color.getHex()).toBe(0xffffff);

@@ -196,7 +196,8 @@ describe('Sprint 2 UI: chapter briefings (briefingScript -> AppScreens DOM)', ()
       expect(launch.disabled).toBe(true);
       sync(undefined, 'failed');
       expect(launch.disabled).toBe(true);
-      expect(card.textContent).toContain('recarregue a página');
+      expect(card.textContent).toContain('Verifique a conexão');
+      expect(card.querySelector<HTMLButtonElement>('[data-action="retry-assets"]')?.disabled).toBe(false);
     }
     sync();
     expect(callbacks.onLaunch).not.toHaveBeenCalled();

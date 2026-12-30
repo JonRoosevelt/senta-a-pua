@@ -11,7 +11,7 @@ import { retireFallbackObject, type AssetLoader } from '../render/assetLoader.ts
 import { computeSunDirectionTuple, LIGHTING_CONFIG, PALETTE } from '../render/palette.ts';
 import { DEFAULT_LIVE_TUNING, type LiveTuning } from '../tuning/tuningSchema.ts';
 import { updateAirfieldFlags } from './airfieldFlags.ts';
-import { createAirfieldStructures, createAutumnFoliage } from './airfieldProps.ts';
+import { createAirfieldStructures, createAutumnFoliage, updatePiaveWindsock } from './airfieldProps.ts';
 import { createAtmosphere, type Atmosphere } from './atmosphere.ts';
 import { CombatVisuals } from './combatVisuals.ts';
 import { createCountryside } from './countryside.ts';
@@ -94,6 +94,7 @@ export class PoValleyWorldScene {
   private readonly skyDome: THREE.Mesh;
   private readonly paintedSky = createPaintedSky();
   private skyTheatre?: TheatreId;
+  failedPanorama?: string;
   private readonly panoramas = new Map<string, Promise<THREE.Texture>>();
   private readonly gradientSky: THREE.Material | THREE.Material[];
   private readonly piaveRoot: THREE.Group;
@@ -192,6 +193,8 @@ export class PoValleyWorldScene {
       batches.push(preparePiaveBatch(mesh, include));
     };
     this.piaveGroup = createPiaveRiverAndBridge(assetLoader, sunDir, register);
+    register(countrysideGroup.cars);
+    register(this.piaveGroup.posts);
     const ribbon = this.piaveGroup.getObjectByName('piave_river_ribbon')!;
     const registerFoliage = (mesh: THREE.InstancedMesh) => batches.push(preparePiaveBatch(mesh, 160));
     const foliage = createAutumnFoliage(propPlacements, [roads, ribbon], registerFoliage);
@@ -230,7 +233,7 @@ export class PoValleyWorldScene {
     for (const key of INSTANCED_SCENERY_KEYS) {
       const { id, sites } = piaveScenery(key, propPlacements);
       const proxy = addSceneryFallback(instancedScenery, id, sites, `scenery_${key}`);
-      void assetLoader.loadInstancedAsset(id, sites, instancedScenery, undefined, {
+      void assetLoader.loadInstancedAsset(id, sites, instancedScenery, proxy ?? undefined, {
         name: `scenery_${key}`,
         castShadow: true,
         receiveShadow: true,
@@ -378,6 +381,7 @@ export class PoValleyWorldScene {
       this.skyDome.material = this.paintedSky;
     }, error => {
       this.panoramas.delete(file);
+      if (this.activeTheatre === theatre) this.failedPanorama = file;
       console.warn('Using gradient sky', error);
     });
   }
@@ -447,6 +451,7 @@ export class PoValleyWorldScene {
     });
     updateSkySunDirection(this.skyDome, this.sunDir);
     this.skyTheatre = undefined;
+    this.failedPanorama = undefined;
     SHARED_HORIZON_SUN_DIR.value.copy(this.sunDir);
 
     if (this.scene.background instanceof THREE.Color) {
@@ -501,8 +506,7 @@ export class PoValleyWorldScene {
     updateAirfieldFlags(t);
 
     if (this.windsock && this.activeTheatre === 'piave') {
-      this.windsock.rotation.y = 0.4 + Math.sin(t * 1.9) * 0.18;
-      this.windsock.rotation.z = -0.14 + Math.sin(t * 4.3) * 0.08;
+      updatePiaveWindsock(this.windsock, t);
     }
 
     const target = this.sunLight.target.position;
@@ -656,6 +660,14 @@ export class PoValleyWorldScene {
     paused: boolean, covered?: (x: number, y: number) => boolean): boolean {
     return this.activeTheatre === 'segunda' &&
       !!this.segundaWorld?.cargoVisible(id, camera, this.playerRoot, cssHeight, paused, covered);
+  }
+
+  retryAssets(): void {
+    this.assetLoader.retryFailed();
+    if (this.failedPanorama) {
+      this.failedPanorama = undefined;
+      this.selectSky(this.activeTheatre);
+    }
   }
 
   resetSegunda(): void {

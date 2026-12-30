@@ -192,17 +192,27 @@ it('counts collateral once without depot credit or protected exit', () => {
   flow.phase = 'HANGAR_ATTACK';
   const truck = combat.trucks[2]!;
   const bomb = combat.bombs.items[0]!;
-  bomb.active = true;
-  bomb.ttl = 1;
-  Object.assign(bomb.pos, { ...truck.pos, y: 0.001 });
-  Object.assign(bomb.vel, { y: -10, z: -60 });
-  session.step(FIXED_DT, createFlightInput());
+  function dropOnTruck() {
+    bomb.active = true;
+    bomb.ttl = 1;
+    Object.assign(bomb.pos, { ...truck.pos, y: 0.001 });
+    Object.assign(bomb.vel, { y: -10, z: -60 });
+    session.step(FIXED_DT, createFlightInput());
+  }
+  dropOnTruck();
   expect(truck.destroyed).toBe(true);
   expect(combat.stats.bombsHit).toBe(1);
   expect(combat.hangar.destroyed).toBe(false);
   expect(state.mission.objectives.progress.prologue_hangar).toBe(0);
   expect(flow.phase).toBe('HANGAR_ATTACK');
   expect(combat.missReason).toBe('Curta. Solte mais tarde.');
+  const score = state.mission.score;
+  dropOnTruck();
+  expect(bomb.active).toBe(false);
+  expect(combat.stats.bombsHit).toBe(1);
+  expect(state.mission.score).toBe(score);
+  expect(state.mission.objectives.progress.prologue_trucks).toBe(1);
+  expect(combat.trucks.filter(t => !t.destroyed)).toHaveLength(2);
 });
 
 it('fits each Suzzara cab and rear corner, ignores wrecks and restores the hit volume on reset', () => {

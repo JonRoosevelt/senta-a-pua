@@ -66,6 +66,7 @@ export interface ScreenCallbacks {
   onSelectChapter?: (chapter: ChapterId) => void;
   onQuit: () => void;
   onLaunch: () => void;
+  onRetryAssets?: () => void;
   onBackToMenu: () => void;
   onRetry: () => void;
   onReorganize: () => void;
@@ -200,7 +201,7 @@ const CHAPTER_CARD: Record<
     lead: getMissionDefById('segunda')!.briefing,
     chips: [],
     rules: [
-      'Entre pelo sudeste. Procure a casa da eclusa de telhado verde.',
+      'Entre pelo sudeste. Procure a casa da eclusa na margem oeste do canal.',
       'Veja os canhões no vagão antes de atirar. Mire na locomotiva.',
       'Volte a Pisa e pare na pista.',
     ],
@@ -1222,6 +1223,9 @@ export class AppScreens {
         this.callbacks.onQuit();
         this.farewellActive = true;
         this.show('farewell');
+        break;
+      case 'retry-assets':
+        this.callbacks.onRetryAssets?.();
         break;
       case 'launch':
         if (this.active !== 'briefing' || button.matches(':disabled')) return;
@@ -2928,18 +2932,24 @@ export class AppScreens {
     else if (name === 'out_of_ordnance') this.updateOrdnance(ordnance, extras.prologueMiss);
     this.updateAllPrompts();
     if (name === 'briefing' || name === 'debrief') {
-      const recovery = unsaved ? 'Recarregar a página pode apagar o progresso não salvo.'
-        : slowLoad ? 'Se a demora continuar, recarregue a página.'
-        : 'Para tentar de novo, recarregue a página.';
+      const guidance = unsaved ? ' Há progresso não salvo. Mantenha esta página aberta.'
+        : slowLoad ? ' Se a demora continuar, recarregue a página.' : '';
       const message = preparation === 'failed' ? 'Falha ao preparar o cenário. Volte ao menu e tente de novo.'
         : preparation === 'loading' ? 'Preparando o cenário…'
-        : launchStatus === 'failed' ? `Falha ao carregar os recursos da missão. Verifique a conexão. ${recovery}`
-        : slowLoad ? `Ainda carregando. Verifique a conexão. ${recovery}`
+        : launchStatus === 'failed' ? `Não foi possível carregar os recursos da missão. Verifique a conexão.${guidance}`
+        : slowLoad ? `Ainda carregando. Verifique a conexão.${guidance}`
         : loadingAssets ? 'Carregando os recursos da missão…' : '';
       const notice = q<HTMLElement>(this.screens[name], '[data-role="segunda-launch-status"]');
       const becameReady = !notice.hidden && !message;
       notice.hidden = !message;
       notice.textContent = message;
+      if (launchStatus === 'failed') {
+        const retry = document.createElement('button');
+        retry.className = 'screen-btn';
+        retry.dataset.action = 'retry-assets';
+        retry.textContent = 'TENTAR NOVAMENTE';
+        notice.append(' ', retry);
+      }
       for (const button of this.screens[name].querySelectorAll<HTMLButtonElement>(
         'button[data-action="launch"], button[data-action="retry"], button[data-action="restart-mission"]',
       )) {

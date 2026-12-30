@@ -449,10 +449,17 @@ A direção de arte do projeto segue o estilo **low-poly de alto contraste**:
 >
 > - [x] Prepare the Brazil scenery across frames during the approach and boarding. Pause preparation while the player pauses the flashback.
 > - [x] Compare one pair of simulated touch flights against `809c37d` in Chromium on a Mac. The gap between animation callbacks at entry fell from 53.7 to 21.2 ms. The fades matched in the sampled frames. Pause, skip and replay preserved the chapter and save bytes.
-> - [ ] Profile the first Rio draw under the wake and the return to rail flight. Gaps still reached 53.2 and 59.6 ms respectively. Check the Pisa climb and flashback transitions on a physical phone.
+> - [x] Measure the first Rio draw under the wake and the return to rail flight. Gaps reached 53.2 and 59.6 ms respectively. See the follow-up below.
 
 > **Web staging · Piave bridge and railway · 2026-12-30**
 >
 > - [x] Align the train wheels and drawbars with the rails in Piave and Segunda Passagem. Grade the farm road over the ballast and leave the rail heads exposed.
 > - [x] Keep the engine level before it commits to the crossing. Once it commits, let it roll onto the fallen span before stopping. The paired desktop replay confirmed the stop at tick 188. All 1,270 tests passed on the candidate based on `ec5a046`.
 > - [ ] Revisit water contact at the tip of the collapsed south span. In late stops, the locomotive nose or the last boxcar can dip into the river.
+
+> **Web staging · Mission scenery and Gym Lab · 2026-12-30**
+>
+> - [x] Update vegetation, crossings, airfield props and buildings across four missions. Add Gym Lab views for inspection and retry missing scenery textures. Check the Pisa escorts on their wheels and confirm Piave braking still stops the train at tick 188.
+> - [x] Start linking Brazil shaders on deck and cache terrain and sky bounds before the first Rio frame. Two simulated touch flights in Chromium on a Mac measured gaps of 48.8 and 48.0 ms at Rio. All 1,317 tests passed on the candidate based on `863a518`.
+> - [ ] Profile the return to rail flight after the flashback closes. Both gaps exceeded the 50 ms target at 60.7 and 65.6 ms.
+> - [ ] Check the Pisa climb, Rio transition and return to flight on a physical phone and in Safari. Verify touch input, memory use and audio during replay.

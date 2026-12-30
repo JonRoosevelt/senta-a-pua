@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
-import { Group, PerspectiveCamera, Scene } from 'three';
+import { readFileSync } from 'node:fs';
+import { Group, Mesh, MeshStandardMaterial, PerspectiveCamera, Scene, Texture } from 'three';
 import { afterEach, expect, it, vi } from 'vitest';
 import { MEMORY_LINES, SEGUNDA_MEMORY_MASTERS } from '../src/audio/segundaAudio.ts';
 import { SoundEngine } from '../src/audio/soundEngine.ts';
@@ -692,4 +693,57 @@ it('holds late traffic within the sector, gives each sighting a full attack, and
   expect(restored.segunda.searchTarget).toBeNull();
   expect(restored.segunda.requiredStops).toBe(1);
   expect(restored.segunda.defenses?.wagon.disabled).toBe(true);
+});
+
+it.each(['trainer', 'boarding', 'wake'])('retries only the failed Brazil memory resource (%s)', async failure => {
+  const bytes = new Uint8Array(readFileSync('public/assets/cadet_trainer.glb')).buffer;
+  let blocked = true;
+  const load = vi.spyOn(GLTFLoader.prototype, 'loadAsync').mockImplementation(async () => {
+    const model = await new GLTFLoader().register(() => ({
+      name: 'memory-test', loadTexture: async () => new Texture(),
+    })).parseAsync(bytes, '');
+    if (blocked && failure === 'trainer') {
+      const body = model.scene.getObjectByName('fuselage') as Mesh;
+      (body.material as MeshStandardMaterial).normalMap = null;
+    }
+    return model;
+  });
+  const decode = vi.spyOn(HTMLImageElement.prototype, 'decode').mockImplementation(async function (this: HTMLImageElement) {
+    if (blocked && this.src.endsWith(failure + '.webp')) throw new Error('decode');
+  });
+  const memory = new SegundaMemory(document.body, { sample: () => idle }, vi.fn());
+  await Promise.all([memory.prepare(), memory.prepare()]);
+  expect(memory.ready).toBe(false);
+  expect([...memory.failures]).toEqual([failure === 'trainer' ? 'cadet_trainer' : failure + '.webp']);
+  expect(memory.start(new Scene(), vi.fn())).toBe(false);
+  blocked = false;
+  await Promise.all([memory.prepare(), memory.prepare()]);
+  expect(memory.ready).toBe(true);
+  expect(memory.failures.size).toBe(0);
+  expect(memory.start(new Scene(), vi.fn())).toBe(true);
+  expect(document.querySelectorAll('.segunda-memory-plate')).toHaveLength(2);
+  expect(load).toHaveBeenCalledTimes(failure === 'trainer' ? 2 : 1);
+  expect(decode).toHaveBeenCalledTimes(failure === 'trainer' ? 2 : 3);
+  memory.cancel();
+});
+
+it('retries a rejected trainer while the wake plate is still decoding', async () => {
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  const decode = vi.spyOn(HTMLImageElement.prototype, 'decode').mockImplementation(async function (this: HTMLImageElement) {
+    if (this.src.endsWith('wake.webp')) await wait;
+  });
+  const load = vi.spyOn(GLTFLoader.prototype, 'loadAsync').mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValue({ scene: new Group() } as GLTF);
+  const memory = new SegundaMemory(document.body, { sample: () => idle }, vi.fn());
+  const first = memory.prepare();
+  await vi.waitFor(() => expect(memory.failures.has('cadet_trainer')).toBe(true));
+  const retry = memory.prepare();
+  expect(load).toHaveBeenCalledTimes(2);
+  expect(decode).toHaveBeenCalledTimes(2);
+  expect(memory.ready).toBe(false);
+  release();
+  await Promise.all([first, retry]);
+  expect(memory.ready).toBe(true);
+  expect(memory.failures.size).toBe(0);
 });

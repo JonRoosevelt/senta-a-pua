@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import * as T from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { AssetLoader } from '../src/render/assetLoader.ts';
+import { flakSite } from '../src/world/combatVisuals.ts';
 import { rushClump, winterCrown } from '../src/world/segundaWinter.ts';
 import { fighterLoader, loadTrainer } from './trainer.ts';
 import * as labSim from '../src/debug/labSim.ts';
@@ -22,7 +23,15 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
+function plantFile(url: string) {
+  const name = url.split('/').pop();
+  return new GLTFLoader().parseAsync(new Uint8Array(readFileSync('public/assets/wave25/' + name)).buffer, '');
+}
+
 function setup() {
+  vi.spyOn(document, 'baseURI', 'get').mockReturnValue('https://gym.test/');
+  vi.spyOn(GLTFLoader.prototype, 'loadAsync').mockImplementation(plantFile);
+  vi.spyOn(T.TextureLoader.prototype, 'loadAsync').mockResolvedValue(new T.Texture());
   const canvas = document.createElement('canvas');
   canvas.id = 'game-canvas';
   document.body.append(canvas);
@@ -56,6 +65,57 @@ function asset(id: string) {
   object.name = id;
   return { object, source: 'glb' as const };
 }
+
+it('keeps bare branches and missing labels through reset while a delayed Farm batch finishes', async () => {
+  const frame = setup();
+  vi.spyOn(document, 'baseURI', 'get').mockReturnValue('https://offline.test/');
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  let blocked = true;
+  vi.mocked(GLTFLoader.prototype.loadAsync).mockImplementation(async url => {
+    if (blocked && url.endsWith('poplar.glb')) throw new Error('offline');
+    if (url.endsWith('broadleaf.glb')) await wait;
+    return plantFile(url);
+  });
+  vi.spyOn(AssetLoader.prototype, 'loadAssetOrProxy').mockImplementation(async id => {
+    if (blocked && id === 'winter-poplar') throw new Error('offline');
+    return asset(id);
+  });
+  await startLab();
+  frame();
+  await vi.waitFor(() => expect(document.body.textContent).toContain('March · missing'));
+  const scene: T.Scene = render.mock.calls[0]![0];
+  const branches = scene.getObjectsByProperty('name', 'winter_branches');
+  expect(branches).toHaveLength(3);
+  expect(branches.every(node => node.visible)).toBe(true);
+  expect(document.body.textContent).toContain('Poplars · missing');
+  expect(document.body.textContent).toContain('Amber · missing');
+  expect(scene.getObjectByName('grove-poplar')).toBeUndefined();
+  expect(scene.getObjectByName('grove-broadleaf')).toBeUndefined();
+  const focus = document.querySelector<HTMLSelectElement>('[aria-label="Focus"]')!;
+  focus.value = 'Farm';
+  focus.dispatchEvent(new Event('change'));
+  const view = document.querySelector<HTMLSelectElement>('[aria-label="View"]')!;
+  view.value = 'Seasons';
+  view.dispatchEvent(new Event('change'));
+  document.querySelector<HTMLButtonElement>('[data-reset]')!.click();
+  release();
+  await vi.waitFor(() => expect(scene.getObjectByName('grove-broadleaf')).toBeTruthy());
+  frame();
+  expect(view.value).toBe('Seasons');
+  expect(scene.getObjectsByProperty('name', 'grove-broadleaf')).toHaveLength(1);
+  expect(branches.every(node => node.visible)).toBe(true);
+  blocked = false;
+  const retry = document.querySelector<HTMLButtonElement>('[data-retry]')!;
+  retry.click();
+  retry.click();
+  await vi.waitFor(() => expect(scene.getObjectsByProperty('name', 'grove-poplar')).toHaveLength(2));
+  expect(branches.every(node => !node.visible)).toBe(true);
+  expect(scene.getObjectsByProperty('name', 'grove-broadleaf')).toHaveLength(1);
+  expect(document.body.textContent).not.toContain('Poplars · missing');
+  expect(document.body.textContent).not.toContain('Amber · missing');
+});
 
 it('waits for the trainer and renders four aircraft together before revealing the line', async () => {
   const frame = setup();
@@ -247,6 +307,47 @@ it('waits for the trainer and renders four aircraft together before revealing th
         expect(bounds.some((other) => box.intersectsBox(other))).toBe(false);
         bounds.push(box);
       }
+      expect(scene.getObjectsByProperty('name', 'winter_branches').every(tree => !tree.visible)).toBe(true);
+      const groves = scene.getObjectsByProperty('isInstancedMesh', true)
+        .filter(node => node.name.startsWith('grove-')) as T.InstancedMesh<T.BufferGeometry, T.MeshStandardMaterial>[];
+      expect(new Set(groves.map(node => node.name))).toEqual(new Set(['poplar', 'broadleaf', 'dune-grass', 'low-shrub',
+        'turf-revetment', 'coastal-canopy', 'coastal-pine-spread', 'coastal-pine-upright'].map(id => 'grove-' + id)));
+      expect(GLTFLoader.prototype.loadAsync).toHaveBeenCalledTimes(8);
+      const boxes: T.Box3[] = [];
+      const pose = new T.Matrix4(), tint = new T.Color();
+      for (const mesh of groves) {
+        mesh.geometry.computeBoundingBox();
+        for (let i = 0; i < mesh.count; i++) {
+          mesh.getMatrixAt(i, pose);
+          const box = mesh.geometry.boundingBox!.clone().applyMatrix4(pose);
+          expect(boxes.some(other => other.intersectsBox(box)), mesh.name).toBe(false);
+          boxes.push(box);
+        }
+      }
+      expect(boxes).toHaveLength(13);
+      const poplars = groves.filter(g => g.name === 'grove-poplar');
+      const march = poplars.find(g => !g.geometry.getAttribute('uv').normalized)!;
+      const amber = poplars.find(g => g !== march)!;
+      expect(march.material).toBe(amber.material);
+      expect(march.geometry.getAttribute('position').count).toBeLessThan(amber.geometry.getAttribute('position').count);
+      amber.getColorAt(0, tint);
+      expect(tint.r).toBeGreaterThan(tint.g);
+      const upright = groves.find(g => g.name === 'grove-coastal-pine-upright')!;
+      upright.getColorAt(0, tint);
+      expect(tint.r).toBe(tint.b);
+      upright.getColorAt(1, tint);
+      expect(tint.r).toBeLessThan(tint.b);
+      for (const [row, captions] of Object.entries({
+        Seasons: ['March', 'March forks', 'Amber'], Pines: ['Spread', 'Upright', 'Tall', 'Barrens'],
+        Canopy: ['Canopy'], Cover: ['Inland', 'Ditch', 'Scrub', 'Dune', 'Clearing'],
+        Fields: ['Stook', 'Hillside', 'Bed', 'Vines', 'Cypress', 'Orchard'],
+        Banks: ['Turf', 'Bank', 'Verge'], Brazil: ['Crown', 'Palm'], Groves: ['Piave oak', 'Autumn poplar', 'Field row'],
+      })) {
+        view.value = row;
+        view.dispatchEvent(new Event('change'));
+        frame();
+        expect(tags().sort(), row).toEqual(captions.sort());
+      }
     }
   }
   for (const name of ['Pursuit', 'Intercept', 'Evasion']) {
@@ -403,6 +504,11 @@ it('starts the Effects fire on the steel axis, excluding the ground patch', asyn
   frame();
   const scene: T.Scene = render.mock.calls[0]![0];
   const drum = scene.children.find(g => g.position.x === effects.x - 8 && g.position.z === effects.z)!;
+  await vi.waitFor(() => {
+    frame();
+    expect(drum.userData.load).toBe('');
+    expect(document.body.textContent).not.toContain('Smoke · loading');
+  });
   const axis = steel.getCenter(new T.Vector3()).add(drum.position);
   const particles = scene.children.find(g => g instanceof T.InstancedMesh && g.geometry instanceof T.IcosahedronGeometry) as T.InstancedMesh;
   const matrix = new T.Matrix4();
@@ -472,7 +578,7 @@ it('links only the moving Gym convoy and drops both drawbars around a wreck', as
   expect(disposePaint).not.toHaveBeenCalled();
 });
 
-it('keeps the Gym range tilt and smoke through late tower loading and reset', async () => {
+it('keeps the cleared Gym platform and smoke through late tower loading and reset', async () => {
   const frame = setup();
   const world = labSim.createLab();
   const range = world.find(e => e.name === 'Gunnery')!;
@@ -493,11 +599,17 @@ it('keeps the Gym range tilt and smoke through late tower loading and reset', as
     expect(gun.children.map(g => g.name)).toEqual(['flak88']);
     expect(scene.getObjectByName('piave-flak-casemate')).toBeDefined();
   });
-  expect(gun.position.y).toBeCloseTo(8.398, 5);
-  expect(gun.rotation.z).toBe(1.2);
+  frame();
+  expect(gun.position.y).toBeCloseTo(8.4, 5);
+  expect(gun.visible).toBe(false);
   const tower = scene.children.find(g => g.position.x === gun.position.x && g.position.z === gun.position.z && !g.position.y)!;
   const casemate = scene.getObjectByName('piave-flak-casemate')!.parent!;
-  expect(casemate.position.clone().sub(tower.position).toArray().map(n => +n.toFixed(2))).toEqual([8.4, 0, 3.2]);
+  const site = flakSite(range.state.combat.flaks[0]!.pos, 0);
+  for (const [part, expected] of [[tower, site.tower], [casemate, site.casemate], [gun, site.gun]] as const) {
+    part.updateMatrix();
+    part.matrix.elements.forEach((value, i) => expect(value).toBeCloseTo(expected.elements[i]!, 6));
+  }
+  expect(tower.visible && casemate.visible).toBe(true);
   const particles = scene.children.find(g => g instanceof T.InstancedMesh && g.instanceMatrix.count === 1600) as T.InstancedMesh;
   const smoke = () => Array.from({ length: particles.count }, (_, i) => {
     const m = new T.Matrix4();
@@ -508,9 +620,301 @@ it('keeps the Gym range tilt and smoke through late tower loading and reset', as
   release();
   await vi.waitFor(() => expect(tower.children.map(g => g.name)).toEqual(['piave-flak-tower']));
   frame();
-  expect(gun.rotation.z).toBe(1.2);
+  expect(gun.visible).toBe(false);
   range.reset();
   frame();
-  expect(gun.rotation.z).toBe(0);
+  expect(gun.visible).toBe(true);
   expect(smoke()).toHaveLength(0);
+});
+
+it('opens the shared field props on demand and keeps one mounted set through Reset', async () => {
+  const frame = setup();
+  vi.spyOn(AssetLoader.prototype, 'loadAssetOrProxy').mockImplementation(async id => asset(id));
+  const images = vi.mocked(T.TextureLoader.prototype.loadAsync);
+  await startLab();
+  frame();
+  const [scene, camera] = render.mock.calls[0]! as [T.Scene, T.PerspectiveCamera];
+  const focus = document.querySelector<HTMLSelectElement>('[aria-label="Focus"]')!;
+  const view = document.querySelector<HTMLSelectElement>('[aria-label="View"]')!;
+  const select = (el: HTMLSelectElement, value: string) => {
+    el.value = value;
+    el.dispatchEvent(new Event('change'));
+    frame();
+  };
+  expect(scene.getObjectByName('airfield_static_props')).toBeUndefined();
+  select(focus, 'Field props');
+  scene.updateMatrixWorld();
+  const sock = scene.getObjectByName('airfield_windsock')!;
+  const fixed = scene.getObjectByName('pisa_windsock') as T.Mesh;
+  expect(fixed.position.toArray()).toEqual([-39, 9, 252]);
+  expect(fixed.scale.x).toBe(1.6);
+  expect(fixed.rotation.z).toBe(-0.22);
+  expect(fixed.geometry.getAttribute('position').array)
+    .toEqual((sock.children[0] as T.Mesh).geometry.getAttribute('position').array);
+  const yaw = sock.rotation.y;
+  expect(view.options.length).toBe(22);
+  const apron = scene.getObjectByName('airfield_static_props') as T.Mesh;
+  const vertices = apron.geometry.getAttribute('position');
+  for (const [name, first, count] of [
+    ['Canvas', 0, 60], ['Ridge', 60, 60], ['Small', 120, 60],
+    ['Bags', 180, 672], ['Arc', 852, 672], ['Stones', 1584, 864],
+  ] as const) {
+    select(view, name);
+    let extent = 0;
+    for (let i = first; i < first + count; i++) {
+      const v = new T.Vector3().fromBufferAttribute(vertices, i).applyMatrix4(apron.matrixWorld);
+      if (v.y < -1e-6) continue;
+      v.project(camera);
+      extent = Math.max(extent, Math.abs(v.x), Math.abs(v.y));
+    }
+    expect(extent, name).toBeLessThan(0.8);
+  }
+  for (const [name, node] of [
+    ['Piave', 'airfield_windsock'], ['Brazil', 'piave_airfield_flag_brazil'], ['Pisa', 'pisa_windsock'],
+    ['Flags', 'suffolk_flag_usa'], ['Flags', 'suffolk_flag_brazil'], ['Sign', 'suffolk_senta_a_pua_billboard_emblem'],
+    ['Face', 'gunnery_gun_3'], ['Braces', 'gunnery_gun_3'], ['Disc', 'suffolk_bullseye_disc'],
+  ] as const) {
+    select(view, name);
+    const object = scene.getObjectByName(node)!;
+    const point = new T.Box3().setFromObject(object).getCenter(new T.Vector3()).project(camera);
+    expect(Math.max(Math.abs(point.x), Math.abs(point.y), Math.abs(point.z)), name).toBeLessThan(1);
+  }
+  expect(sock.rotation.y).not.toBe(yaw);
+  expect(fixed.rotation.z).toBe(-0.22);
+  select(view, 'Boards');
+  const boards = scene.getObjectByName('suffolk_gunnery_targets')!;
+  expect(boards.children).toHaveLength(6);
+  for (const pivot of boards.children) {
+    const point = pivot.getWorldPosition(new T.Vector3()).project(camera);
+    expect(Math.abs(point.x)).toBeLessThan(1);
+  }
+  document.querySelector<HTMLButtonElement>('[data-reset]')!.click();
+  frame();
+  expect(view.value).toBe('Boards');
+  select(focus, 'Airfield');
+  expect(sock.parent!.visible).toBe(false);
+  select(focus, 'Field props');
+  expect(scene.getObjectsByProperty('name', 'airfield_static_props')).toHaveLength(1);
+  expect(images.mock.calls.map(([url]) => url).filter(url => url.includes('emblems/')).sort()).toEqual([
+    './emblems/emblem_senta_a_pua.png', './emblems/flag_brazil_1944.png', './emblems/flag_usa_1944.png',
+  ]);
+});
+
+it('opens one Suzzara yard on its terrain and compares the mission trucks without smoke', async () => {
+  const frame = setup();
+  vi.spyOn(AssetLoader.prototype, 'loadInstancedAsset').mockResolvedValue(null);
+  vi.spyOn(AssetLoader.prototype, 'loadAssetOrProxy').mockImplementation(async id => {
+    const result = asset(id);
+    if (id === 'piave-truck') result.object.material = new T.MeshStandardMaterial();
+    return result;
+  });
+  await startLab();
+  frame();
+  const scene: T.Scene = render.mock.calls[0]![0];
+  const select = (name: string, value: string) => {
+    const el = document.querySelector<HTMLSelectElement>('[aria-label="' + name + '"]')!;
+    el.value = value;
+    el.dispatchEvent(new Event('change'));
+    frame();
+    scene.updateMatrixWorld();
+  };
+  expect(scene.getObjectByName('prologue_world')).toBeUndefined();
+  select('Focus', 'Suzzara yard');
+  select('View', 'Truck pair');
+  const yard = scene.getObjectByName('prologue_world')!;
+  const live = yard.getObjectByName('pro_truck_2_intact') as T.Mesh;
+  const wreck = yard.getObjectByName('pro_truck_1_wrecked') as T.Mesh;
+  expect(wreck.visible && live.visible).toBe(true);
+  expect(wreck.getWorldPosition(new T.Vector3()).x).toBe(live.getWorldPosition(new T.Vector3()).x - 10);
+  expect(yard.getObjectByName('prologue_blast_oil_smoke')?.visible).toBe(false);
+  document.querySelector<HTMLButtonElement>('[data-reset]')!.click();
+  frame();
+  await vi.waitFor(() => expect(wreck.geometry).toBe(live.geometry));
+  expect(wreck.scale.y).toBeCloseTo(live.scale.y * 0.62);
+  expect(wreck.visible && live.visible).toBe(true);
+  select('View', 'Crossing +Z');
+  expect(wreck.visible).toBe(false);
+  expect(yard.getObjectByName('pro_truck_1_intact')!.visible).toBe(true);
+  const ray = new T.Raycaster(new T.Vector3(yard.position.x + 276, 30, 1288), new T.Vector3(0, -1, 0));
+  expect(ray.intersectObject(yard.getObjectByName('prologue_plain_terrain')!)[0]!.point.y).toBeCloseTo(10.32605, 4);
+  select('Focus', 'Airfield');
+  expect(yard.visible).toBe(false);
+  select('Focus', 'Suzzara yard');
+  expect(yard.visible).toBe(true);
+  expect(scene.getObjectsByProperty('name', 'prologue_compound_wall')).toHaveLength(1);
+});
+
+it('keeps the parked car through convoy damage and reuses the rail samples and keeper after reset', async () => {
+  const frame = setup();
+  vi.spyOn(AssetLoader.prototype, 'loadAssetOrProxy').mockImplementation(async id => asset(id));
+  const load = vi.spyOn(AssetLoader.prototype, 'loadInstancedAsset').mockResolvedValue(null);
+  await startLab();
+  frame();
+  const scene: T.Scene = render.mock.calls[0]![0];
+  const camera: T.PerspectiveCamera = render.mock.calls[0]![1];
+  function select(label: string, value: string) {
+    const menu = document.querySelector<HTMLSelectElement>(`[aria-label="${label}"]`)!;
+    menu.value = value;
+    menu.dispatchEvent(new Event('change'));
+    frame();
+  }
+  select('Focus', 'Convoy');
+  select('View', 'Staff car');
+  const car = scene.getObjectByName('lab_staff_car')!;
+  expect(car.position.toArray()).toEqual([0, 0.02, -38.5]);
+  expect(car.rotation.y).toBeCloseTo(Math.PI / 2);
+  for (const action of ['blast', 'reset']) {
+    document.querySelector<HTMLButtonElement>(`[data-${action}]`)!.click();
+    frame();
+    expect(car.position.toArray()).toEqual([0, 0.02, -38.5]);
+    expect(car.visible).toBe(true);
+  }
+  select('Focus', 'Rail yard');
+  expect(scene.getObjectByName('keeper_display')).toBeUndefined();
+  select('View', 'Piave track');
+  for (const name of ['piave_sample', 'segunda_sample']) {
+    const track = scene.getObjectByName(name)!;
+    expect(track.rotation.y).toBeCloseTo(Math.PI / 2);
+    expect(new T.Box3().setFromObject(track).getSize(new T.Vector3()).x).toBeCloseTo(15);
+  }
+  select('View', 'Bend pair');
+  const pair = scene.getObjectByName('segunda_sample')!.children[1] as T.InstancedMesh;
+  expect(pair.count).toBe(2);
+  expect(pair.instanceMatrix.array[16 + 12]! - pair.instanceMatrix.array[12]!).toBe(15);
+  select('View', 'Sluice and keeper');
+  const lock = scene.getObjectByName('keeper_display')!;
+  expect(camera.position.x).toBeGreaterThan(lock.getWorldPosition(new T.Vector3()).x);
+  expect(lock.getObjectByName('keeper_proxy')!.visible).toBe(true);
+  const calls = load.mock.calls.filter(([id]) => id === 'segunda-house');
+  expect(calls).toHaveLength(1);
+  expect(calls[0]![1]).toEqual([{ pos: { x: -36, y: 0.18, z: 0 }, rotY: 1.5 * Math.PI,
+    scale: { x: 2.1, y: 2, z: 16 / 7.25 } }]);
+  select('View', 'Stock');
+  expect(lock.parent!.visible).toBe(false);
+  select('View', 'Wheel');
+  document.querySelector<HTMLButtonElement>('[data-reset]')!.click();
+  frame();
+  expect(lock.parent!.visible).toBe(true);
+  expect(scene.getObjectsByProperty('name', 'keeper_display')).toHaveLength(1);
+});
+
+it('reconnects a trainer after the 30 second startup limit without issuing another request', async () => {
+  const frame = setup();
+  const trainer = await loadTrainer();
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  const requests = vi.spyOn(AssetLoader.prototype, 'loadAssetOrProxy').mockImplementation(async id => {
+    if (id !== 'cadet_trainer') return asset(id);
+    await hold;
+    return { source: 'glb', object: trainer };
+  });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const opening = startLab();
+    await vi.advanceTimersByTimeAsync(30001);
+    await opening;
+  } finally {
+    vi.useRealTimers();
+  }
+  frame();
+  const scene: T.Scene = render.mock.calls[0]![0];
+  expect(document.querySelector('footer b')?.textContent).toBe('Missing cadet_trainer');
+  const aircraft = document.querySelector<HTMLSelectElement>('[aria-label="Aircraft"]')!;
+  aircraft.selectedIndex = 2;
+  aircraft.dispatchEvent(new Event('change'));
+  const fly = document.querySelector<HTMLButtonElement>('[data-fly]')!;
+  expect(fly.disabled).toBe(true);
+  document.querySelector<HTMLButtonElement>('[data-reset]')!.click();
+  release();
+  await vi.waitFor(() => expect(scene.children.filter(g => g.children[0]?.name === 'cadet_trainer')).toHaveLength(2));
+  frame();
+  expect(requests.mock.calls.filter(([id]) => id === 'cadet_trainer')).toHaveLength(1);
+  expect(fly.disabled).toBe(false);
+  expect(document.body.textContent).not.toContain('Cadet · missing');
+  expect(document.body.textContent).toContain('Cadet · fixed');
+});
+
+it('repairs only failed Lab slots without resetting damage or the selected depot state', async () => {
+  const frame = setup();
+  const world = labSim.createLab();
+  const range = world.find(e => e.name === 'Gunnery')!;
+  range.rate = 0;
+  range.state.combat.flaks[0]!.destroyed = true;
+  vi.spyOn(labSim, 'createLab').mockReturnValue(world);
+  let blocked = true;
+  const requests = vi.spyOn(AssetLoader.prototype, 'loadAssetOrProxy').mockImplementation(async id => {
+    if (blocked && ['flak88', 'ruin', 'p47', 'barrel01'].includes(id)) throw new Error('offline');
+    return asset(id);
+  });
+  await startLab();
+  const depot = document.querySelector<HTMLSelectElement>('[aria-label="Depot state"]')!;
+  depot.value = 'Ruin';
+  await vi.waitFor(() => expect(document.body.textContent).toContain('Flak 88 · proxy'));
+  frame();
+  const scene: T.Scene = render.mock.calls[0]![0];
+  const gun = scene.children.find(g => g.position.x === range.x + 32 && g.position.y > 8)!;
+  const details = document.querySelector('[data-assets]')!;
+  expect(details.textContent).toContain('barrel01');
+  expect(document.body.textContent).toContain('Ruin · proxy');
+  expect(scene.getObjectsByProperty('name', 'p47_proxy')).toHaveLength(12);
+  requests.mockClear();
+  blocked = false;
+  const retry = document.querySelector<HTMLButtonElement>('[data-retry]')!;
+  retry.click();
+  retry.click();
+  await vi.waitFor(() => expect(gun.children.map(n => n.name)).toEqual(['flak88']));
+  frame();
+  expect(gun.visible).toBe(false);
+  expect(depot.value).toBe('Ruin');
+  expect(document.body.textContent).not.toContain('Ruin · proxy');
+  expect(scene.getObjectsByProperty('name', 'p47_proxy')).toHaveLength(0);
+  expect(scene.getObjectsByProperty('name', 'p47')).toHaveLength(12);
+  expect(details.textContent).toBe('');
+  expect(requests.mock.calls.map(([id]) => id).sort()).toEqual(['barrel01', 'barrel01', 'flak88', 'flak88', 'p47', 'ruin']);
+});
+
+it('waits for complete groups and recovers missing effects, partial sites and empty model roots', async () => {
+  const frame = setup();
+  const world = labSim.createLab();
+  world.find(e => e.name === 'Effects')!.rate = 0;
+  vi.spyOn(labSim, 'createLab').mockReturnValue(world);
+  let unblock!: () => void;
+  const held = new Promise<void>(resolve => { unblock = resolve; });
+  let blocked = true, shed = 0;
+  vi.spyOn(AssetLoader.prototype, 'loadAssetOrProxy').mockImplementation(async id => {
+    if (blocked && id === 'bay') await held;
+    if (blocked && id === 'boxes01') return { source: 'glb', object: new T.Group() };
+    if (blocked && (['barrel01', 'hangar01', 'piave-flak-tower'].includes(id) ||
+      (id === 'winter-outbuilding' && ++shed === 2))) throw new Error('offline');
+    return asset(id);
+  });
+  await startLab();
+  frame();
+  const labels = () => [...document.querySelectorAll('.lab-tag')].map(tag => tag.textContent);
+  await vi.waitFor(() => {
+    frame();
+    expect(labels()).toEqual(expect.arrayContaining(['Bay · loading', 'Sheds · partial', 'Flak · partial',
+      'Fire · missing', 'Smoke · missing']));
+  });
+  const particles = (render.mock.calls[0]![0] as T.Scene).children.find(
+    g => g instanceof T.InstancedMesh && g.instanceMatrix.count === 1600) as T.InstancedMesh;
+  const effects = () => Array.from({ length: particles.count }, (_, i) => {
+    const m = new T.Matrix4();
+    particles.getMatrixAt(i, m);
+    return new T.Vector3().setFromMatrixPosition(m);
+  }).filter(p => p.x > 57 && p.x < 70 && Math.abs(p.z + 16) < 1 && p.y === 1);
+  expect(effects()).toHaveLength(0);
+  unblock();
+  await vi.waitFor(() => {
+    frame();
+    expect(labels()).toContain('Bay · partial');
+  });
+  blocked = false;
+  document.querySelector<HTMLButtonElement>('[data-retry]')!.click();
+  await vi.waitFor(() => {
+    frame();
+    expect(labels()).toEqual(expect.arrayContaining(['Bay', 'Sheds', 'Flak', 'Fire', 'Smoke']));
+    expect(effects()).toHaveLength(2);
+    expect(document.querySelector('[data-assets]')!.textContent).toBe('');
+  });
 });

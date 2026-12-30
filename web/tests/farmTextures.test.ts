@@ -3,17 +3,21 @@ import * as T from 'three';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { afterEach, expect, it, vi } from 'vitest';
+import { createMissionSession } from '../src/mission/session.ts';
 import { PoValleyWorldScene } from '../src/world/worldScene.ts';
+import { createPiaveRiverAndBridge } from '../src/world/piave.ts';
 import { SegundaSession } from '../src/mission/segundaSession.ts';
 import { shadeDecemberAsset } from '../src/world/segundaHorizon.ts';
 import { bakeWinterShadows, createWinterMask } from '../src/world/segundaShadows.ts';
-import { createPiaveRiverAndBridge } from '../src/world/piave.ts';
+import { buildSegundaEnvironment } from '../src/world/segundaWorld.ts';
+import { finishBuild } from '../src/world/worldBuild.ts';
 import { createSegundaLandscape } from '../src/world/segundaLandscape.ts';
 import { createCombatState, resetCombatState } from '../src/combat/targets.ts';
 import { buildWorldRenderState, createInitialGameState } from '../src/core/state.ts';
 import { CombatVisuals } from '../src/world/combatVisuals.ts';
 import { PROLOGUE_LAYOUT } from '../src/world/theatreHeights.ts';
 import { createPrologueWorld, createMunitionsHangar } from '../src/world/prologueWorld.ts';
+import { createP47 } from '../src/world/p47.ts';
 import { createPisa } from '../src/world/segundaPisa.ts';
 import { createAirfieldStructures } from '../src/world/airfieldProps.ts';
 import { createSuffolkWorld } from '../src/world/suffolkWorld.ts';
@@ -74,7 +78,7 @@ it.each([true, false])('shares farm maps across a cold shed, batches and Gym clo
   expect(dispose).toHaveBeenCalledTimes(3);
 });
 
-it.each(['winter-outbuilding', 'tower'])('keeps the proxy on a failed %s image and retries only the missing map', async id => {
+it.each([...ids, 'tower'])('keeps the proxy on a failed %s image and retries only the missing map', async id => {
   const { loader, images } = sceneryLoader(true);
   vi.spyOn(console, 'error').mockImplementation(() => {});
   images.mockImplementationOnce((_, _load, _progress, fail) => {
@@ -86,6 +90,46 @@ it.each(['winter-outbuilding', 'tower'])('keeps the proxy on a failed %s image a
   expect((await load()).source).toBe('glb');
   expect(images).toHaveBeenCalledTimes(4);
   loader.dispose();
+});
+
+it('launches Segunda with both gun mounts while the Piave farm image is still pending', async () => {
+  const { loader, images } = sceneryLoader(true, [...ids, 'segunda-open-wagon', 'segunda-light-gun']);
+  const image = images.getMockImplementation()!;
+  let release!: () => void;
+  images.mockImplementation((url, ready, progress, fail) => {
+    const texture = new T.Texture();
+    if (url.startsWith('blob:')) ready?.(texture);
+    else if (url.endsWith('winter-farm-clay.png')) release = () => image(url, ready, progress, fail);
+    else return image(url, ready, progress, fail);
+    return texture;
+  });
+  const world = new PoValleyWorldScene(loader);
+  await vi.waitFor(() => expect(release).toBeDefined());
+  world.setTheatre('segunda');
+  const session = createMissionSession(createInitialGameState(), {
+    getSegundaLaunchStatus: () => world.segundaDefenseStatus,
+  });
+  session.newGame('segunda');
+  try {
+    expect(world.segundaDefenseStatus).toBe('loading');
+    session.launchMission();
+    expect(session.state.mission.screen).toBe('briefing');
+    await vi.waitFor(() => expect(world.segundaDefenseStatus).toBe('ready'));
+    expect(world.segundaDefensesReady).toBe(true);
+    session.launchMission();
+    expect(session.state.mission.screen).toBe('mission');
+    expect(session.segunda.defenses?.wagon.disabled).toBe(false);
+    expect(session.segunda.defenses?.crossing.disabled).toBe(false);
+    for (const id of ids) expect(world.scene.getObjectByName(id.replace('winter-', 'winter_'))).toBeUndefined();
+  } finally {
+    release();
+    await vi.waitFor(() => {
+      for (const id of ids) expect(world.scene.getObjectByName(id.replace('winter-', 'winter_'))).toBeDefined();
+    });
+    loader.dispose();
+  }
+  expect(images.mock.calls.filter(([url]) => url.includes('winter-farm-'))).toHaveLength(3);
+  expect(world.segundaDefensesReady).toBe(true);
 });
 
 it('shares three mipmapped field maps across six models and confines target paint to Suzzara', async () => {
@@ -392,6 +436,54 @@ it('finishes late winter shadows across visible draws with the original cargo an
   loader.dispose();
 });
 
+it('culls a retried winter outbuilding on turn-away without changing cargo sight boxes', async () => {
+  const { loader } = sceneryLoader(true, ['winter-outbuilding']);
+  const load = vi.mocked(GLTFLoader.prototype.loadAsync);
+  load.mockRejectedValueOnce(new Error('offline'));
+  const { landscape, pisa, obstacles, updates } = finishBuild(buildSegundaEnvironment(loader));
+  const initial = updates.length;
+  await vi.waitFor(() => expect(updates.length).toBeGreaterThan(initial));
+  const mesh = (name: string) => landscape.getObjectByName('winter_' + name) as T.InstancedMesh;
+  expect(load).toHaveBeenCalledOnce();
+  expect(mesh('outbuilding')).toBeUndefined();
+  expect(mesh('sheds').visible).toBe(true);
+  for (const name of ['sheds', 'masonry', 'route_sight']) {
+    const proxy = mesh(name);
+    const matrix = new T.Matrix4();
+    proxy.getMatrixAt(0, matrix);
+    const box = proxy.geometry.boundingBox!.clone().applyMatrix4(matrix);
+    expect(obstacles.some(candidate => candidate.equals(box))).toBe(true);
+  }
+  const sight = obstacles.map(box => box.clone());
+  loader.retryFailed();
+  await vi.waitFor(() => expect(mesh('outbuilding')).toBeDefined());
+  expect(load).toHaveBeenCalledTimes(2);
+  expect(mesh('sheds').visible).toBe(false);
+  expect(mesh('masonry').visible).toBe(false);
+  expect(pisa.getObjectByName('pisa_village')!.visible).toBe(false);
+
+  const camera = new T.OrthographicCamera(-5000, 5000, 5000, -5000, 1, 10000);
+  camera.position.y = 5000;
+  function draw(pitch: number) {
+    camera.rotation.x = pitch;
+    camera.updateMatrixWorld();
+    const view = new T.Frustum().setFromProjectionMatrix(
+      new T.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    for (const update of updates) update(view, null, camera.position);
+  }
+  draw(-Math.PI / 2);
+  const count = mesh('outbuilding').count;
+  expect(count).toBeGreaterThan(0);
+  draw(Math.PI / 2);
+  expect(mesh('outbuilding').count).toBe(0);
+  draw(-Math.PI / 2);
+  expect(mesh('outbuilding').count).toBe(count);
+  expect(obstacles.length).toBe(sight.length);
+  expect(obstacles.every((box, i) => box.equals(sight[i]!))).toBe(true);
+  landscape.dispose();
+  loader.dispose();
+});
+
 it('keeps all Italian house proxies and cargo obstacles when a shared map is missing', async () => {
   const { loader, images } = sceneryLoader(true, houses);
   vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -414,6 +506,18 @@ it('keeps all Italian house proxies and cargo obstacles when a shared map is mis
     expect(ready.mock.calls[0]![1]).toContain(proxy);
   }
   expect(images).toHaveBeenCalledTimes(3);
+  world.retryAssets();
+  world.retryAssets();
+  await vi.waitFor(() => {
+    for (const id of houses) expect(winter.getObjectsByProperty('name', 'winter_' + id)).toHaveLength(1);
+    for (const name of batches) expect(world.scene.getObjectsByProperty('name', name)).toHaveLength(1);
+  });
+  const all = new T.Frustum();
+  all.planes.forEach(plane => plane.constant = 10000);
+  for (const update of ready.mock.calls[0]![0]) update(all, null, new T.Vector3(0, 1000, 0));
+  const counts = houses.map(id => (winter.getObjectByName('winter_' + id) as T.InstancedMesh).count);
+  expect(counts.reduce((sum, count) => sum + count)).toBe(63);
+  expect(images).toHaveBeenCalledTimes(4);
   loader.dispose();
 });
 
@@ -720,6 +824,18 @@ it.each([
   frame.simTimeSec += 0.021;
   sync();
   expect(flash.count).toBe(0);
+  load.mockImplementation(parse);
+  loader.retryFailed();
+  loader.retryFailed();
+  await vi.waitFor(() => {
+    expect([gun.name, tower.name, casemate.name]).toEqual(['flak88', 'piave-flak-tower', 'piave-flak-casemate']);
+    expect(yard.group.getObjectsByProperty('name', 'prologue_suzzara-flak-pit')).toHaveLength(1);
+    expect(yard.group.getObjectByName(west.id + '_wrecked')!.getObjectByName('suzzara-flak-wreck')).toBeDefined();
+  });
+  expect(matrix(gun, 0).determinant()).toBe(0);
+  expect(yard.group.getObjectByName(west.id + '_intact')!.visible).toBe(false);
+  expect(yard.group.getObjectByName(west.id + '_wrecked')!.visible).toBe(true);
+  expect(load).toHaveBeenCalledTimes(flak.length + failed.length);
   resetCombatState(combat);
   yard.resetBlast();
   sync();
@@ -801,5 +917,83 @@ it.each([true, false])('keeps damaged spans aligned through a failed map, retry 
     check(failed, mask, false);
     check(failed, 0, false);
   });
+  check(failed, 7, false);
+  loader.retryFailed();
+  loader.retryFailed();
+  await vi.waitFor(() => expect(failed.getObjectByName('piave_bridge_spans')).toBeDefined());
+  expect(failed.getObjectsByProperty('name', 'piave_bridge_spans')).toHaveLength(1);
+  expect((failed.getObjectByName('piave_sunken_spans') as T.InstancedMesh).count).toBe(4);
+  check(failed, 7, true);
+  expect(images).toHaveBeenCalledTimes(4);
+  loader.dispose();
+});
+
+it('recovers both mounted P-47s after a bad manifest and a swallowed embedded image error', async () => {
+  const { loader, images } = sceneryLoader(false);
+  vi.mocked(loader.loadManifest).mockRestore();
+  const manifest = JSON.parse(readFileSync('public/assets/manifest.json', 'utf8'));
+  const fetch = vi.fn().mockResolvedValueOnce(Response.json({ assets: [] })).mockResolvedValue(Response.json(manifest));
+  vi.stubGlobal('fetch', fetch);
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  let blocked = true;
+  images.mockImplementation((url, ready, _, fail) => {
+    expect(url.startsWith('blob:')).toBe(true);
+    const texture = new T.Texture();
+    if (blocked) fail?.(new Error('decode'));
+    else ready?.(texture);
+    return texture;
+  });
+  const planes = [createP47(loader), createP47(loader)];
+  await vi.waitFor(() => expect(loader.failures.size).toBe(2));
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(images).not.toHaveBeenCalled();
+  loader.retryFailed();
+  await vi.waitFor(() => expect(loader.failures.size).toBe(2));
+  expect(images).toHaveBeenCalled();
+  expect(planes.every(p => p.getObjectByName('p47_proxy'))).toBe(true);
+  blocked = false;
+  loader.retryFailed();
+  loader.retryFailed();
+  await vi.waitFor(() => expect(planes.every(p => !p.getObjectByName('p47_proxy'))).toBe(true));
+  for (const plane of planes) {
+    expect(plane.children).toHaveLength(1);
+    expect(plane.getObjectByName('p47_proxy')).toBeUndefined();
+    const paint = (plane.getObjectByName('fuselage') as T.Mesh).material as T.MeshStandardMaterial;
+    expect(paint.map && paint.roughnessMap && paint.metalnessMap).toBeTruthy();
+    expect(paint.normalMap).toBeNull();
+  }
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(GLTFLoader.prototype.loadAsync).toHaveBeenCalledTimes(2);
+  loader.dispose();
+});
+
+it('repairs December defenses on reset with one wagon and three cargo guns', async () => {
+  const { loader, images } = sceneryLoader(false, ['segunda-open-wagon', 'segunda-light-gun']);
+  images.mockImplementation((_, ready) => {
+    const texture = new T.Texture();
+    ready?.(texture);
+    return texture;
+  });
+  const load = vi.mocked(GLTFLoader.prototype.loadAsync);
+  const parse = load.getMockImplementation()!;
+  let blocked = true;
+  load.mockImplementation(async function (this: GLTFLoader, url) {
+    if (blocked && url.endsWith('light-gun.glb')) throw new Error('offline');
+    return parse.call(this, url);
+  });
+  const world = new PoValleyWorldScene(loader);
+  world.setTheatre('segunda');
+  await vi.waitFor(() => expect(world.segundaDefenseStatus).toBe('failed'));
+  blocked = false;
+  world.resetSegunda();
+  world.retryAssets();
+  expect(world.segundaDefenseStatus).toBe('loading');
+  await vi.waitFor(() => expect(world.segundaDefenseStatus).toBe('ready'));
+  world.resetSegunda();
+  expect(world.scene.getObjectsByProperty('name', 'GunSocket')).toHaveLength(2);
+  for (const z of [-4, 0, 4]) expect(world.scene.getObjectsByProperty('name', 'segunda_cargo_' + z)).toHaveLength(1);
+  expect(load.mock.calls.map(([url]) => url.split('/').pop())).toEqual([
+    'segunda-open-wagon.glb', 'segunda-light-gun.glb', 'segunda-light-gun.glb',
+  ]);
   loader.dispose();
 });

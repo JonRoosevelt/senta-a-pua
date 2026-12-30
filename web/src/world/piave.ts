@@ -59,6 +59,7 @@ export function createPiaveRiverAndBridge(
   group.add(bridge, railway);
 
   return Object.assign(group, {
+    posts: railway.posts,
     syncBridge(combat: CombatState) {
       const mask = combat.pillars.reduce((bits, p) => p.destroyed ? bits | (1 << p.index) : bits, 0);
       if (mask === state) return down;
