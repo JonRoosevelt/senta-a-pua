@@ -341,8 +341,8 @@ export function createAirfieldStructures(
     staticParts.push(colorGeometry(rock, 0x6b6958));
   }
 
-  // Merge single Brazilian National Flag pole beside the Piave control tower (+0 DC for pole).
-  staticParts.push(...buildFlagpoleParts(27.5, 0, -626));
+  const flag = { x: 26, groundY: 0, z: -626 };
+  staticParts.push(...buildFlagpoleParts(flag.x, flag.groundY, flag.z));
 
   const staticMerged = mergeGeometries(staticParts, false);
   for (const p of staticParts) p.dispose();
@@ -370,9 +370,7 @@ export function createAirfieldStructures(
 
   group.add(
     createWavingFlagMesh({
-      x: 27.5,
-      groundY: 0,
-      z: -626,
+      ...flag,
       flag: 'brazil_1944',
       yaw: 0.35,
       name: 'piave_airfield_flag_brazil',

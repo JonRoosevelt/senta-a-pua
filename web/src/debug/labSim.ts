@@ -38,6 +38,8 @@ const cells = [
   ['Turn', 550, 0, 68, 9, 'Flight model · bank coupling'],
   ['Collision', 670, 0, 56, 4, 'Flight model · ground impact'],
   ['Airfield', -460, 0, 53, 0, 'Hangars · control tower'],
+  ['Pisa tower', -1250, -350, 130, 0, 'Red approach landmark · full height'],
+  ['Suzzara depot', -1250, 0, 55, 0, 'Intact bay · ruined hangar · effects'],
   ['Village', -570, 0, 52, 0, 'Churches · village building'],
   ['Farm', -680, 0, 53, 0, 'Winter farm · sheds · poplars'],
   ['Defenses', -790, 0, 42, 0, 'Depot · bunker · anti-aircraft guns'],

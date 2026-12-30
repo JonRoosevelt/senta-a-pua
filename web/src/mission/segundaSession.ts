@@ -34,7 +34,7 @@ import { usableRounds } from '../combat/ordnance.ts';
 import type { SegundaRetry } from '../save/saveSchema.ts';
 import { MISSION_ID_SEGUNDA } from './catalog.ts';
 import { alignedWithRunway, runwayReturnTask, stepRunwayReturn, type RunwayReturnPhase } from './runwayReturn.ts';
-import { PISA_BASE, PISA_CIRCUIT, PISA_CLIMB_AGL, PISA_FINAL, PISA_RUNWAY, PISA_TAKEOFF } from './segundaRunway.ts';
+import { PISA_BASE, PISA_CIRCUIT, PISA_CLIMB_AGL, PISA_FINAL, PISA_RUNWAY, PISA_TAKEOFF, PISA_TOWER_Z } from './segundaRunway.ts';
 
 export const SEGUNDA_CONFIG = {
   id: MISSION_ID_SEGUNDA,
@@ -339,7 +339,11 @@ export class SegundaSession {
     if (this.phase === 'inbound') {
       if (this.needsPullUp(player)) return 'Puxe para cima';
       if (player.pos.z < PISA_RETURN.endZ || player.pos.x > PISA_BASE.x + 200) return 'Volte ao sul da pista';
-      if (player.pos.x < PISA_BASE.x - 850) return 'Siga a leste. Torre vermelha à esquerda';
+      if (player.pos.x < PISA_BASE.x - 850) {
+        const offset = Math.round(player.pos.z - PISA_TOWER_Z);
+        const direction = offset < 0 ? 'à direita' : offset > 0 ? 'à esquerda' : 'à frente';
+        return `Siga a leste. Torre vermelha ${direction}`;
+      }
       if (player.pos.x < PISA_BASE.x - 200 && player.altitudeAgl > 75) return 'Pista à esquerda. Desça até 65 m';
       if (player.pos.x < PISA_BASE.x - 200) return Math.round(hudSpeedMph(player.speed)) > 300
         ? 'Reduza para 300 MPH' : 'Mantenha cerca de 300 MPH';

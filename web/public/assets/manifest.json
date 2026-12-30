@@ -92,6 +92,9 @@
         0
       ]
     },
+    "pisa-tower": { "url": "./assets/pisa-tower.glb" },
+    "bay": { "url": "./assets/bay.glb" },
+    "ruin": { "url": "./assets/ruin.glb" },
     "hangar01": {
       "url": "./assets/hangar01.glb",
       "scale": [

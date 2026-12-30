@@ -120,6 +120,8 @@ it('waits for the trainer and renders four aircraft together before revealing th
   const counts = {
     Structures: 4,
     Airfield: 3,
+    'Pisa tower': 1,
+    'Suzzara depot': 1,
     Village: 3,
     Farm: 6,
     Defenses: 4,
@@ -131,6 +133,45 @@ it('waits for the trainer and renders four aircraft together before revealing th
     focus.dispatchEvent(new Event('change'));
     frame();
     expect(tags(), name).toHaveLength(count);
+    const view = document.querySelector<HTMLSelectElement>('[aria-label="View"]')!;
+    const depot = document.querySelector<HTMLSelectElement>('[aria-label="Depot state"]')!;
+    const camera: T.PerspectiveCamera = render.mock.calls.at(-1)![1];
+    if (name === 'Pisa tower') {
+      const tower = scene.getObjectByName('pisa-tower')!;
+      expect(tags()).toEqual(['Pisa tower']);
+      expect(new T.Box3().setFromObject(tower).max.y).toBe(56);
+      view.value = 'West';
+      view.dispatchEvent(new Event('change'));
+      frame();
+      expect(camera.position.x).toBeLessThan(tower.parent!.position.x);
+      expect(camera.position.z).toBe(tower.parent!.position.z);
+      expect(tags()).toEqual(['Pisa tower']);
+    }
+    if (name === 'Suzzara depot') {
+      const bay = scene.getObjectByName('bay')!.parent!;
+      const ruin = scene.getObjectByName('ruin')!.parent!;
+      expect(bay.children.map(node => node.name).sort()).toEqual(['bay', 'hangar01']);
+      expect(ruin.children).toHaveLength(2);
+      const ember = ruin.children.find(node => node instanceof T.Mesh && node.geometry instanceof T.CircleGeometry)!;
+      for (const angle of ['+Z', '−Z', 'Top']) {
+        view.value = angle;
+        view.dispatchEvent(new Event('change'));
+        frame();
+        const eye = camera.position.clone();
+        for (const state of ['Ruin', 'Embers', 'Smoke', 'Both', 'Intact']) {
+          depot.value = state;
+          frame();
+          expect(camera.position).toEqual(eye);
+          expect(bay.visible).toBe(state === 'Intact');
+          expect(ruin.visible).toBe(!bay.visible);
+          expect(ember.visible).toBe(state === 'Embers' || state === 'Both');
+        }
+      }
+      depot.value = 'Both';
+      document.querySelector<HTMLButtonElement>('[data-reset]')!.click();
+      frame();
+      expect(bay.visible).toBe(true);
+    }
     if (name === 'Farm') {
       expect(tags()).toEqual(['Winter farm', 'Sheds', 'Poplars', 'Oak', 'Willow', 'Rushes']);
       const bounds = [new T.Box3().setFromObject(scene.getObjectByName('winter-poplar')!)];

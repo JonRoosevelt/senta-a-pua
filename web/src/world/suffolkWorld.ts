@@ -6,7 +6,7 @@ import { landscapeBatch } from './landscape.ts';
 import * as THREE from 'three';
 import { applyRunwayPaint, type MarkingRect } from './runwayPaint.ts';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import type { AssetLoader, InstancedAssetTransform } from '../render/assetLoader.ts';
+import { retireFallbackObject, type AssetLoader, type InstancedAssetTransform } from '../render/assetLoader.ts';
 import { createFlagpolesGroup, createSentaAPuaPlaque } from './airfieldFlags.ts';
 import {
   SUFFOLK_LAYOUT, shoreX, sampleSuffolkHeight, suffolkRangeEdge, suffolkFarmhouses, suffolkFarmDistance,
@@ -1100,32 +1100,27 @@ export function createSuffolkWorld(assetLoader?: AssetLoader): SuffolkWorld {
     { pos: { x: -68, y: 0, z: -282 }, rotY: -0.35 },
   ];
 
-  // Instant procedural fallback for hangars & tower until GLBs load.
+  const towerFallback = new THREE.Mesh(
+    new THREE.BoxGeometry(6.2, 14.8, 6.2),
+    new THREE.MeshStandardMaterial({ color: 0x9c988e, roughness: 0.9, metalness: 0.04 }),
+  );
+  towerFallback.name = 'suffolk_tower_fallback';
+  towerFallback.position.set(towerX, 7.4, towerZ);
   const fbParts: THREE.BufferGeometry[] = [];
   for (const h of hangar2Transforms) {
     const scale = typeof h.scale === 'number' ? h.scale : 1;
     pushColoredBox(fbParts, 18 * scale, 5.4 * scale, 9.6 * scale, h.pos.x, 2.7 * scale, h.pos.z, 0x878379, h.rotY);
   }
-  pushColoredBox(fbParts, 6.2, 14.8, 6.2, towerX, 7.4, towerZ, 0x9c988e);
-  const fbMerged = mergeGeometries(fbParts, false);
+  const hangarFallback = new THREE.Mesh(
+    mergeGeometries(fbParts),
+    new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0.04, flatShading: true }),
+  );
   for (const p of fbParts) p.dispose();
-  const airfieldFallback = fbMerged
-    ? new THREE.Mesh(
-        fbMerged,
-        new THREE.MeshStandardMaterial({
-          vertexColors: true,
-          roughness: 0.9,
-          metalness: 0.04,
-          flatShading: true,
-        }),
-      )
-    : null;
-  if (airfieldFallback) {
-    applyValleyMist(airfieldFallback.material);
-    airfieldFallback.name = 'suffolk_airfield_fallback';
-    airfieldFallback.castShadow = true;
-    airfieldFallback.receiveShadow = true;
-    group.add(airfieldFallback);
+  hangarFallback.name = 'suffolk_hangars_fallback';
+  for (const proxy of [hangarFallback, towerFallback]) {
+    applyValleyMist(proxy.material);
+    proxy.castShadow = proxy.receiveShadow = true;
+    group.add(proxy);
   }
 
   const instancedRoot = new THREE.Group();
@@ -1185,21 +1180,24 @@ export function createSuffolkWorld(assetLoader?: AssetLoader): SuffolkWorld {
         farmFallback = null;
       });
     }
-    const hLoad = assetLoader.loadInstancedAsset('hangar02', hangar2Transforms, instancedRoot, undefined, {
+    void assetLoader.loadInstancedAsset('hangar02', hangar2Transforms, instancedRoot, undefined, {
       name: 'suffolk_hangar02',
       castShadow: true,
       receiveShadow: true,
       frustumCulled: true,
       matteClamp: true,
-      onLoaded,
+      onLoaded(mesh) {
+        retireFallbackObject(hangarFallback);
+        onLoaded(mesh);
+      },
     });
-    const tLoad = assetLoader.loadAssetOrProxy('tower', () => new THREE.Group()).then((loaded) => {
-      if (loaded.source !== 'glb') return null;
+    void assetLoader.loadAssetOrProxy('tower', () => towerFallback).then((loaded) => {
+      if (loaded.source !== 'glb') return;
+      retireFallbackObject(towerFallback);
       loaded.object.position.set(towerX, 0.027, towerZ);
       loaded.object.rotation.y = Math.PI / 2;
       applyValleyMistToObject(loaded.object);
       instancedRoot.add(loaded.object);
-      return loaded.object;
     });
     void assetLoader.loadInstancedAsset('barrel01', barrelTransforms, instancedRoot, undefined, {
       name: 'suffolk_barrel01',
@@ -1217,16 +1215,6 @@ export function createSuffolkWorld(assetLoader?: AssetLoader): SuffolkWorld {
       matteClamp: true,
       onLoaded,
     });
-    if (airfieldFallback) {
-      void Promise.all([hLoad, tLoad]).then(([hRes, tRes]) => {
-        if (hRes && tRes) {
-          airfieldFallback.visible = false;
-          airfieldFallback.parent?.remove(airfieldFallback);
-          airfieldFallback.geometry.dispose();
-          (airfieldFallback.material as THREE.Material).dispose();
-        }
-      });
-    }
   }
 
   // 6 painted canvas gunnery target panels (6 x 4 m, pitched 12 deg backward, shared CanvasTexture).

@@ -249,6 +249,28 @@ describe('Segunda first pass', () => {
     expect(session.radio?.key).toBe('clearance');
   });
 
+  it.each([
+    [-700, 'à direita'], [-685, 'à direita'], [-390, 'à frente'], [-250, 'à esquerda'], [200, 'à esquerda'],
+  ] as const)('places the red tower on the eastbound approach at Z %i', (z, direction) => {
+    const { state, session } = start();
+    session.phase = 'inbound';
+    const { player } = state;
+    aimFrom(state, { x: 2200, y: 100, z }, { x: 2650, y: 100, z });
+    expect(session.getPisaTask(player)).toBe(`Siga a leste. Torre vermelha ${direction}`);
+    player.pos.x = 2650;
+    expect(session.getPisaTask(player)).toBe('Pista à esquerda. Desça até 65 m');
+  });
+
+  it('prioritizes recovery over the Pisa landmark', () => {
+    const { state: { player }, session } = start();
+    session.phase = 'inbound';
+    player.pos = { x: 2200, y: 100, z: -1400 };
+    expect(session.getPisaTask(player)).toBe('Volte ao sul da pista');
+    player.pos.z = -685;
+    player.speed = FLIGHT_CONFIG.liftFullSpeed - 7;
+    expect(session.getPisaTask(player)).toBe('Puxe para cima');
+  });
+
   it('finishes the active regroup call before clearance across the exit gate', () => {
     const run = start();
     const { state, session, input } = run;
