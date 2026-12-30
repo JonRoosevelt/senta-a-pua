@@ -1041,6 +1041,20 @@ export class AppScreens {
     this.soundToggleEl = q<HTMLButtonElement>(pause, '[data-role="sound-toggle"]');
     this.invertToggleEl = q<HTMLButtonElement>(pause, '[data-role="invert-toggle"]');
 
+    for (const button of [this.briefingCardLaunchBtn, this.cutsceneLaunchBtn]) {
+      // A browser can send a click if the button becomes enabled before release.
+      let pressedWhileDisabled = false;
+      button.addEventListener('pointerdown', (event) => {
+        if (event.isPrimary) pressedWhileDisabled = button.disabled;
+      });
+      button.addEventListener('pointercancel', (event) => {
+        if (event.isPrimary) pressedWhileDisabled = false;
+      });
+      button.addEventListener('click', (event) => {
+        if (event.detail > 0 && pressedWhileDisabled) event.stopPropagation();
+      });
+    }
+
     this.briefingCardLaunchBtn.addEventListener('keydown', (event) => {
       if (this.chapter === 'segunda' && event.repeat && (event.code === 'Enter' || event.code === 'Space')) {
         event.preventDefault();

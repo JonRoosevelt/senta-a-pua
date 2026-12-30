@@ -206,6 +206,30 @@ describe('Sprint 2 UI: chapter briefings (briefingScript -> AppScreens DOM)', ()
     root.remove();
   });
 
+  it.each(['prologue', 'segunda'] as const)('ignores a press that started before %s was ready', chapter => {
+    const root = makeRoot();
+    const { callbacks } = makeCallbacks();
+    const screens = new AppScreens(root, callbacks);
+    const state = briefingState('prologue');
+    setChapter(state, chapter);
+    screens.sync(state, null, false, null, null, { worldPreparation: 'loading' });
+    screens.skipCutscene();
+    if (chapter === 'segunda') screens.skipCutscene();
+    const launch = root.querySelector<HTMLButtonElement>('[data-role="briefing-card"] [data-action="launch"]')!;
+    const press = () => launch.dispatchEvent(new PointerEvent('pointerdown', { isPrimary: true, bubbles: true }));
+    const release = () => launch.dispatchEvent(new MouseEvent('click', { detail: 1, bubbles: true }));
+    expect(launch.disabled).toBe(true);
+    press();
+    screens.sync(state, null, false, null, null);
+    expect(launch.disabled).toBe(false);
+    release();
+    expect(callbacks.onLaunch).not.toHaveBeenCalled();
+    press();
+    release();
+    expect(callbacks.onLaunch).toHaveBeenCalledOnce();
+    root.remove();
+  });
+
   it('plays Pisa and Ruth, then waits for a fresh launch after both spoken orders', () => {
     const root = makeRoot();
     const { callbacks, played } = makeCallbacks();

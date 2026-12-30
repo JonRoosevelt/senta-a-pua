@@ -425,4 +425,5 @@ A direção de arte do projeto segue o estilo **low-poly de alto contraste**:
 > **Web staging · Chapter entry · 2026-12-30**
 >
 > - [x] Spread scene preparation across frames during the Suzzara and Segunda Passagem briefings. Local Chrome review against `494b7fef` confirmed visible loading and retry instructions at 640 × 320 and 844 × 390. All eight simulated failures preserved the save through retry.
+> - [x] Ignore presses that start while launch is disabled. Local Chrome reproduced the issue with the web files in `f2540fb`. After the fix, all eight short taps and holds across readiness kept the same briefing open in both chapters at both sizes. Each fresh tap launched once.
 > - [ ] Check staging on physical phones. Hold a touch as launch becomes available, measure the first draw and check longer flights for intermittent pauses. One local Segunda run at 4× CPU slowdown still had a 55 ms task before launch.
