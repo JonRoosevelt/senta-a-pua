@@ -4,6 +4,9 @@ import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { afterEach, expect, it, vi } from 'vitest';
 import { PoValleyWorldScene } from '../src/world/worldScene.ts';
+import { SegundaSession } from '../src/mission/segundaSession.ts';
+import { shadeDecemberAsset } from '../src/world/segundaHorizon.ts';
+import { bakeWinterShadows, createWinterMask } from '../src/world/segundaShadows.ts';
 import { createSegundaLandscape } from '../src/world/segundaLandscape.ts';
 import { createCombatState, resetCombatState } from '../src/combat/targets.ts';
 import { buildWorldRenderState, createInitialGameState } from '../src/core/state.ts';
@@ -300,6 +303,91 @@ it.each(houses)('keeps one roof per site while %s stalls and preserves cargo bou
   updates.forEach(update => update(all, null, new T.Vector3(0, 1000, 0)));
   expect(mesh('segunda-house').count).toBe(13);
   expect(mesh('segunda-house-lod').count).toBe(50);
+  loader.dispose();
+});
+
+it('finishes late winter shadows across visible draws with the original cargo and caster matrices', async () => {
+  const { loader } = sceneryLoader(true, houses);
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  const load = vi.mocked(GLTFLoader.prototype.loadAsync);
+  const parse = load.getMockImplementation()!;
+  load.mockImplementation(async function (this: GLTFLoader, url) {
+    if (url.endsWith('segunda-house-lod.glb')) await hold;
+    return parse.call(this, url);
+  });
+  const world = new PoValleyWorldScene(loader);
+  world.setTheatre('segunda');
+  const winter = world['segundaWorld']!;
+  const session = new SegundaSession();
+  session.start(createInitialGameState(), true);
+  const camera = new T.PerspectiveCamera(50, 2, 0.1, 1);
+  const draw = () => Reflect.apply(world.scene.onBeforeRender, world.scene, [
+    { shadowMap: { enabled: false } }, world.scene, camera,
+  ]);
+  const mesh = (name: string) => winter.group.getObjectByName('winter_' + name) as T.InstancedMesh;
+  function uniforms(node: T.Mesh) {
+    const material = node.material as T.MeshStandardMaterial;
+    const shader = { ...T.ShaderLib.standard, uniforms: {} } as Parameters<typeof material.onBeforeCompile>[0];
+    material.onBeforeCompile(shader, {} as T.WebGLRenderer);
+    return shader.uniforms;
+  }
+  winter.sync(session, 1, camera.position);
+  const mask = uniforms(mesh('fields')).uWinterMask!.value as T.DataTexture;
+  const pisa = mask.image.data as Uint8Array;
+  const version = mask.version;
+  const batches = winter.sceneryBatches.length;
+  await vi.waitFor(() => expect(mesh('segunda-house')).toBeDefined());
+  expect(mesh('village').visible).toBe(true);
+  draw();
+  release();
+  await vi.waitFor(() => expect(winter.sceneryBatches.length).toBeGreaterThan(batches));
+  const near = mesh('segunda-house');
+  const far = mesh('segunda-house-lod');
+  expect(mesh('village').visible).toBe(false);
+  expect(far.visible).toBe(true);
+  expect(mask.version).toBe(version);
+  const matrix = new T.Matrix4();
+  near.getMatrixAt(0, matrix);
+  const box = near.geometry.boundingBox!.clone().applyMatrix4(matrix);
+  expect(winter['obstacles'].some(candidate => candidate.equals(box))).toBe(true);
+  const reference = createWinterMask();
+  (reference.image.data as Uint8Array).set(pisa);
+  bakeWinterShadows(reference, winter['landscape']);
+  const full = far.clone(false);
+  shadeDecemberAsset(full);
+  const expected = uniforms(full).uWinterDepth!.value as T.DataArrayTexture;
+  const depth = uniforms(far).uWinterDepth!.value as T.DataArrayTexture;
+  expect(depth.source.dataReady).toBe(false);
+
+  let tick = 0;
+  const clock = vi.spyOn(performance, 'now').mockImplementation(() => tick += 2);
+  draw();
+  expect(far.count).toBe(0);
+  expect(tick).toBeGreaterThan(0);
+  vi.stubGlobal('document', { hidden: true });
+  clock.mockClear();
+  draw();
+  expect(clock).not.toHaveBeenCalled();
+  vi.unstubAllGlobals();
+  world.setTheatre('piave');
+  draw();
+  world.setTheatre('segunda');
+  expect(world['segundaWorld']).toBe(winter);
+  clock.mockClear();
+  draw();
+  expect(clock).not.toHaveBeenCalled();
+  clock.mockRestore();
+  winter.sync(session, 1, camera.position);
+  for (let i = 0; i < 500 && mask.version === version; i++) {
+    expect(mask.image.data).toBe(pisa);
+    draw();
+  }
+  expect(mask.version).toBe(version + 1);
+  expect(depth.source.dataReady).toBe(true);
+  expect(Buffer.from(depth.image.data as Uint8Array).equals(expected.image.data as Uint8Array)).toBe(true);
+  expect(Buffer.from(mask.image.data as Uint8Array).equals(reference.image.data as Uint8Array)).toBe(true);
+  expect(winter['obstacles'].some(candidate => candidate.equals(box))).toBe(true);
   loader.dispose();
 });
 

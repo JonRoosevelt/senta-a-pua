@@ -1,4 +1,4 @@
-import { finishBuild } from './worldBuild.ts';
+import { advanceBuild, finishBuild } from './worldBuild.ts';
 import * as THREE from 'three';
 import { WEAPONS_CONFIG } from '../combat/config.ts';
 import { SEGUNDA_TRAIN, SEGUNDA_WEST_TRAIN, segundaCarPoseAt, type SegundaTrainId } from '../combat/segundaTrain.ts';
@@ -11,7 +11,7 @@ import { quatFromEulerYXZDeg, quatSlerp } from '../core/math.ts';
 import { computePropSpinRate } from '../flight/flightModel.ts';
 import { createP47 } from './p47.ts';
 import { winterFlock } from './segundaWinter.ts';
-import { bakeWinterShadows, buildWinterShadows, createWinterMask, winterGroundShadow } from './segundaShadows.ts';
+import { buildWinterShadows, createWinterMask, winterGroundShadow } from './segundaShadows.ts';
 import { buildPisa } from './segundaPisa.ts';
 import { buildSegundaLandscape, type UpdateBatch } from './segundaLandscape.ts';
 import { createEmberSparkGeometry, createSmokeBillboardGeometry, createSmokePlumeMaterial, getSoftCloudTexture } from './vfxLook.ts';
@@ -83,7 +83,6 @@ function bindGun(root: THREE.Object3D) {
 type DefenseStatus = 'unconfigured' | 'loading' | 'ready' | 'failed';
 
 function* indexProps(nodes: THREE.Object3D[], obstacles: THREE.Box3[]) {
-  obstacles.length = 0;
   const matrix = new THREE.Matrix4();
   for (const props of nodes) {
     if (!(props instanceof THREE.InstancedMesh)) continue;
@@ -100,15 +99,14 @@ function* indexProps(nodes: THREE.Object3D[], obstacles: THREE.Box3[]) {
 
 export function* buildSegundaEnvironment(loader: AssetLoader) {
   const shade = createWinterMask();
-  // Slice cached swaps only while detached. Late swaps must finish before the next culling pass.
-  let pending: Generator<void, void>[] | null = [];
-  function schedule(work: Generator<void, void>) {
-    if (pending) pending.push(work);
-    else finishBuild(work);
-  }
-  const { group: landscape, loadAssets } = yield* buildSegundaLandscape(loader, schedule);
+  const pending: Generator<void, void>[] = [];
+  const schedule = (work: Generator<void, void>) => pending.push(work);
+  const { group: landscape, loadAssets, fixedObstacles } = yield* buildSegundaLandscape(loader, schedule);
   const obstacles: THREE.Box3[] = [];
-  yield* indexProps(landscape.children, obstacles);
+  yield* indexProps(fixedObstacles, obstacles);
+  const fixedCount = obstacles.length;
+  const fixed = new Set<THREE.Object3D>(fixedObstacles);
+  yield* indexProps(landscape.children.filter(node => !fixed.has(node)), obstacles);
   const updates: UpdateBatch[] = [];
   function shadeGround(root: THREE.Group) {
     for (const mesh of root.children) {
@@ -125,19 +123,23 @@ export function* buildSegundaEnvironment(loader: AssetLoader) {
       mesh.castShadow = false;
     }
   }
-  function* install(batches: UpdateBatch[], nodes: THREE.InstancedMesh[]) {
+  loadAssets((batches, nodes) => {
+    // Cargo rays need the selected landmark bounds on the first frame with the new models.
+    obstacles.length = fixedCount;
+    finishBuild(indexProps(nodes.filter(node => !fixed.has(node)), obstacles));
     for (const batch of waiting) batch.castShadow = true;
-    yield* buildWinterShadows(shade, landscape);
-    yield* indexProps(nodes, obstacles);
+    schedule(buildWinterShadows(shade, landscape));
     updates.push(...batches);
-  }
-  loadAssets((batches, nodes) => schedule(install(batches, nodes)));
-  const pisa = yield* buildPisa(loader, updates);
-  bakeWinterShadows(shade, pisa);
+  });
+  const pisa = yield* buildPisa(loader, updates, schedule);
+  yield* buildWinterShadows(shade, pisa);
   shadeGround(pisa);
   yield;
-  for (const work of pending) yield* work;
-  pending = null;
+  while (pending.length) yield* pending.shift()!;
+  updates.push(() => {
+    if (!pending.length || !landscape.visible || (typeof document !== 'undefined' && document.hidden)) return;
+    if (advanceBuild(pending[0]!, 2)) pending.shift();
+  });
   return { landscape, pisa, obstacles, updates };
 }
 

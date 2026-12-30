@@ -438,3 +438,9 @@ A direção de arte do projeto segue o estilo **low-poly de alto contraste**:
 > - [x] Show connection advice in the briefing and debrief after 10 seconds waiting for defense assets or immediately if the download fails. If the last save failed, warn that reloading could lose progress. The menu stays available. Reopening the mission keeps the original request.
 > - [x] Check the briefing on the local build based on `4774f46`. All eight Chrome touch simulations at 844 × 390 and 640 × 320 preserved campaign data and required a fresh tap to launch.
 > - [ ] Check the debrief and a failed save in the browser. Physical phone testing and investigation of intermittent flight pauses remain open.
+
+> **Web staging · Segunda Passagem climb over Pisa · 2026-12-30**
+>
+> - [x] Spread shadow work across frames when scenery arrives during the climb. Keep the previous ground shadows visible until the new mask is ready.
+> - [x] Compare two pairs of simulated touch flights against `9d74eb8` in Chromium on a Mac. With the same delayed cottage download, the longest frame gaps during the climb fell from 52.0 to 19.4 ms and from 60.4 to 20.2 ms. The stick stayed active through both turns.
+> - [ ] Investigate the separate pause at the first flashback. The new build still showed gaps of 56.9 and 52.4 ms there. Check both transitions on a physical phone.
