@@ -1,3 +1,4 @@
+import { finishBuild } from './worldBuild.ts';
 import * as THREE from 'three';
 import type { WorldRenderState } from '../core/state.ts';
 import { computePropSpinRate } from '../flight/flightModel.ts';
@@ -28,9 +29,9 @@ import {
   SHARED_HORIZON_SUN_DIR,
   type WorldPropPlacements,
 } from './poValley.ts';
-import { createPrologueWorld, type PrologueWorld } from './prologueWorld.ts';
+import { buildPrologueWorld, type PrologueWorld } from './prologueWorld.ts';
 import { createRunwayGroup } from './runway.ts';
-import { SegundaWorld } from './segundaWorld.ts';
+import { buildSegundaEnvironment, SegundaWorld } from './segundaWorld.ts';
 import { createPaintedSky, createSkyDome, updateSkyColors, updateSkySunDirection } from './sky.ts';
 import { createSuffolkWorld, type SuffolkWorld } from './suffolkWorld.ts';
 import { THEATRE_ATMOSPHERE, type TheatreId } from './theatreHeights.ts';
@@ -263,13 +264,47 @@ export class PoValleyWorldScene {
     return this.activeTheatre;
   }
 
-  getPrologueWorld(): PrologueWorld {
-    if (!this.prologueWorld) {
-      this.prologueWorld = createPrologueWorld(this.assetLoader);
-      this.prologueWorld.group.visible = this.activeTheatre === 'prologue';
-      this.scene.add(this.prologueWorld.group);
+  prepareTheatre(theatre: TheatreId): Generator<void, void> | null {
+    if (theatre === 'prologue' && !this.prologueWorld) return this.buildPrologue();
+    if (theatre === 'segunda' && !this.segundaWorld) return this.buildSegunda();
+    return null;
+  }
+
+  *prepareShaders(renderer: THREE.WebGLRenderer, camera: THREE.Camera) {
+    const group = this.activeTheatre === 'prologue' ? this.prologueWorld?.group : this.segundaWorld?.group;
+    const meshes: THREE.Mesh[] = [];
+    group?.traverseVisible(node => {
+      if (node instanceof THREE.Mesh) meshes.push(node);
+    });
+    for (const mesh of meshes) {
+      if (!mesh.parent || !mesh.visible) continue;
+      if (mesh.material instanceof THREE.MeshStandardMaterial && mesh.material.map) {
+        renderer.initTexture(mesh.material.map);
+        yield;
+      }
+      renderer.compile(mesh, camera, this.scene);
+      yield;
     }
-    return this.prologueWorld;
+    const panorama = this.paintedSky.uniforms.panorama!.value;
+    if (this.skyDome.material === this.paintedSky && panorama) renderer.initTexture(panorama);
+  }
+
+  private *buildPrologue() {
+    this.prologueWorld = yield* buildPrologueWorld(this.assetLoader);
+    this.prologueWorld.group.visible = this.activeTheatre === 'prologue';
+    this.scene.add(this.prologueWorld.group);
+  }
+
+  private *buildSegunda() {
+    const environment = yield* buildSegundaEnvironment(this.assetLoader);
+    this.segundaWorld = new SegundaWorld(this.assetLoader, this.sunDir, environment);
+    this.segundaWorld.group.visible = this.activeTheatre === 'segunda';
+    this.scene.add(this.segundaWorld.group);
+  }
+
+  getPrologueWorld(): PrologueWorld {
+    if (!this.prologueWorld) finishBuild(this.buildPrologue());
+    return this.prologueWorld!;
   }
 
   getSuffolkWorld(): SuffolkWorld {
@@ -291,8 +326,7 @@ export class PoValleyWorldScene {
     }
 
     if (theatre === 'segunda' && !this.segundaWorld) {
-      this.segundaWorld = new SegundaWorld(this.assetLoader, this.sunDir);
-      this.scene.add(this.segundaWorld.group);
+      finishBuild(this.buildSegunda());
     }
     if (this.segundaWorld) this.segundaWorld.group.visible = theatre === 'segunda';
     this.piaveRoot.visible = theatre === 'piave';

@@ -1,3 +1,4 @@
+import { finishBuild } from './worldBuild.ts';
 import { PROLOGUE_CONFIG } from '../mission/prologueConfig.ts';
 import { createFlakGunGeometry, createTruckGeometry } from './combatVisuals.ts';
 import { applyGroundDetail } from './groundDetail.ts';
@@ -202,7 +203,7 @@ const fieldCorner = (i: number, j: number) => [
   1400 + j * 96 + 12 * Math.sin(i * 2.1 - j * 0.6),
 ] as const;
 
-function createFieldMap(rows: THREE.Matrix4[]): THREE.CanvasTexture | null {
+function* createFieldMap(rows: THREE.Matrix4[]) {
   if (typeof document === 'undefined') return null;
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = FIELD_MAP_SIZE / 2;
@@ -219,6 +220,7 @@ function createFieldMap(rows: THREE.Matrix4[]): THREE.CanvasTexture | null {
   const palette = ['#769348', '#c19e55', '#567b40', '#998749', '#88953f', '#ceaf60'];
   const fringe = seededRand(30446);
   for (let j = -33; j <= 32; j++) {
+    yield;
     for (let i = -18; i <= 17; i++) {
       ctx.save();
       ctx.beginPath();
@@ -340,6 +342,7 @@ function createFieldMap(rows: THREE.Matrix4[]): THREE.CanvasTexture | null {
   ctx.fillRect(189, 1272, 158, 16);
   ctx.fillStyle = 'rgba(74, 61, 33, 0.075)';
   for (let i = 0; i < 52000; i++) {
+    if (i % 2048 === 0) yield;
     ctx.fillRect(fleck() * 4096 - 2048, fleck() * 4096 - 648, 2 + fleck() * 6, 1 + fleck() * 3);
   }
   for (const { elements: e } of rows) {
@@ -551,7 +554,7 @@ function dressPlain(group: THREE.Group, road: readonly RoadWaypoint[], batches: 
     totalTrees: trees.length + roadsideTrees + orchardTrees + poplars.length + bankTrees } };
 }
 
-function createPrologueTerrain(rows: THREE.Matrix4[]): THREE.Mesh {
+function* createPrologueTerrain(rows: THREE.Matrix4[]) {
   // Keep the flight grid intact. Coarse outer rows carry the plain past the fog limit.
   const half = PROLOGUE_TERRAIN_SEGMENTS / 2;
   const segments = PROLOGUE_TERRAIN_SEGMENTS + 16;
@@ -568,6 +571,7 @@ function createPrologueTerrain(rows: THREE.Matrix4[]): THREE.Mesh {
   const tmp = new THREE.Color();
 
   for (let i = 0; i < pos.count; i += 1) {
+    if (i % 4096 === 0) yield;
     const x = coord(i % (segments + 1) - segments / 2);
     const dz = coord(Math.floor(i / (segments + 1)) - segments / 2);
     const z = dz + PROLOGUE_TERRAIN_Z_OFFSET;
@@ -584,12 +588,13 @@ function createPrologueTerrain(rows: THREE.Matrix4[]): THREE.Mesh {
     tmp.toArray(colors, i * 3);
   }
 
+  yield;
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geo.computeVertexNormals();
 
   const mat = new THREE.MeshStandardMaterial({
     vertexColors: true,
-    map: createFieldMap(rows),
+    map: yield* createFieldMap(rows),
     roughness: 0.94,
     metalness: 0.0,
     flatShading: true,
@@ -1032,12 +1037,18 @@ export function createMunitionsHangar(x: number, z: number, load: (id: string) =
 }
 
 export function createPrologueWorld(assetLoader?: AssetLoader): PrologueWorld {
+  return finishBuild(buildPrologueWorld(assetLoader));
+}
+
+export function* buildPrologueWorld(assetLoader?: AssetLoader): Generator<void, PrologueWorld> {
   const group = new THREE.Group();
   const sceneryBatches: PrologueWorld['sceneryBatches'] = [];
   group.name = 'prologue_world';
 
   const { mesh: roadMesh, segmentCount: roadSegments, counts, trees } = buildPrologueRoadNetwork(group, sceneryBatches);
-  const terrainMesh = createPrologueTerrain(trees);
+  yield;
+  const terrainMesh = yield* createPrologueTerrain(trees);
+  yield;
   group.add(terrainMesh, roadMesh, createFieldBanks());
 
   const crates: InstancedAssetTransform[] = [];
