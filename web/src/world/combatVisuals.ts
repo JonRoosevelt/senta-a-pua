@@ -98,7 +98,18 @@ const BALLISTIC_EMBER_SLOTS = 80;
 const EXPLOSION_RESIDUE_SLOTS = 8;
 const EXPLOSION_RESIDUE_MAX_PUFFS = 16;
 const TRAIN_HIDE_Z = 5800;
-export const FLAK_TOWER_DECK_Y = 8.4;
+const FLAK_TOWER_DECK_Y = 8.4;
+export const FLAK_PLANK_Y = 8.393;
+export const CASEMATE_OFFSET = new THREE.Vector3(8.4, 0, 3.2);
+const FLAK_MUZZLE = new THREE.Vector3(-2.428, 3.18, 0);
+const flakSites = TARGETS_CONFIG.flakPositions.map(({ pos }, i) => {
+  const tower = new THREE.Matrix4().makeRotationY(i === 0 ? 0.25 : -0.35).setPosition(pos.x, pos.y, pos.z);
+  const casemate = tower.clone().multiply(new THREE.Matrix4().setPosition(CASEMATE_OFFSET));
+  const proxy = tower.clone().setPosition(pos.x, pos.y + FLAK_PLANK_Y, pos.z);
+  const gun = tower.clone().multiply(new THREE.Matrix4().makeRotationY(-Math.PI / 2))
+    .scale(new THREE.Vector3(1.4, 1.4, 1.4)).setPosition(pos.x, pos.y + FLAK_TOWER_DECK_Y, pos.z);
+  return { tower, casemate, proxy, gun };
+});
 const GERMAN_DEPOT_POS = { x: 560, y: 1.5, z: 2980 } as const;
 const CONTRAIL_CAPACITY = VFX_CAPACITIES.contrails;
 const CONTRAIL_LIFE_SEC = 0.75;
@@ -425,9 +436,7 @@ export function createTruckGeometry(): THREE.BufferGeometry {
   return mergeColored(parts);
 }
 
-export function createFlakBunkerGeometry(): THREE.BufferGeometry {
-  // 2-story elevated concrete/timber Flak 88 tower (8.4 m deck, Panels 3-4 of master storyboard)
-  // paired with a low concrete Regelbau casemate (#78756E) + sandbag parapet (#B8A37E).
+export function createFlakTowerGeometry(): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
   const concrete = 0x78756e;
   const concreteLight = 0x8a867e;
@@ -460,13 +469,12 @@ export function createFlakBunkerGeometry(): THREE.BufferGeometry {
   sideSlitT.translate(3.55, 3.6, 0);
   parts.push(coloredPart(sideSlitT, slit));
 
-  // Upper concrete collar + cantilevered gun deck slab (top at y = FLAK_TOWER_DECK_Y = 8.4 m)
   const upperStory = new THREE.BoxGeometry(7.2, 1.6, 7.2);
   upperStory.translate(0, 7.0, 0);
   parts.push(coloredPart(upperStory, concreteLight));
 
   const deckSlab = new THREE.BoxGeometry(8.4, 0.65, 8.4);
-  deckSlab.translate(0, 8.1, 0);
+  deckSlab.translate(0, FLAK_PLANK_Y - 0.325, 0);
   parts.push(coloredPart(deckSlab, timber));
 
   // Timber & sandbag parapet ring around the elevated gun deck (y = 8.4 .. 9.6 m)
@@ -482,18 +490,20 @@ export function createFlakBunkerGeometry(): THREE.BufferGeometry {
     parts.push(coloredPart(rail, sandbag));
   }
 
-  // Adjacent low Regelbau ammo bunker beside the tower base
-  const bx = 8.4;
-  const bz = 3.2;
+  return mergeColored(parts);
+}
+
+export function createFlakCasemateGeometry(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
   const body = new THREE.BoxGeometry(5.2, 2.7, 4.4);
-  body.translate(bx, 1.35, bz);
-  parts.push(coloredPart(body, concrete));
+  body.translate(0, 1.35, 0);
+  parts.push(coloredPart(body, 0x78756e));
   const roof = new THREE.BoxGeometry(6.0, 0.75, 5.2);
-  roof.translate(bx, 3.0, bz);
-  parts.push(coloredPart(roof, concreteLight));
+  roof.translate(0, 3.0, 0);
+  parts.push(coloredPart(roof, 0x8a867e));
   const slitGeo = new THREE.BoxGeometry(2.8, 0.65, 0.4);
-  slitGeo.translate(bx, 1.65, bz - 2.15);
-  parts.push(coloredPart(slitGeo, slit));
+  slitGeo.translate(0, 1.65, -2.15);
+  parts.push(coloredPart(slitGeo, 0x0d0e10));
 
   return mergeColored(parts);
 }
@@ -538,7 +548,8 @@ export class CombatVisuals {
   private readonly emberSparks: THREE.InstancedMesh;
   private readonly piaveEntitiesGroup = new THREE.Group();
   private readonly flakGuns: THREE.InstancedMesh;
-  private readonly flakBunkers: THREE.InstancedMesh;
+  private readonly flakTowers: THREE.InstancedMesh;
+  private readonly flakCasemates: THREE.InstancedMesh;
   private readonly trainLoco: THREE.InstancedMesh;
   private readonly trainBoxcars: THREE.InstancedMesh;
   private readonly trucks: THREE.InstancedMesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
@@ -553,7 +564,7 @@ export class CombatVisuals {
   private readonly contrails: THREE.InstancedMesh;
   private readonly contrailSegs: ContrailSeg[] = [];
   private readonly prevWingTips = new Map<string, { lx: number; ly: number; lz: number; rx: number; ry: number; rz: number; valid: boolean }>();
-  private flakGlbNodes: THREE.Object3D[] | null = null;
+  private flakGunLoaded = false;
   private stack: THREE.Object3D | null = null;
   private readonly chimney = new THREE.Vector3();
   private locoGlbNode: THREE.Group | null = null;
@@ -561,8 +572,8 @@ export class CombatVisuals {
   private readonly piers: THREE.InstancedMesh | null;
   private readonly pierBaseMatrices: THREE.Matrix4[] = [];
   private readonly pillarHidden: boolean[] = [false, false, false];
-  private readonly flakHidden: boolean[] = [];
-  private readonly flakBunkerVisible: boolean[] = [];
+  private readonly flakHidden = TARGETS_CONFIG.flakPositions.map(def => def.hidden);
+  private readonly flakSiteHidden = TARGETS_CONFIG.flakPositions.map(def => def.hidden);
   private readonly burstPuffs = new Map<number, PuffDesc[]>();
   private readonly liveExplosionIds = new Set<number>();
   private readonly seenExplosionIds = new Set<number>();
@@ -688,51 +699,31 @@ export class CombatVisuals {
       roughness: 0.86,
       metalness: 0.1,
     });
-    this.flakGuns = new THREE.InstancedMesh(
-      createFlakGunGeometry(),
-      gunMat,
-      TARGETS_CONFIG.flakPositions.length,
-    );
-    this.flakGuns.frustumCulled = false;
-    for (let i = 0; i < TARGETS_CONFIG.flakPositions.length; i += 1) {
-      const def = TARGETS_CONFIG.flakPositions[i]!;
-      if (def.hidden) {
-        this.flakGuns.setMatrixAt(i, ZERO_MATRIX);
-        this.flakHidden.push(true);
-        continue;
-      }
-      tmpObj.position.set(def.pos.x, def.pos.y + FLAK_TOWER_DECK_Y, def.pos.z);
-      tmpObj.rotation.set(0, (i === 0 ? 0.25 : -0.35), 0);
-      tmpObj.scale.set(1, 1, 1);
-      tmpObj.updateMatrix();
-      this.flakGuns.setMatrixAt(i, tmpObj.matrix);
-      this.flakHidden.push(false);
-    }
-    this.flakGuns.instanceMatrix.needsUpdate = true;
-    this.piaveEntitiesGroup.add(this.flakGuns);
-
-    this.flakBunkers = new THREE.InstancedMesh(
-      createFlakBunkerGeometry(),
-      gunMat,
-      TARGETS_CONFIG.flakPositions.length,
-    );
-    this.flakBunkers.frustumCulled = false;
-    for (let i = 0; i < TARGETS_CONFIG.flakPositions.length; i += 1) {
-      const def = TARGETS_CONFIG.flakPositions[i]!;
-      const visible = !def.hidden;
-      this.flakBunkerVisible.push(visible);
-      if (!visible) {
-        this.flakBunkers.setMatrixAt(i, ZERO_MATRIX);
-        continue;
-      }
-      tmpObj.position.set(def.pos.x, def.pos.y, def.pos.z);
-      tmpObj.rotation.set(0, i === 0 ? 0.25 : -0.35, 0);
-      tmpObj.scale.set(1, 1, 1);
-      tmpObj.updateMatrix();
-      this.flakBunkers.setMatrixAt(i, tmpObj.matrix);
-    }
-    this.flakBunkers.instanceMatrix.needsUpdate = true;
-    this.piaveEntitiesGroup.add(this.flakBunkers);
+    const flakBatch = (id: string, geometry: THREE.BufferGeometry) => {
+      const batch = new THREE.InstancedMesh(geometry, gunMat, flakSites.length);
+      batch.name = id + '_fallback';
+      batch.frustumCulled = false;
+      this.piaveEntitiesGroup.add(batch);
+      void assetLoader?.loadAssetOrProxy(id, () => new THREE.Group()).then(loaded => {
+        if (loaded.source !== 'glb') return;
+        const mesh = loaded.object.getObjectByProperty('isMesh', true);
+        if (!(mesh instanceof THREE.Mesh)) return;
+        batch.geometry.dispose();
+        batch.geometry = mesh.geometry;
+        batch.material = mesh.material;
+        batch.name = id;
+        batch.castShadow = batch.receiveShadow = true;
+        if (id === 'flak88') {
+          this.flakGunLoaded = true;
+          flakSites.forEach((_, i) => this.placeFlak(i));
+        }
+      });
+      return batch;
+    };
+    this.flakGuns = flakBatch('flak88', createFlakGunGeometry());
+    this.flakTowers = flakBatch('piave-flak-tower', createFlakTowerGeometry());
+    this.flakCasemates = flakBatch('piave-flak-casemate', createFlakCasemateGeometry());
+    flakSites.forEach((_, i) => this.placeFlak(i));
 
     this.trainLoco = new THREE.InstancedMesh(createLocoGeometry(), gunMat, 1);
     this.trainLoco.frustumCulled = false;
@@ -795,10 +786,6 @@ export class CombatVisuals {
     this.bf109.add(this.bf109ProxyMesh);
     this.piaveEntitiesGroup.add(this.bf109);
 
-    if (assetLoader) {
-      this.loadFlak(assetLoader);
-    }
-
     const pierObj = scene.getObjectByName('piave_bridge_piers');
     this.piers = pierObj instanceof THREE.InstancedMesh ? pierObj : null;
     if (this.piers) {
@@ -830,27 +817,15 @@ export class CombatVisuals {
       });
   }
 
-  private loadFlak(assetLoader: AssetLoader): void {
-    void assetLoader
-      .loadAssetOrProxy('flak88', () => new THREE.Group())
-      .then((loaded) => {
-        if (loaded.source !== 'glb') return;
-        const nodes: THREE.Object3D[] = [];
-        for (let i = 0; i < TARGETS_CONFIG.flakPositions.length; i += 1) {
-          const def = TARGETS_CONFIG.flakPositions[i]!;
-          const node = i === 0 ? loaded.object : loaded.object.clone(true);
-          node.position.set(def.pos.x, def.pos.y + FLAK_TOWER_DECK_Y, def.pos.z);
-          // Elevated Flak 88 barrel points along local -X; rotate -90 deg to aim south (-Z).
-          node.rotation.set(0, -Math.PI / 2 + (i === 0 ? 0.25 : -0.35), 0);
-          node.scale.setScalar(1.4);
-          node.visible = !this.flakHidden[i];
-          this.piaveEntitiesGroup.add(node);
-          nodes.push(node);
-        }
-        this.flakGlbNodes = nodes;
-        this.piaveEntitiesGroup.remove(this.flakGuns);
-        this.flakGuns.geometry.dispose();
-      });
+  private placeFlak(i: number): void {
+    const site = flakSites[i]!;
+    const gun = this.flakGunLoaded ? site.gun : site.proxy;
+    this.flakGuns.setMatrixAt(i, this.flakHidden[i] ? ZERO_MATRIX : gun);
+    this.flakTowers.setMatrixAt(i, this.flakSiteHidden[i] ? ZERO_MATRIX : site.tower);
+    this.flakCasemates.setMatrixAt(i, this.flakSiteHidden[i] ? ZERO_MATRIX : site.casemate);
+    this.flakGuns.instanceMatrix.needsUpdate = true;
+    this.flakTowers.instanceMatrix.needsUpdate = true;
+    this.flakCasemates.instanceMatrix.needsUpdate = true;
   }
 
   private loadTrain(assetLoader: AssetLoader): void {
@@ -1287,11 +1262,11 @@ export class CombatVisuals {
       const srcFlak = combat.flaks[shell.sourceIndex];
       if (srcFlak && !srcFlak.destroyed && flightAge < 0.14 && flashCursor < flashCap) {
         const k = 1 - flightAge / 0.14;
-        tmpObj.position.set(
-          srcFlak.pos.x,
-          srcFlak.pos.y + FLAK_TOWER_DECK_Y + 3.0,
-          srcFlak.pos.z,
-        );
+        if (this.flakGunLoaded) {
+          tmpObj.position.copy(FLAK_MUZZLE).applyMatrix4(flakSites[shell.sourceIndex]!.gun);
+        } else {
+          tmpObj.position.set(srcFlak.pos.x, srcFlak.pos.y + FLAK_TOWER_DECK_Y + 3, srcFlak.pos.z);
+        }
         tmpObj.rotation.set(flightAge * 14, flightAge * 19, 0);
         tmpObj.scale.setScalar(0.6 + 2.4 * k);
         tmpObj.updateMatrix();
@@ -1998,48 +1973,13 @@ export class CombatVisuals {
       if (piersDirty) this.piers.instanceMatrix.needsUpdate = true;
     }
 
-    let gunsDirty = false;
-    let bunkersDirty = false;
     for (let i = 0; i < combat.flaks.length; i += 1) {
       const flak = combat.flaks[i]!;
-      const bunkerVisible = !flak.hidden;
-      if (bunkerVisible !== this.flakBunkerVisible[i]) {
-        this.flakBunkerVisible[i] = bunkerVisible;
-        if (!bunkerVisible) {
-          this.flakBunkers.setMatrixAt(i, ZERO_MATRIX);
-        } else {
-          const def = TARGETS_CONFIG.flakPositions[i]!;
-          tmpObj.position.set(def.pos.x, def.pos.y, def.pos.z);
-          tmpObj.rotation.set(0, i === 0 ? 0.25 : -0.35, 0);
-          tmpObj.scale.set(1, 1, 1);
-          tmpObj.updateMatrix();
-          this.flakBunkers.setMatrixAt(i, tmpObj.matrix);
-        }
-        bunkersDirty = true;
-      }
-
       const hide = flak.destroyed || flak.hidden;
-      if (hide !== this.flakHidden[i]) {
-        this.flakHidden[i] = hide;
-        if (this.flakGlbNodes) {
-          const node = this.flakGlbNodes[i];
-          if (node) node.visible = !hide;
-        } else {
-          if (hide) {
-            this.flakGuns.setMatrixAt(i, ZERO_MATRIX);
-          } else {
-            const def = TARGETS_CONFIG.flakPositions[i]!;
-            tmpObj.position.set(def.pos.x, def.pos.y + FLAK_TOWER_DECK_Y, def.pos.z);
-            tmpObj.rotation.set(0, i === 0 ? 0.25 : -0.35, 0);
-            tmpObj.scale.set(1, 1, 1);
-            tmpObj.updateMatrix();
-            this.flakGuns.setMatrixAt(i, tmpObj.matrix);
-          }
-          gunsDirty = true;
-        }
-      }
+      if (hide === this.flakHidden[i] && flak.hidden === this.flakSiteHidden[i]) continue;
+      this.flakHidden[i] = hide;
+      this.flakSiteHidden[i] = flak.hidden;
+      this.placeFlak(i);
     }
-    if (gunsDirty) this.flakGuns.instanceMatrix.needsUpdate = true;
-    if (bunkersDirty) this.flakBunkers.instanceMatrix.needsUpdate = true;
   }
 }
