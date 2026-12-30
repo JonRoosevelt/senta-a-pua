@@ -6,7 +6,7 @@ import { addSceneryFallback, CRATE_SIZE, ITALIAN_BUILDINGS } from './poValley.ts
 import { preparePiaveBatch } from './piaveStatic.ts';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { retireFallbackObject, type AssetLoader, type InstancedAssetTransform } from '../render/assetLoader.ts';
+import { retireFallbackObject, setAssetMatrices, type AssetLoader, type InstancedAssetTransform } from '../render/assetLoader.ts';
 import {
   PROLOGUE_LAYOUT,
   PROLOGUE_TERRAIN_SEGMENTS,
@@ -772,7 +772,6 @@ function buildPrologueRoadNetwork(group: THREE.Group, batches: PrologueWorld['sc
 function createCompoundPerimeterWall(crates: InstancedAssetTransform[]): THREE.Mesh {
   const parts: THREE.BufferGeometry[] = [];
   const wallColor = 0xb29f80;
-  const sandbagColor = 0x9b866c;
   const postColor = 0x847154;
 
   // South wall split for the compound entrance gate at x in [-22, 22].
@@ -813,17 +812,6 @@ function createCompoundPerimeterWall(crates: InstancedAssetTransform[]): THREE.M
   ] as const) {
     pushColoredBox(parts, 4.2, 4.4, 4.2, cx, 2.2, cz, postColor);
     pushColoredBox(parts, 4.8, 0.5, 4.8, cx, 4.5, cz, wallColor);
-  }
-
-  for (const flak of PROLOGUE_LAYOUT.flakPositions) {
-    const segs = 10;
-    const rad = 10;
-    for (let i = 0; i < segs; i += 1) {
-      const a = (i / segs) * Math.PI * 2;
-      const sx = flak.x + Math.cos(a) * rad;
-      const sz = flak.z + Math.sin(a) * rad;
-      pushColoredBox(parts, 4.8, 1.25, 1.7, sx, 0.62, sz, sandbagColor, -a + Math.PI / 2);
-    }
   }
 
   const merged = mergeGeometries(parts, false);
@@ -922,6 +910,17 @@ function createHangarFallbackMesh(): THREE.Mesh {
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   return mesh;
+}
+
+export function createFlakPitGeometry() {
+  const parts: THREE.BufferGeometry[] = [];
+  for (let i = 0; i < 10; i++) {
+    const a = i * Math.PI / 5;
+    pushColoredBox(parts, 4.8, 1.25, 1.7, Math.cos(a) * 10, 0.62, Math.sin(a) * 10, 0x9b866c, Math.PI / 2 - a);
+  }
+  const geometry = mergeGeometries(parts);
+  for (const part of parts) part.dispose();
+  return geometry;
 }
 
 function createPitScorch(seed: number) {
@@ -1191,6 +1190,15 @@ export function createPrologueWorld(assetLoader?: AssetLoader): PrologueWorld {
   instancedRoot.name = 'prologue_instanced_scenery';
   group.add(instancedRoot);
 
+  const pits = PROLOGUE_LAYOUT.flakPositions.map(({ x, z }) => ({ pos: { x, y: 0, z }, rotY: 0 }));
+  const rings = new THREE.InstancedMesh(createFlakPitGeometry(),
+    new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true }), pits.length);
+  rings.name = 'prologue_suzzara-flak-pit_fallback';
+  rings.castShadow = rings.receiveShadow = true;
+  applyValleyMist(rings.material);
+  setAssetMatrices(rings, pits);
+  instancedRoot.add(rings);
+
   const loadList: Array<[string, InstancedAssetTransform[]]> = [
     ['ammo_depot', ammoTransforms],
     ['bunker', bunkerTransforms],
@@ -1198,13 +1206,14 @@ export function createPrologueWorld(assetLoader?: AssetLoader): PrologueWorld {
     ['boxes01', boxesTransforms],
     ['barricade01', barricadeTransforms],
     ['crate', crates],
+    ['suzzara-flak-pit', pits],
     ['house01', houseTransforms],
     ['farmhouse', farmhouseTransforms],
   ];
   for (const [key, list] of loadList) {
     const building = key === 'house01' || key === 'farmhouse';
     const id = building ? ITALIAN_BUILDINGS[key] : key;
-    const proxy = addSceneryFallback(instancedRoot, id, list, `prologue_${key}`);
+    const proxy = key === 'suzzara-flak-pit' ? rings : addSceneryFallback(instancedRoot, id, list, `prologue_${key}`);
     void assetLoader?.loadInstancedAsset(id, list, instancedRoot, undefined, {
       localMaterial: building,
       name: `prologue_${key}`,

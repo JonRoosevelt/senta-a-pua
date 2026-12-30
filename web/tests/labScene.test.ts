@@ -126,7 +126,7 @@ it('waits for the trainer and renders four aircraft together before revealing th
     'Suzzara depot': 1,
     Village: 3,
     Farm: 6,
-    Defenses: 4,
+    Defenses: 6,
     'Rail yard': 4,
     Supplies: 4,
   };
@@ -140,6 +140,16 @@ it('waits for the trainer and renders four aircraft together before revealing th
     const camera: T.PerspectiveCamera = render.mock.calls.at(-1)![1];
     if (name === 'Structures') {
       expect(tags()).toEqual(['Cerea · full', 'Cerea · LOD', 'Winter farm', 'Piave farm']);
+    }
+    if (name === 'Defenses') {
+      expect(tags()).toEqual(['Ammo depot', 'Bunker', 'Flak 88', 'Wreck', 'Light gun', 'Suzzara pit']);
+      for (const [id, dx] of [['flak88', 10], ['suzzara-flak-wreck', 16], ['segunda-light-gun', 22]] as const) {
+        const slot = scene.children.find(g => g.position.x === camera.position.x + dx && g.position.z === 0)!;
+        expect(slot.children).toHaveLength(1);
+        expect(slot.children[0]!.name).toBe(id);
+        expect(slot.children[0]!.scale.toArray()).toEqual([1, 1, 1]);
+        expect(slot.children[0]!.rotation.y).toBe(id === 'segunda-light-gun' ? Math.PI / 2 : 0);
+      }
     }
     if (name === 'Supplies') {
       expect(tags()).toEqual(['Barrel', 'Stack', 'Barricade', 'Single crate']);
@@ -383,4 +393,47 @@ it('starts the Effects fire on the steel axis, excluding the ground patch', asyn
   }).filter(p => p.y === 1 && p.z < 0);
   expect(starts.some(p => Math.hypot(p.x - axis.x, p.z - axis.z) < 0.001)).toBe(true);
   expect(starts.some(p => p.x === effects.x && p.z === effects.z)).toBe(true);
+});
+
+it('keeps the Gym range tilt and smoke through late tower loading and reset', async () => {
+  const frame = setup();
+  const world = labSim.createLab();
+  const range = world.find(e => e.name === 'Gunnery')!;
+  range.rate = 0;
+  range.state.combat.flaks[0]!.destroyed = true;
+  vi.spyOn(labSim, 'createLab').mockReturnValue(world);
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  vi.spyOn(AssetLoader.prototype, 'loadAssetOrProxy').mockImplementation(async id => {
+    if (id === 'piave-flak-tower') await wait;
+    return asset(id);
+  });
+  await startLab();
+  frame();
+  const scene: T.Scene = render.mock.calls[0]![0];
+  const gun = scene.children.find(g => g.position.x === range.x + 32 && g.position.y > 8)!;
+  await vi.waitFor(() => {
+    expect(gun.children.map(g => g.name)).toEqual(['flak88']);
+    expect(scene.getObjectByName('piave-flak-casemate')).toBeDefined();
+  });
+  expect(gun.position.y).toBeCloseTo(8.398, 5);
+  expect(gun.rotation.z).toBe(1.2);
+  const tower = scene.children.find(g => g.position.x === gun.position.x && g.position.z === gun.position.z && !g.position.y)!;
+  const casemate = scene.getObjectByName('piave-flak-casemate')!.parent!;
+  expect(casemate.position.clone().sub(tower.position).toArray().map(n => +n.toFixed(2))).toEqual([8.4, 0, 3.2]);
+  const particles = scene.children.find(g => g instanceof T.InstancedMesh && g.instanceMatrix.count === 1600) as T.InstancedMesh;
+  const smoke = () => Array.from({ length: particles.count }, (_, i) => {
+    const m = new T.Matrix4();
+    particles.getMatrixAt(i, m);
+    return new T.Vector3().setFromMatrixPosition(m);
+  }).filter(p => p.distanceTo(gun.position) < 0.001);
+  expect(smoke()).toHaveLength(1);
+  release();
+  await vi.waitFor(() => expect(tower.children.map(g => g.name)).toEqual(['piave-flak-tower']));
+  frame();
+  expect(gun.rotation.z).toBe(1.2);
+  range.reset();
+  frame();
+  expect(gun.rotation.z).toBe(0);
+  expect(smoke()).toHaveLength(0);
 });

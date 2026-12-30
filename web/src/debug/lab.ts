@@ -1,7 +1,7 @@
 import * as T from 'three';
 import { BARREL_AXIS, PIAVE_BUILDING_FIT } from '../world/poValley.ts';
 import { FLIGHT_CONFIG } from '../flight/config.ts';
-import { createMunitionsHangar } from '../world/prologueWorld.ts';
+import { createFlakPitGeometry, createMunitionsHangar } from '../world/prologueWorld.ts';
 import { poseP47 } from '../world/p47.ts';
 import { createP47Proxy } from '../world/p47Proxy.ts';
 import { rushClump, winterCrown } from '../world/segundaWinter.ts';
@@ -10,8 +10,11 @@ import { createGameRenderer, resolveRendererProfile } from '../render/renderer.t
 import {
   createBf109Proxy,
   createBombGeometry,
-  createFlakBunkerGeometry,
-  FLAK_TOWER_DECK_Y,
+  CASEMATE_OFFSET,
+  createFlakCasemateGeometry,
+  createFlakGunGeometry,
+  createFlakTowerGeometry,
+  FLAK_PLANK_Y,
 } from '../world/combatVisuals.ts';
 import { createLab, types, type Experiment, type TestName } from './labSim.ts';
 import { controls } from './labControls.ts';
@@ -21,6 +24,13 @@ const rad = Math.PI / 180;
 const vec = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z);
 
 type Fit = readonly [number, number, number];
+const flakProxies: Record<string, () => T.BufferGeometry> = {
+  flak88: createFlakGunGeometry,
+  'suzzara-flak-wreck': () => createFlakGunGeometry(true),
+  'suzzara-flak-pit': createFlakPitGeometry,
+  'piave-flak-tower': createFlakTowerGeometry,
+  'piave-flak-casemate': createFlakCasemateGeometry,
+};
 const scenery: Partial<Record<TestName, [id: string, x: number, z: number, tag: string, fit?: Fit][]>> = {
   Structures: [
     ['segunda-house', -28, 0, 'Cerea · full'],
@@ -55,7 +65,9 @@ const scenery: Partial<Record<TestName, [id: string, x: number, z: number, tag: 
     ['ammo_depot', -19, 0, 'Ammo depot'],
     ['bunker', -3, 0, 'Bunker'],
     ['flak88', 10, 0, 'Flak 88'],
+    ['suzzara-flak-wreck', 16, 0, 'Wreck'],
     ['segunda-light-gun', 22, 0, 'Light gun'],
+    ['suzzara-flak-pit', -10, -20, 'Suzzara pit'],
   ],
   'Rail yard': [
     ['piave-railway-bridge', 0, -13, 'Rail bridge'],
@@ -178,6 +190,17 @@ export async function startLab() {
     g.position.set(x, 0, z);
     scene.add(g);
 
+    const fallback = flakProxies[id]?.();
+    if (fallback) {
+      const proxy = new T.Mesh(fallback, colors);
+      if (id === 'flak88' || id === 'suzzara-flak-wreck') {
+        if (!display) proxy.position.y = -0.005;
+        proxy.rotation.y = Math.PI / 2;
+        proxy.scale.setScalar(0.5);
+      }
+      proxy.castShadow = true;
+      g.add(proxy);
+    }
     const vehicle = !display && (id === 'piave-truck' || id === 'segunda-engine' || id === 'segunda-boxcar');
     if (vehicle) {
       const proxy = new T.Mesh(cube, steel);
@@ -189,7 +212,8 @@ export async function startLab() {
     void model(id).then((object) => {
       if (display) display.tag.textContent = display.text + (object ? '' : ' · missing');
       if (!object) return;
-      if (vehicle) g.clear();
+      if (vehicle || fallback) g.clear();
+      fallback?.dispose();
       if (id === 'piave-truck') {
         object.position.z += 0.6;
         const body = object.getObjectByProperty('isMesh', true);
@@ -378,11 +402,9 @@ export async function startLab() {
     const cars = name === 'Convoy' ? ['segunda-engine', 'segunda-boxcar', 'segunda-boxcar'].map((id) => load(id, x, z)) : [];
     const gun = name === 'Gunnery' ? load('flak88', x + 32, z - 26) : null;
     if (gun) {
-      const bunker = new T.Mesh(createFlakBunkerGeometry(), colors);
-      bunker.position.copy(gun.position);
-      bunker.castShadow = true;
-      scene.add(bunker);
-      gun.position.y = FLAK_TOWER_DECK_Y;
+      load('piave-flak-tower', gun.position.x, gun.position.z);
+      load('piave-flak-casemate', gun.position.x + CASEMATE_OFFSET.x, gun.position.z + CASEMATE_OFFSET.z);
+      gun.position.y = FLAK_PLANK_Y + 0.005;
     }
     const trucks = e.state.combat.trucks.map(() => load('piave-truck', x, z));
     const chimney = vec();

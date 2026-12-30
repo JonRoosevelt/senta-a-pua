@@ -799,6 +799,7 @@ describe('Sprint 2 — 3-theatre worlds, atmosphere curves, procedural invariant
       Math.max(parseGlbTriangleCount('hangar01.glb') + parseGlbTriangleCount('bay.glb'), parseGlbTriangleCount('ruin.glb')) +
       parseGlbTriangleCount('ammo_depot.glb') * 3 +
       parseGlbTriangleCount('bunker.glb') * 3 +
+      parseGlbTriangleCount('suzzara-flak-pit.glb') * PROLOGUE_LAYOUT.flakPositions.length +
       Math.max(parseGlbTriangleCount('flak88.glb'), parseGlbTriangleCount('suzzara-flak-wreck.glb')) * PROLOGUE_LAYOUT.flakPositions.length +
       parseGlbTriangleCount('wave25/broadleaf.glb') * (pro.ecologicalCounts.orchardTrees + pro.ecologicalCounts.roadsideTrees) +
       parseGlbTriangleCount('wave25/dune-grass.glb') * pro.ecologicalCounts.reedClumps +

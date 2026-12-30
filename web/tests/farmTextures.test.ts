@@ -5,7 +5,11 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { afterEach, expect, it, vi } from 'vitest';
 import { PoValleyWorldScene } from '../src/world/worldScene.ts';
 import { createSegundaLandscape } from '../src/world/segundaLandscape.ts';
-import { createMunitionsHangar } from '../src/world/prologueWorld.ts';
+import { createCombatState, resetCombatState } from '../src/combat/targets.ts';
+import { buildWorldRenderState, createInitialGameState } from '../src/core/state.ts';
+import { CombatVisuals } from '../src/world/combatVisuals.ts';
+import { PROLOGUE_LAYOUT } from '../src/world/theatreHeights.ts';
+import { createPrologueWorld, createMunitionsHangar } from '../src/world/prologueWorld.ts';
 import { createPisa } from '../src/world/segundaPisa.ts';
 import { createAirfieldStructures } from '../src/world/airfieldProps.ts';
 import { createSuffolkWorld } from '../src/world/suffolkWorld.ts';
@@ -336,16 +340,16 @@ it.each(houses)('retries %s independently after a failed GLB request', async id 
 
 const stores = ['ammo_depot', 'bunker', 'boxes01', 'barrel01', 'barricade01', 'crate'];
 
-function storesLoader(mobile: boolean) {
+function atlasLoader(mobile: boolean, models = stores) {
   // Node has no Draco worker. Keep the GLB parser and material requests real.
   vi.spyOn(DRACOLoader.prototype, 'preload').mockReturnThis();
   const decoder = DRACOLoader.prototype as DRACOLoader & { decodeGeometry(): Promise<T.BufferGeometry> };
   vi.spyOn(decoder, 'decodeGeometry').mockImplementation(async () => new T.BoxGeometry());
-  return sceneryLoader(mobile, stores);
+  return sceneryLoader(mobile, models);
 }
 
 it.each([true, false])('shares six mipmapped store maps across missions and Gym (mobile %s)', async mobile => {
-  const { loader, images } = storesLoader(mobile);
+  const { loader, images } = atlasLoader(mobile);
   const world = new PoValleyWorldScene(loader);
   world.getPrologueWorld();
   world.getSuffolkWorld();
@@ -401,7 +405,7 @@ it.each([true, false])('shares six mipmapped store maps across missions and Gym 
 });
 
 it.each(['defense', 'stores'])('retries only the failed %s map without losing the other atlas', async failed => {
-  const { loader, images } = storesLoader(true);
+  const { loader, images } = atlasLoader(true);
   vi.spyOn(console, 'error').mockImplementation(() => {});
   const load = images.getMockImplementation()!;
   const missing = failed + '-normal.png';
@@ -429,7 +433,7 @@ it.each([
   { reverse: false, failed: stores },
   { reverse: true, failed: [] },
 ])('retires only successful Piave and Suzzara families through reset, reverse=$reverse failed=$failed', async ({ reverse, failed }) => {
-  const { loader } = storesLoader(false);
+  const { loader } = atlasLoader(false);
   const release = new Map<string, () => void>();
   const load = vi.mocked(GLTFLoader.prototype.loadAsync);
   const parse = load.getMockImplementation()!;
@@ -474,8 +478,8 @@ it.each([
   loader.dispose();
 });
 
-it('dispatches trains before queued stores and lets a later train pass a stalled defense atlas', async () => {
-  const { loader, images } = storesLoader(true);
+it.each([['bunker', 'defense'], ['flak88', 'flak']])('dispatches trains past a stalled %s atlas before queued stores', async (held, atlas) => {
+  const { loader, images } = atlasLoader(true, [...stores, held]);
   const { assets } = (await loader.loadManifest())!;
   const trains = ['segunda-engine', 'segunda-boxcar'];
   for (const id of trains) assets[id] = { url: id };
@@ -488,21 +492,150 @@ it('dispatches trains before queued stores and lets a later train pass a stalled
   const image = images.getMockImplementation()!;
   let release!: () => void;
   images.mockImplementation((url, ready, progress, fail) => {
-    if (!url.endsWith('defense-paint.png')) return image(url, ready, progress, fail);
+    if (!url.endsWith(atlas + '-paint.png')) return image(url, ready, progress, fail);
     release = () => image(url, ready, progress, fail);
     return new T.Texture();
   });
   const request = (id: string) => loader.loadAssetOrProxy(id, () => { throw new Error(id); });
-  const first = request('bunker');
+  const first = request(held);
   await vi.waitFor(() => expect(release).toBeDefined());
   try {
     await Promise.all(['segunda-engine', 'crate', 'barrel01', 'segunda-boxcar'].map(request));
     expect(load.mock.calls.map(([url]) => url)).toEqual([
-      './assets/bunker.glb', 'segunda-engine', 'segunda-boxcar', './assets/barrel01.glb', './assets/crate.glb',
+      './assets/' + held + '.glb', 'segunda-engine', 'segunda-boxcar', './assets/barrel01.glb', './assets/crate.glb',
     ]);
   } finally {
     release();
     await first;
     loader.dispose();
   }
+});
+
+const flak = ['flak88', 'suzzara-flak-wreck', 'suzzara-flak-pit', 'piave-flak-tower', 'piave-flak-casemate'];
+
+it.each([true, false])('shares the flak atlas with mipmaps and retries only a missing image (mobile %s)', async mobile => {
+  const { loader, images } = atlasLoader(mobile, flak);
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  images.mockImplementationOnce((_, _load, _progress, fail) => {
+    fail?.(new Error('offline'));
+    return new T.Texture();
+  });
+  const request = (id: string) => loader.loadAssetOrProxy(id, () => new T.Group());
+  expect((await request('flak88')).source).toBe('proxy');
+  const results = await Promise.all(flak.map(request));
+  expect(images).toHaveBeenCalledTimes(4);
+  const materials = results.map(({ object, source }) => {
+    expect(source).toBe('glb');
+    const mesh = object.getObjectByProperty('isMesh', true) as T.Mesh;
+    object.updateMatrixWorld(true);
+    expect(mesh.matrixWorld.equals(new T.Matrix4())).toBe(true);
+    return mesh.material as T.MeshStandardMaterial;
+  });
+  for (const key of ['map', 'roughnessMap', 'normalMap'] as const) {
+    const texture = materials[0]![key]!;
+    expect(texture.colorSpace).toBe(key === 'map' ? T.SRGBColorSpace : T.NoColorSpace);
+    expect(texture.generateMipmaps).toBe(true);
+    expect(texture.minFilter).toBe(T.LinearMipmapLinearFilter);
+    for (const material of materials) expect(material[key]).toBe(texture);
+  }
+  loader.dispose();
+});
+
+it.each([
+  { reverse: false, failed: ['flak88', 'piave-flak-casemate'] },
+  { reverse: true, failed: ['suzzara-flak-wreck', 'suzzara-flak-pit', 'piave-flak-tower'] },
+  { reverse: true, failed: [] as string[] },
+])('keeps kills and east reveal independent of late flak assets, failed=$failed', async ({ reverse, failed }) => {
+  const { loader } = atlasLoader(false, flak);
+  const release = new Map<string, () => void>();
+  const load = vi.mocked(GLTFLoader.prototype.loadAsync);
+  const parse = load.getMockImplementation()!;
+  load.mockImplementation(async function (this: GLTFLoader, url) {
+    const id = url.split('/').pop()!.replace('.glb', '');
+    await new Promise<void>(resolve => release.set(id, resolve));
+    if (failed.includes(id)) throw new Error('offline');
+    return parse.call(this, url);
+  });
+  const scene = new T.Scene();
+  const visuals = new CombatVisuals(scene, loader);
+  const yard = createPrologueWorld(loader);
+  const combat = createCombatState();
+  const frame = buildWorldRenderState(createInitialGameState(), 1);
+  const camera = new T.PerspectiveCamera();
+  const sync = () => visuals.sync(combat, frame, 1, camera);
+  const matrix = (batch: T.InstancedMesh, i: number) => {
+    const m = new T.Matrix4();
+    batch.getMatrixAt(i, m);
+    return m;
+  };
+  const proxy = (id: string) => scene.getObjectByName(id + '_fallback') as T.InstancedMesh;
+  const gun = proxy('flak88'), tower = proxy('piave-flak-tower'), casemate = proxy('piave-flak-casemate');
+  const flash = scene.getObjectByName('flak_flash') as T.InstancedMesh;
+  const shell = combat.flakShells[0]!;
+  shell.active = true;
+  shell.sourceIndex = 1;
+  combat.flaks[0]!.destroyed = true;
+  const west = PROLOGUE_LAYOUT.flakPositions[0]!;
+  yard.setTargetDestroyed(west.id);
+  sync();
+  const initial = new T.Vector3().setFromMatrixPosition(matrix(flash, 0));
+  expect(initial.y).toBeCloseTo(11.5);
+  const pit = yard.group.getObjectByName('prologue_suzzara-flak-pit_fallback') as T.InstancedMesh;
+  await vi.waitFor(() => expect(release.size).toBe(flak.length));
+  for (const id of reverse ? [...flak].reverse() : flak) {
+    release.get(id)!();
+    const result = await loader.loadAssetOrProxy(id, () => new T.Group());
+    expect(result.source).toBe(failed.includes(id) ? 'proxy' : 'glb');
+    expect(matrix(gun, 0).determinant()).toBe(0);
+    for (const batch of [tower, casemate]) expect(matrix(batch, 0).determinant()).toBeCloseTo(1);
+    for (const batch of [gun, tower, casemate]) expect(matrix(batch, 2).determinant()).toBe(0);
+    expect(yard.group.getObjectByName(west.id + '_intact')!.visible).toBe(false);
+    expect(yard.group.getObjectByName(west.id + '_wrecked')!.visible).toBe(true);
+  }
+  for (const [batch, id] of [[gun, 'flak88'], [tower, 'piave-flak-tower'], [casemate, 'piave-flak-casemate']] as const) {
+    expect(batch.name).toBe(id + (failed.includes(id) ? '_fallback' : ''));
+  }
+  const rings = yard.group.getObjectByName('prologue_suzzara-flak-pit') as T.InstancedMesh;
+  expect(!!pit.parent).toBe(failed.includes('suzzara-flak-pit'));
+  if (!pit.parent) expect(rings.instanceMatrix.array).toEqual(pit.instanceMatrix.array);
+  for (const [i, { id, x, z }] of PROLOGUE_LAYOUT.flakPositions.entries()) {
+    const live = yard.group.getObjectByName(id + '_intact')!;
+    const wreck = yard.group.getObjectByName(id + '_wrecked')!;
+    const mount = wreck.children.find(g => g.name !== 'pit_scorch')!;
+    expect(matrix(pit, i).equals(new T.Matrix4().makeTranslation(x, 0, z))).toBe(true);
+    expect(live.position.toArray()).toEqual([x, 0.01, z]);
+    expect(live.scale.x).toBe(2.1);
+    expect(mount.position).toEqual(live.position);
+    expect(mount.rotation.y).toBe(live.rotation.y);
+    expect(wreck.getObjectByName('pit_scorch')!.visible).toBe(true);
+    for (const [slot, key] of [[live, 'flak88'], [mount, 'suzzara-flak-wreck']] as const) {
+      expect(slot.children).toHaveLength(1);
+      expect(slot.children[0] instanceof T.Mesh).toBe(failed.includes(key));
+    }
+  }
+  combat.flaks[2]!.hidden = false;
+  sync();
+  const muzzle = new T.Vector3(-2.428, 3.18, 0).applyMatrix4(matrix(gun, 1));
+  const expected = failed.includes('flak88') ? initial : muzzle;
+  expect(new T.Vector3().setFromMatrixPosition(matrix(flash, 0)).distanceTo(expected)).toBeLessThan(0.001);
+  frame.simTimeSec += 0.12;
+  sync();
+  for (const i of [1, 2]) {
+    const relative = matrix(tower, i).invert().multiply(matrix(casemate, i));
+    expect(new T.Vector3().setFromMatrixPosition(relative).distanceTo(new T.Vector3(8.4, 0, 3.2))).toBeLessThan(0.001);
+    expect(matrix(gun, i).determinant()).toBeCloseTo(failed.includes('flak88') ? 1 : 1.4 ** 3);
+  }
+  const fading = new T.Vector3().setFromMatrixPosition(matrix(flash, 0));
+  expect(flash.count).toBe(1);
+  expect(fading.distanceTo(expected)).toBeLessThan(0.001);
+  frame.simTimeSec += 0.021;
+  sync();
+  expect(flash.count).toBe(0);
+  resetCombatState(combat);
+  yard.resetBlast();
+  sync();
+  expect(matrix(gun, 0).determinant()).toBeGreaterThan(0);
+  for (const batch of [gun, tower, casemate]) expect(matrix(batch, 2).determinant()).toBe(0);
+  expect(yard.group.getObjectByName(west.id + '_wrecked')!.visible).toBe(false);
+  loader.dispose();
 });
