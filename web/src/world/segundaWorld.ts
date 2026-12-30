@@ -8,7 +8,7 @@ import type { AssetLoader } from '../render/assetLoader.ts';
 import { createBoxcarGeometry, createLocoGeometry } from './combatVisuals.ts';
 import { quatFromEulerYXZDeg, quatSlerp } from '../core/math.ts';
 import { computePropSpinRate } from '../flight/flightModel.ts';
-import { createP47Proxy } from './p47Proxy.ts';
+import { createP47 } from './p47.ts';
 import { winterFlock } from './segundaWinter.ts';
 import { bakeWinterShadows, createWinterMask, winterGroundShadow } from './segundaShadows.ts';
 import { createPisa } from './segundaPisa.ts';
@@ -325,7 +325,7 @@ export class SegundaWorld {
   private readonly direction = new THREE.Vector3();
   private readonly chimney = new THREE.Vector3(0, 5.95, 5.4);
   private time = 0;
-  private readonly escorts: { node: THREE.Group; prop?: THREE.Object3D }[] = [];
+  private readonly escorts: THREE.Group[] = [];
 
   private readonly cast = new THREE.ShaderMaterial({
     depthTest: false, depthWrite: false, side: THREE.DoubleSide,
@@ -426,16 +426,12 @@ export class SegundaWorld {
     }
     this.landscape.add(this.flock.mesh);
     this.group.add(this.landscape, this.railway, this.pisa);
-    void loader.loadAssetOrProxy('p47', createP47Proxy).then(({ object }) => {
-      for (let i = 0; i < 3; i++) {
-        const node = new THREE.Group();
-        node.visible = false;
-        const model = i === 0 ? object : object.clone(true);
-        node.add(model);
-        this.group.add(node);
-        this.escorts.push({ node, prop: model.getObjectByName('propeller') });
-      }
-    });
+    for (let i = 0; i < 3; i++) {
+      const node = createP47(loader);
+      node.visible = false;
+      this.group.add(node);
+      this.escorts.push(node);
+    }
     const material = createSmokePlumeMaterial(sunDir);
     material.uniforms.uSunDir!.value = sunDir;
     // Retain the original opacity and radius for cargo occlusion.
@@ -491,7 +487,7 @@ export class SegundaWorld {
   reset(): void {
     this.landscape.visible = this.pisa.visible = this.railway.visible = false;
     this.time = 0;
-    for (const { node } of this.escorts) node.visible = false;
+    for (const node of this.escorts) node.visible = false;
     this.tracers.count = this.incoming.count = 0;
     this.showDefenses?.();
     for (const cars of Object.values(this.trains)) {
@@ -505,7 +501,8 @@ export class SegundaWorld {
     if (session.fatalImpact) return;
     this.time += dt;
     this.flock.fly(this.time);
-    for (const [i, { prop }] of this.escorts.entries()) {
+    for (const [i, node] of this.escorts.entries()) {
+      const prop = node.getObjectByName('propeller');
       if (prop) prop.rotation.z += computePropSpinRate(0.86, session.formation.wingmen[i]!.speed) * dt;
     }
     for (const train of [session.train, session.westTrain]) {
@@ -528,7 +525,7 @@ export class SegundaWorld {
     this.observingRail = !session.atPisa;
     this.railway.visible = this.observingRail || session.requiredStops === 2;
     if (session.fatalImpact) alpha = 1;
-    for (const [i, { node }] of this.escorts.entries()) {
+    for (const [i, node] of this.escorts.entries()) {
       const w = session.formation.wingmen[i]!;
       node.visible = w.active;
       node.position.lerpVectors(w.prevPos, w.pos, alpha);

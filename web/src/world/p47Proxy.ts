@@ -46,6 +46,7 @@ export function createP47Proxy(): THREE.Group {
   root.name = 'p47_proxy';
 
   const oliveParts: THREE.BufferGeometry[] = [];
+  const gearParts: THREE.BufferGeometry[] = [];
   const darkParts: THREE.BufferGeometry[] = [];
   const accentParts: THREE.BufferGeometry[] = [];
 
@@ -93,15 +94,14 @@ export function createP47Proxy(): THREE.Group {
       darkParts.push(barrel);
     }
 
-    // Main landing gear struts and wheels (resting at y = -1.5 matching wheelHeight = 1.5)
     const strut = new THREE.CylinderGeometry(0.06, 0.06, 1.35, 5);
     strut.translate(side * 2.1, -0.82, -1.65);
-    darkParts.push(strut);
+    gearParts.push(strut);
 
     const wheel = new THREE.CylinderGeometry(0.36, 0.36, 0.24, 8);
     wheel.rotateZ(Math.PI / 2);
-    wheel.translate(side * 2.15, -1.16, -1.65);
-    darkParts.push(wheel);
+    wheel.translate(side * 2.15, -1.259, -1.65);
+    gearParts.push(wheel);
 
     // Simplified wing roundel bar + disc on upper wing
     const bar = new THREE.BoxGeometry(1.5, 0.02, 0.32);
@@ -121,10 +121,10 @@ export function createP47Proxy(): THREE.Group {
   oliveParts.push(hTail);
 
   // Tailwheel
-  const tailWheel = new THREE.CylinderGeometry(0.18, 0.18, 0.14, 6);
+  const tailWheel = new THREE.CylinderGeometry(0.18, 0.18, 0.14, 8);
   tailWheel.rotateZ(Math.PI / 2);
-  tailWheel.translate(0, -0.62, 4.7);
-  darkParts.push(tailWheel);
+  tailWheel.translate(0, -0.995, 4.7);
+  gearParts.push(tailWheel, new THREE.CylinderGeometry(0.05, 0.05, 0.8, 5).translate(0, -0.6, 4.7));
 
   // Vertical tail fin with Brazilian green/yellow/blue rudder accent
   const finBase = new THREE.BoxGeometry(0.16, 1.75, 1.15);
@@ -156,6 +156,7 @@ export function createP47Proxy(): THREE.Group {
     flatShading: true,
   });
   const oliveMesh = new THREE.Mesh(mergeParts(oliveParts), oliveMat);
+  oliveMesh.name = 'fuselage';
   oliveMesh.castShadow = true;
   oliveMesh.receiveShadow = true;
 
@@ -205,10 +206,13 @@ export function createP47Proxy(): THREE.Group {
   const canopyMesh = new THREE.Mesh(canopyGeo, canopyMat);
   canopyMesh.castShadow = true;
 
-  // Spinning propeller hub + 4 blades + translucent motion-blur disc
+  const gear = new THREE.Mesh(mergeParts(gearParts), darkMat);
+  gear.name = 'gear';
+  gear.castShadow = true;
+
   const propGroup = new THREE.Group();
   propGroup.name = 'propeller';
-  propGroup.position.set(0, 0.15, -4.46);
+  propGroup.position.set(-0.001576, -0.013413, -4.38);
 
   const bladeParts: THREE.BufferGeometry[] = [];
   const spinner = new THREE.ConeGeometry(0.24, 0.55, 7);
@@ -217,26 +221,14 @@ export function createP47Proxy(): THREE.Group {
   bladeParts.push(spinner);
 
   for (let b = 0; b < 4; b += 1) {
-    const blade = new THREE.BoxGeometry(0.18, 1.65, 0.05);
-    blade.translate(0, 0.88, 0);
+    const blade = new THREE.BoxGeometry(0.18, 1.58, 0.05);
+    blade.translate(0, 0.847, -0.17);
     blade.rotateZ((b * Math.PI) / 2);
     bladeParts.push(blade);
   }
   const bladesMesh = new THREE.Mesh(mergeParts(bladeParts), darkMat);
   propGroup.add(bladesMesh);
 
-  const blurDiscGeo = new THREE.CircleGeometry(1.75, 20);
-  const blurDiscMat = new THREE.MeshBasicMaterial({
-    color: 0x262420,
-    transparent: true,
-    opacity: 0.22,
-    side: THREE.DoubleSide,
-    depthWrite: false,
-  });
-  const blurDisc = new THREE.Mesh(blurDiscGeo, blurDiscMat);
-  blurDisc.position.set(0, 0, -0.04);
-  propGroup.add(blurDisc);
-
-  root.add(oliveMesh, cowlMesh, darkMesh, accentMesh, canopyMesh, propGroup);
+  root.add(oliveMesh, cowlMesh, darkMesh, accentMesh, canopyMesh, propGroup, gear);
   return root;
 }

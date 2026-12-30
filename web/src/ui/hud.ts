@@ -657,6 +657,7 @@ export class HudShell {
       }
       if (waypoint) waypoint = clearPiaveBearing(waypoint, width, height, 12, chromeRects, controlRects);
     }
+    this.targetEl.classList.toggle('is-piave', piave);
     this.updateTarget(target);
     const suzzaraApproach = overlay.state === 'PROLOGUE_APPROACH';
     if (waypoint && suzzaraApproach && touchActive) {

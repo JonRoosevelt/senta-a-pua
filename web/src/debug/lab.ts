@@ -1,10 +1,13 @@
 import * as T from 'three';
 import { PIAVE_BUILDING_FIT } from '../world/poValley.ts';
+import { FLIGHT_CONFIG } from '../flight/config.ts';
+import { poseP47 } from '../world/p47.ts';
 import { createP47Proxy } from '../world/p47Proxy.ts';
 import { rushClump, winterCrown } from '../world/segundaWinter.ts';
 import { AssetLoader } from '../render/assetLoader.ts';
 import { createGameRenderer, resolveRendererProfile } from '../render/renderer.ts';
 import {
+  createBf109Proxy,
   createBombGeometry,
   createFlakBunkerGeometry,
   FLAK_TOWER_DECK_Y,
@@ -114,9 +117,12 @@ export async function startLab() {
   const tire = new T.CylinderGeometry(0.42, 0.42, 0.3, 12).rotateZ(Math.PI / 2);
   const wreck = new T.MeshStandardMaterial({ color: 0x332d2a });
   const colors = new T.MeshStandardMaterial({ vertexColors: true });
+  const paintHeight = 0.021;
   const paint = new Map<number, T.MeshStandardMaterial>();
   function strip(x: number, z: number, w: number, d: number, color: number, h = 0.02) {
-    if (!paint.has(color)) paint.set(color, new T.MeshStandardMaterial({ color }));
+    if (!paint.has(color)) paint.set(color, new T.MeshStandardMaterial({
+      color, polygonOffset: h === paintHeight, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+    }));
     const m = new T.Mesh(cube, paint.get(color));
     m.position.set(x, h / 2, z);
     m.scale.set(w, h, d);
@@ -124,6 +130,7 @@ export async function startLab() {
     scene.add(m);
   }
   const world = createLab();
+  const runways = world.filter(e => e.hasRunway()).map(e => e.runway);
   const loader = new AssetLoader({ mobile: profile.mobile });
   const failures = new Set<string>();
   const aircraft = new Map<string, T.Object3D>();
@@ -149,7 +156,8 @@ export async function startLab() {
   }
   await Promise.all(
     Object.keys(types).map(async (id) => {
-      aircraft.set(id, (await model(id)) ?? createP47Proxy());
+      const body = await model(id);
+      aircraft.set(id, body ?? (id === 'p47' ? createP47Proxy() : id === 'bf109' ? createBf109Proxy() : new T.Group()));
       loading.textContent = `Loading aircraft · ${aircraft.size}/${Object.keys(types).length}`;
     }),
   );
@@ -293,8 +301,8 @@ export async function startLab() {
     label(e, name, point, false);
     if (e.hasRunway()) {
       strip(x, -180, 32, 500, 0x444a50);
-      for (const side of [-1, 1]) strip(x + side * 15, -180, 0.4, 500, 0xf6f1da, 0.04);
-      for (let j = 0; j < 25; j++) strip(x, 60 - 20 * j, 0.5, 9, 0xffffff, 0.04);
+      for (const side of [-1, 1]) strip(x + side * 15, -180, 0.4, 500, 0xf6f1da, paintHeight);
+      for (let j = 0; j < 25; j++) strip(x, 60 - 20 * j, 0.5, 9, 0xffffff, paintHeight);
     }
     if (name === 'Flight line') {
       for (const px of [-16, 0, 15]) {
@@ -352,52 +360,72 @@ export async function startLab() {
       const prop = body.getObjectByName('propeller');
       g.add(body);
       scene.add(g);
-      const gear = new T.Group();
-      for (const side of [-1, 1]) {
-        const wheel = new T.Mesh(tire, steel);
-        wheel.position.set(side * 2, -1.55, -0.9);
-        const strut = new T.Mesh(cube, steel);
-        strut.position.set(side * 2, -0.92, -0.9);
-        strut.scale.set(0.14, 1.3, 0.14);
-        gear.add(wheel, strut);
+      const missing = failures.has(a.model) && a.model === 'cadet_trainer';
+      let gear = body.getObjectByName('gear');
+      if (!gear && a.model === 'bf109' && failures.has(a.model)) {
+        gear = new T.Group();
+        for (const side of [-1, 1]) {
+          const wheel = new T.Mesh(tire, steel);
+          wheel.position.set(side * 2, -1.55, -0.9);
+          const strut = new T.Mesh(cube, steel);
+          strut.position.set(side * 2, -0.92, -0.9);
+          strut.scale.set(0.14, 1.3, 0.14);
+          gear.add(wheel, strut);
+        }
+        g.add(gear);
       }
-      g.add(gear);
       const pos = vec();
       const tag = label(e, types[a.model], pos);
       const bounds = new T.Box3().setFromObject(g);
-      silhouettes.push({ g, bounds, tag });
-      return { g, gear, pos, tag, prop };
+      if (!missing) silhouettes.push({ g, bounds, tag });
+      return { g, gear, pos, tag, prop, parkedHeight: -bounds.min.y };
     });
     let event = 0;
     return () => {
       const { time: t, combat: c } = e.state;
       target(e, point);
       point.y += name === 'Flight line' ? 6 : 10;
-      planes.forEach(({ g, gear, pos, tag, prop }, i) => {
+      planes.forEach(({ g, gear, pos, tag, prop, parkedHeight }, i) => {
         const a = e.state.planes[i]!,
           p = a.p,
           r = p.rotationDeg;
         g.position.copy(p.pos);
         g.rotation.set(r.x * rad, r.y * rad, r.z * rad, 'YXZ');
         if (prop) prop.rotation.z = p.propAngle;
-        gear.visible = a.gear;
-        pos.copy(p.pos);
+        if (a.model === 'p47') {
+          if (p.isOnGround) g.position.y = FLIGHT_CONFIG.wheelHeight;
+          const height = g.position.y;
+          if (height < 8 && runways.some(({ center, width, length }) =>
+            Math.abs(p.pos.x - center.x) <= width / 2 && Math.abs(p.pos.z - center.z) <= length / 2
+          )) g.position.y += paintHeight * (1 - T.MathUtils.smoothstep(height, 1.5, 3.5));
+          poseP47(g, height);
+        } else {
+          if (gear) gear.visible = a.gear;
+          if (p.isOnGround && Number.isFinite(parkedHeight)) {
+            if (a.model === 'cadet_trainer' && p.speed === 0) {
+              g.rotation.x = 12.084 * rad;
+              g.position.y = 1.537;
+            } else if (a.model === 'bf109' && p.speed === 0 && !failures.has(a.model)) {
+              g.rotation.x = 11.04547 * rad;
+              g.position.y = 1.23425;
+            } else g.position.y = parkedHeight;
+          }
+        }
+        pos.copy(g.position);
 
         const text =
           types[a.model] +
           (failures.has(a.model)
-            ? ' · proxy'
+            ? a.model === 'cadet_trainer' ? ' · missing' : ' · proxy'
             : p.health < 50
               ? ' · damaged'
               : a.status
                 ? ' · ' + a.status
                 : name === 'Flight line'
-                  ? a.gear
-                    ? ' · down'
-                    : ' · up'
+                  ? a.model === 'cadet_trainer' ? ' · fixed' : gear && !gear.visible ? ' · up' : ' · down'
                   : '');
         if (tag.textContent !== text) tag.textContent = text;
-        if (p.health < 50 || p.isDead) smoke(p.pos.x, p.pos.y + 1, p.pos.z, t);
+        if (p.health < 50 || p.isDead) smoke(pos.x, pos.y + 1, pos.z, t);
       });
       if (gun) {
         gun.rotation.z = c.flaks[0]!.destroyed ? 1.2 : 0;

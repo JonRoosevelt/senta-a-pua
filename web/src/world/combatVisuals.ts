@@ -11,14 +11,15 @@ import {
 } from '../combat/config.ts';
 import { isTrainCarRenderedLive, isTrainWreckVisible, trainCars, type CombatState, type ExplosionEvent } from '../combat/targets.ts';
 import type { BulletPool } from '../combat/weapons.ts';
-import { clamp, lerp, quatFromEulerYXZDeg, quatSlerp, smoothstep } from '../core/math.ts';
+import { WORLD_CONFIG } from '../core/config.ts';
+import { clamp, lenVec3, lerp, quatFromEulerYXZDeg, quatSlerp, smoothstep } from '../core/math.ts';
 import { createRng, randomInSphere } from '../core/rng.ts';
 import type { WorldRenderState } from '../core/state.ts';
 import { computePropSpinRate } from '../flight/flightModel.ts';
 import type { SegundaSession } from '../mission/segundaSession.ts';
 import type { AssetLoader } from '../render/assetLoader.ts';
 import { PALETTE } from '../render/palette.ts';
-import { createP47Proxy } from './p47Proxy.ts';
+import { createP47, poseP47 } from './p47.ts';
 import { samplePoValleyVisualY } from './poValley.ts';
 import { sampleTruckPose } from './poValleyHeight.ts';
 import { carAnchor, piaveCarPose } from '../combat/railPath.ts';
@@ -147,7 +148,7 @@ function mergeColored(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
   return merged;
 }
 
-function createBf109ProxyGeometry(): THREE.BufferGeometry {
+export function createBf109Proxy() {
   // Local forward = -Z, up = +Y (matches player aircraft convention).
   const body = 0x59614f;
   const belly = 0x9aa9b4;
@@ -156,6 +157,7 @@ function createBf109ProxyGeometry(): THREE.BufferGeometry {
   const black = 0x1b1c1d;
   const parts: THREE.BufferGeometry[] = [];
 
+  const blades: THREE.BufferGeometry[] = [];
   const front = new THREE.CylinderGeometry(0.7, 0.62, 3.0, 7);
   front.rotateX(Math.PI / 2);
   front.translate(0, 0.05, -0.9);
@@ -177,8 +179,8 @@ function createBf109ProxyGeometry(): THREE.BufferGeometry {
 
   const spinner = new THREE.ConeGeometry(0.26, 0.62, 7);
   spinner.rotateX(-Math.PI / 2);
-  spinner.translate(0, 0.05, -3.22);
-  parts.push(coloredPart(spinner, yellow));
+  spinner.translate(0, 0, 0.14);
+  blades.push(coloredPart(spinner, yellow));
 
   for (const side of [-1, 1]) {
     const wing = new THREE.BoxGeometry(3.2, 0.16, 1.9);
@@ -197,8 +199,7 @@ function createBf109ProxyGeometry(): THREE.BufferGeometry {
 
     const blade = new THREE.BoxGeometry(0.14, 2.9, 0.06);
     blade.rotateZ(side * 0.75);
-    blade.translate(0, 0.05, -3.36);
-    parts.push(coloredPart(blade, black));
+    blades.push(coloredPart(blade, black));
   }
 
   const tailplane = new THREE.BoxGeometry(2.9, 0.12, 0.95);
@@ -222,7 +223,15 @@ function createBf109ProxyGeometry(): THREE.BufferGeometry {
   fairing.translate(0, 0.55, 2.1);
   parts.push(coloredPart(fairing, body));
 
-  return mergeColored(parts);
+  const material = new THREE.MeshStandardMaterial({
+    vertexColors: true, flatShading: true, roughness: 0.82, metalness: 0.1,
+  });
+  const mesh = new THREE.Mesh(mergeColored(parts), material);
+  const propeller = new THREE.Mesh(mergeColored(blades), material);
+  propeller.name = 'propeller';
+  propeller.position.set(0, 0.05, -3.36);
+  mesh.add(propeller);
+  return mesh;
 }
 
 export function createFlakGunGeometry(wrecked = false): THREE.BufferGeometry {
@@ -539,8 +548,6 @@ export class CombatVisuals {
   private bf109PropNode: THREE.Object3D | null = null;
   private bf109PropAngle = 0;
   private readonly wingmenGroups: THREE.Group[] = [];
-  private readonly wingmenProxies: THREE.Object3D[] = [];
-  private readonly wingmenPropNodes: Array<THREE.Object3D | null> = [];
   private readonly wingmenPropAngles: number[] = [];
   private readonly wingPropBlurs: THREE.InstancedMesh;
   private readonly contrails: THREE.InstancedMesh;
@@ -753,14 +760,10 @@ export class CombatVisuals {
 
     // Wingmen (Ala 2 & Ala 3) reuse the cached p47.glb template (zero extra texture VRAM).
     for (let i = 0; i < WINGMEN_CONFIG.defs.length; i += 1) {
-      const group = new THREE.Group();
+      const group = createP47(assetLoader);
       group.visible = false;
-      const proxy = createP47Proxy();
-      group.add(proxy);
       this.piaveEntitiesGroup.add(group);
       this.wingmenGroups.push(group);
-      this.wingmenProxies.push(proxy);
-      this.wingmenPropNodes.push(proxy.getObjectByName('propeller') ?? null);
       this.wingmenPropAngles.push(i * 1.7);
     }
 
@@ -784,13 +787,8 @@ export class CombatVisuals {
     this.contrails.renderOrder = 4;
     this.addPool('contrails', this.contrails);
 
-    const bf109Mat = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      flatShading: true,
-      roughness: 0.82,
-      metalness: 0.1,
-    });
-    this.bf109ProxyMesh = new THREE.Mesh(createBf109ProxyGeometry(), bf109Mat);
+    this.bf109ProxyMesh = createBf109Proxy();
+    this.bf109PropNode = this.bf109ProxyMesh.getObjectByName('propeller')!;
     this.bf109ProxyMesh.frustumCulled = false;
     this.bf109 = new THREE.Group();
     this.bf109.visible = false;
@@ -798,7 +796,7 @@ export class CombatVisuals {
     this.piaveEntitiesGroup.add(this.bf109);
 
     if (assetLoader) {
-      this.wireGlbModels(assetLoader);
+      this.loadFlak(assetLoader);
     }
 
     const pierObj = scene.getObjectByName('piave_bridge_piers');
@@ -812,43 +810,27 @@ export class CombatVisuals {
     }
   }
 
-  private wireGlbModels(assetLoader: AssetLoader): void {
-    // Share the already-cached p47.glb template across Ala 2 & Ala 3 (zero extra VRAM).
-    void assetLoader
-      .loadAssetOrProxy('p47', () => new THREE.Group())
-      .then((loaded) => {
-        if (loaded.source !== 'glb') return;
-        for (let i = 0; i < this.wingmenGroups.length; i += 1) {
-          const group = this.wingmenGroups[i]!;
-          const proxy = this.wingmenProxies[i]!;
-          group.remove(proxy);
-          proxy.traverse((child) => {
-            if (child instanceof THREE.Mesh) {
-              child.geometry.dispose();
-              const mats = Array.isArray(child.material) ? child.material : [child.material];
-              for (const m of mats) m.dispose();
-            }
-          });
-          const model = i === 0 ? loaded.object : loaded.object.clone(true);
-          group.add(model);
-          this.wingmenPropNodes[i] = model.getObjectByName('propeller') ?? null;
-        }
-      });
-
+  private loadFighter(assetLoader: AssetLoader): void {
     void assetLoader
       .loadAssetOrProxy('bf109', () => new THREE.Group())
       .then((loaded) => {
         if (loaded.source !== 'glb') return;
         this.bf109.remove(this.bf109ProxyMesh);
         this.bf109ProxyMesh.geometry.dispose();
+        if (this.bf109PropNode instanceof THREE.Mesh) this.bf109PropNode.geometry.dispose();
         (this.bf109ProxyMesh.material as THREE.Material).dispose();
         loaded.object.traverse((child) => {
           if (child instanceof THREE.Mesh) child.frustumCulled = false;
         });
+        const gear = loaded.object.getObjectByName('gear');
+        if (gear) gear.visible = false;
         this.bf109.add(loaded.object);
         this.bf109PropNode = loaded.object.getObjectByName('propeller') ?? null;
+        if (this.bf109PropNode) this.bf109PropNode.rotation.z = this.bf109PropAngle;
       });
+  }
 
+  private loadFlak(assetLoader: AssetLoader): void {
     void assetLoader
       .loadAssetOrProxy('flak88', () => new THREE.Group())
       .then((loaded) => {
@@ -970,6 +952,7 @@ export class CombatVisuals {
     if (this.vehicleLoader && renderState.screen === 'mission') {
       this.loadTrain(this.vehicleLoader);
       void this.loadTruck(this.vehicleLoader);
+      this.loadFighter(this.vehicleLoader);
       this.vehicleLoader = undefined;
     }
     this.syncTrucks(combat, alpha);
@@ -1839,7 +1822,7 @@ export class CombatVisuals {
     this.bf109.quaternion.copy(tmpQuat);
 
     if (propDt > 0) {
-      const spinRate = computePropSpinRate(0.92, f.speed);
+      const spinRate = computePropSpinRate(0.92, lenVec3(f.velocity));
       this.bf109PropAngle = (this.bf109PropAngle + spinRate * propDt) % (Math.PI * 2);
     }
     if (this.bf109PropNode) {
@@ -1865,23 +1848,29 @@ export class CombatVisuals {
       const qa = quatFromEulerYXZDeg(w.prevRotationDeg.x, w.prevRotationDeg.y, w.prevRotationDeg.z);
       const qb = quatFromEulerYXZDeg(w.rotationDeg.x, w.rotationDeg.y, w.rotationDeg.z);
       const q = quatSlerp(qa, qb, alpha);
-      tmpQuat.set(q.x, q.y, q.z, q.w);
-      group.quaternion.copy(tmpQuat);
+      group.quaternion.set(q.x, q.y, q.z, q.w);
+      const departing = w.phase === 'GROUND' || w.phase === 'TAKEOFF';
+      if (departing) {
+        // Wingmen add the runway elevation to a wheel height that already includes it.
+        const lift = wy - WORLD_CONFIG.runway.y - WINGMEN_CONFIG.wheelY;
+        const offset = WORLD_CONFIG.runway.y * (1 - THREE.MathUtils.smoothstep(lift, 0, 2));
+        group.position.y = Math.max(WINGMEN_CONFIG.wheelY, wy - offset);
+      }
+      poseP47(group, departing ? group.position.y - WORLD_CONFIG.runway.y : Infinity);
 
       const inferredThrottle = clamp((w.speed - 20) / 45, 0.35, 1.0);
       const spinRate = computePropSpinRate(inferredThrottle, w.speed);
       const nextAngle =
         ((this.wingmenPropAngles[i] ?? 0) + spinRate * propDt) % (Math.PI * 2);
       this.wingmenPropAngles[i] = nextAngle;
-      const propNode = this.wingmenPropNodes[i];
+      const propNode = group.getObjectByName('propeller');
       if (propNode) {
         propNode.rotation.z = nextAngle;
       }
 
       if (spinRate > 19) {
-        tmpVecA.set(-0.0016, -0.0134, -4.55).applyQuaternion(tmpQuat);
-        tmpObj.position.set(wx + tmpVecA.x, wy + tmpVecA.y, wz + tmpVecA.z);
-        tmpObj.quaternion.copy(tmpQuat);
+        tmpObj.position.set(-0.0016, -0.0134, -4.55).applyQuaternion(group.quaternion).add(group.position);
+        tmpObj.quaternion.copy(group.quaternion);
         tmpObj.rotateZ(nextAngle * 0.72 + i * 1.7);
         tmpObj.scale.set(1, 1, 1);
         tmpObj.updateMatrix();

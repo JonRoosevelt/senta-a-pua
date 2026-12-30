@@ -1,10 +1,12 @@
 import * as THREE from 'three';
 import type { WorldRenderState } from '../core/state.ts';
 import { computePropSpinRate } from '../flight/flightModel.ts';
+import { PIAVE_RETURN, SUFFOLK_RETURN } from '../mission/campaignRunways.ts';
+import { PISA_RUNWAY } from '../mission/segundaRunway.ts';
 import type { SegundaTrainId } from '../combat/segundaTrain.ts';
 import type { SegundaSession } from '../mission/segundaSession.ts';
 import type { MissionSession } from '../mission/session.ts';
-import type { AssetLoader } from '../render/assetLoader.ts';
+import { retireFallbackObject, type AssetLoader } from '../render/assetLoader.ts';
 import { computeSunDirectionTuple, LIGHTING_CONFIG, PALETTE } from '../render/palette.ts';
 import { DEFAULT_LIVE_TUNING, type LiveTuning } from '../tuning/tuningSchema.ts';
 import { updateAirfieldFlags } from './airfieldFlags.ts';
@@ -12,7 +14,7 @@ import { createAirfieldStructures, createAutumnFoliage } from './airfieldProps.t
 import { createAtmosphere, type Atmosphere } from './atmosphere.ts';
 import { CombatVisuals } from './combatVisuals.ts';
 import { createCountryside } from './countryside.ts';
-import { createP47Proxy } from './p47Proxy.ts';
+import { createP47, poseP47 } from './p47.ts';
 import { createPiaveRiverAndBridge, updatePiaveWater } from './piave.ts';
 import { preparePiaveBatch } from './piaveStatic.ts';
 import {
@@ -44,22 +46,12 @@ export interface WorldSceneOptions {
   mobile?: boolean;
 }
 
-function retireFallbackObject(target: THREE.Object3D | null): void {
-  if (!target) return;
-  target.visible = false;
-  target.parent?.remove(target);
-  const geometries = new Set<THREE.BufferGeometry>();
-  const materials = new Set<THREE.Material>();
-  target.traverse((child) => {
-    if (child instanceof THREE.Mesh) {
-      geometries.add(child.geometry);
-      const mats = Array.isArray(child.material) ? child.material : [child.material];
-      for (const m of mats) materials.add(m);
-    }
-  });
-  for (const g of geometries) g.dispose();
-  for (const m of materials) m.dispose();
-}
+const RUNWAYS = {
+  piave: PIAVE_RETURN.runway,
+  suffolk: SUFFOLK_RETURN.runway,
+  segunda: PISA_RUNWAY,
+  prologue: undefined,
+};
 
 const INSTANCED_SCENERY_KEYS: ReadonlyArray<keyof WorldPropPlacements> = [
   'piave-truck',
@@ -115,7 +107,6 @@ export class PoValleyWorldScene {
   private suffolkWorld: SuffolkWorld | null = null;
   private segundaWorld: SegundaWorld | null = null;
   private lastSimTimeSec = 0;
-  private propellerNode: THREE.Object3D | null = null;
   private atmosphereEnabled = true;
   private liveTuning: LiveTuning = { ...DEFAULT_LIVE_TUNING };
   private propBlurMaxOpacity: number = DEFAULT_LIVE_TUNING.propBlurOpacity;
@@ -169,29 +160,12 @@ export class PoValleyWorldScene {
     this.gradientSky = this.skyDome.material;
     this.scene.add(this.skyDome);
 
-    this.playerRoot = new THREE.Group();
+    this.playerRoot = createP47(assetLoader);
     this.playerRoot.name = 'player_aircraft';
     this.scene.add(this.playerRoot);
 
     this.playerPropBlur = createPropBlurDisc();
     this.playerRoot.add(this.playerPropBlur);
-
-    // Mount immediate procedural proxy synchronously, then queue p47 first before airfield/bridge/combat.
-    const initialProxy = createP47Proxy();
-    this.attachPlayerModel(initialProxy);
-
-    void assetLoader.loadAssetOrProxy('p47', createP47Proxy).then((loaded) => {
-      if (loaded.source === 'glb') {
-        this.attachPlayerModel(loaded.object);
-        initialProxy.traverse((child) => {
-          if (child instanceof THREE.Mesh) {
-            child.geometry.dispose();
-            const mats = Array.isArray(child.material) ? child.material : [child.material];
-            for (const m of mats) m.dispose();
-          }
-        });
-      }
-    });
 
     this.piaveRoot = new THREE.Group();
     this.piaveRoot.name = 'piave_world_root';
@@ -303,18 +277,6 @@ export class PoValleyWorldScene {
 
     // Combat visuals look up the bridge pier InstancedMesh by name, so build after the bridge.
     this.combatVisuals = new CombatVisuals(this.scene, assetLoader, sunDir);
-  }
-
-  private attachPlayerModel(model: THREE.Object3D): void {
-    const keep = this.playerPropBlur;
-    for (let i = this.playerRoot.children.length - 1; i >= 0; i -= 1) {
-      const child = this.playerRoot.children[i]!;
-      if (child !== keep) {
-        this.playerRoot.remove(child);
-      }
-    }
-    this.playerRoot.add(model);
-    this.propellerNode = model.getObjectByName('propeller') ?? null;
   }
 
   getTheatre(): TheatreId {
@@ -502,9 +464,12 @@ export class PoValleyWorldScene {
     this.playerRoot.quaternion.setFromEuler(this.euler);
     this.playerRoot.visible = !p.isDead && !pilotView;
 
-    if (this.propellerNode && !p.isDead) {
-      this.propellerNode.rotation.z = p.propAngle;
-    }
+    const runway = RUNWAYS[this.activeTheatre];
+    const nearStrip = runway && Math.abs(p.pos.x - runway.center.x) <= runway.width &&
+      Math.abs(p.pos.z - runway.center.z) <= runway.length / 2 + 300;
+    poseP47(this.playerRoot, nearStrip ? p.pos.y - runway.center.y : Infinity);
+    const prop = this.playerRoot.getObjectByName('propeller');
+    if (prop && !p.isDead) prop.rotation.z = p.propAngle;
 
     const spinRate = p.isDead ? 0 : computePropSpinRate(p.throttle, p.speed);
     const blurAlpha = THREE.MathUtils.smoothstep(spinRate, 19, 54);

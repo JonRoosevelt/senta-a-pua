@@ -1,10 +1,13 @@
 import { expect, it, vi } from 'vitest';
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { loadTrainer } from './trainer.ts';
 import { FIXED_DT } from '../src/core/clock.ts';
 import { createFlightInput } from '../src/core/input.ts';
+import { computePropSpinRate } from '../src/flight/flightModel.ts';
+import { SEGUNDA_CONFIG } from '../src/mission/segundaSession.ts';
 import { ChaseCameraController } from '../src/render/camera.ts';
 import { SegundaMemoryFlight } from '../src/mission/segundaMemoryFlight.ts';
+import { createP47 } from '../src/world/p47.ts';
 import { SegundaMemoryView } from '../src/world/segundaMemoryView.ts';
 
 function aircraft(name: string) {
@@ -24,8 +27,13 @@ it('renders independent world poses with regular chase and restores Italy on ren
   const scene = new THREE.Scene();
   const escorts = new THREE.Group();
   escorts.name = 'segunda_world_root';
-  const player = aircraft('player_aircraft');
-  const joel = aircraft('Joel');
+  const player = createP47();
+  player.name = 'player_aircraft';
+  const blur = new THREE.Group();
+  blur.name = 'player_prop_blur';
+  player.add(blur);
+  player.getObjectByName('gear')!.visible = true;
+  const joel = createP47();
   joel.position.set(-34, 15, 48);
   escorts.add(joel);
   scene.add(player, escorts);
@@ -42,6 +50,8 @@ it('renders independent world poses with regular chase and restores Italy on ren
           camera.updateMatrixWorld();
           const pair = world.children.find(node => node instanceof THREE.Group && node.visible && node !== escorts)!;
           expect(pair.children).toHaveLength(2);
+          expect(pair.getObjectByName('player_prop_blur')).toBeUndefined();
+          expect(pair.getObjectsByProperty('name', 'gear').map(gear => gear.visible)).toEqual([false, false]);
           for (const plane of pair.children) {
             for (const x of [-0.5, 0.5]) for (const y of [-0.2, 0.2]) for (const z of [-0.5, 0.5]) {
               const point = new THREE.Vector3(x, y, z).multiplyScalar(world === scene ? 12.43 : 1)
@@ -60,6 +70,25 @@ it('renders independent world poses with regular chase and restores Italy on ren
       expect(player.visible && joel.visible).toBe(true);
       expect(joel.position.toArray()).toEqual([-34, 15, 48]);
     }
+  }
+  const spinFrame = { width: 640, height: 320, left: 0, right: 0, top: 0, bottom: 0 };
+  const sample = (phase: 'approach' | 'italy', time: number) => {
+    let angles: number[] = [];
+    const renderer = { render(world: THREE.Scene, _camera: THREE.Camera) {
+      angles = world.children.at(-1)!.children.map(plane => plane.getObjectByName('propeller')!.rotation.z);
+    } } as THREE.WebGLRenderer;
+    view.render(renderer, { phase, planes }, spinFrame, time, time + (phase === 'italy' ? 50 : 0));
+    return angles;
+  };
+  const cruise = computePropSpinRate(SEGUNDA_CONFIG.approach.throttle, 38);
+  for (const phase of ['approach', 'italy'] as const) {
+    const start = sample(phase, 0);
+    const closing = sample(phase, 1);
+    expect(closing[0]! - start[0]!).toBeCloseTo(cruise, 8);
+    expect(closing[1]! - start[1]!).toBeGreaterThan(cruise);
+    expect(sample(phase, 1)).toEqual(closing);
+    const joined = sample(phase, 3);
+    sample(phase, 4).forEach((angle, i) => expect(angle - joined[i]!).toBeCloseTo(cruise, 8));
   }
   const chase = new ChaseCameraController(2);
   const frame = { width: 640, height: 320, left: 158, right: 198, top: 76, bottom: 64 };
@@ -162,10 +191,7 @@ it('renders independent world poses with regular chase and restores Italy on ren
 
 it.each([[1280, 720], [844, 390], [640, 320]])(
   'keeps both trainers inside the frame through peak bank and rollout at %i × %i', async (width, height) => {
-    const spec = 'node:fs';
-    const fs = await import(/* @vite-ignore */ spec) as { readFileSync(path: URL): Uint8Array };
-    const bytes = fs.readFileSync(new URL('../public/assets/cadet_trainer.glb', import.meta.url));
-    const { scene: trainer } = await new GLTFLoader().parseAsync(new Uint8Array(bytes).buffer, '');
+    const trainer = await loadTrainer();
     trainer.name = 'trainer';
     const { min, max } = new THREE.Box3().setFromObject(trainer);
     const frame = { width, height, left: 0, right: 0, top: 0, bottom: 0 };
@@ -186,12 +212,24 @@ it.each([[1280, 720], [844, 390], [640, 320]])(
       let edge = 0;
       let depth = 0;
       let chooseSec = 0;
+      let checkedProps = false;
       const renderer = { render(world: THREE.Scene, eye: THREE.Camera) {
         if (flight.phase !== 'follow') return;
         eye.updateMatrixWorld();
         world.updateMatrixWorld();
         const planes = world.getObjectsByProperty('name', 'trainer');
         expect(planes).toHaveLength(2);
+        if (!checkedProps) {
+          const { ramos, peixoto } = flight.planes;
+          expect(ramos.propAngle).not.toBe(peixoto.propAngle);
+          for (const [i, pose] of [ramos, peixoto].entries()) {
+            const plane = planes[i]!;
+            expect(plane.scale.toArray()).toEqual([8, 8, 8]);
+            expect(plane.getObjectByName('propeller')!.rotation.z).toBeCloseTo(pose.propAngle, 8);
+            expect(plane.rotation.x).toBeCloseTo(THREE.MathUtils.degToRad(pose.rotationDeg.x), 8);
+          }
+          checkedProps = true;
+        }
         for (const plane of planes) {
           for (const x of [min.x, max.x]) for (const y of [min.y, max.y]) for (const z of [min.z, max.z]) {
             const point = new THREE.Vector3(x, y, z).applyMatrix4(plane.matrixWorld).project(eye);
@@ -206,10 +244,18 @@ it.each([[1280, 720], [844, 390], [640, 320]])(
         if (flight.phase === 'join' || flight.phase === 'pass') input.throttleDelta = 1;
         if (flight.phase === 'choose') chooseSec += FIXED_DT;
         if (chooseSec >= 2.35 && peak < 53) input.roll = side;
+        const { ramos, peixoto } = flight.planes;
+        const previous = [ramos.propAngle, peixoto.propAngle];
         flight.step(FIXED_DT, input, true);
+        if (!checkedProps && flight.phase === 'follow') {
+          for (const [j, pose] of [ramos, peixoto].entries()) {
+            expect(pose.propAngle - previous[j]!).toBeCloseTo(computePropSpinRate(pose.throttle, pose.speed) * FIXED_DT, 8);
+          }
+        }
         peak = Math.max(peak, -side * flight.planes.ramos.rotationDeg.z);
         view.render(renderer, flight, frame, 0, i * FIXED_DT);
       }
+      expect(checkedProps).toBe(true);
       expect(peak).toBeGreaterThan(53);
       expect(flight.phase).toBe('closing');
       expect(Math.abs(flight.planes.ramos.rotationDeg.z)).toBeLessThan(1);

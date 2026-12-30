@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { computePropSpinRate } from '../flight/flightModel.ts';
+import { SEGUNDA_CONFIG } from '../mission/segundaSession.ts';
 import { ChaseCameraController } from '../render/camera.ts';
 import type { SegundaMemoryFlight } from '../mission/segundaMemoryFlight.ts';
 import { brazilLandscape } from './segundaBrazil.ts';
@@ -16,6 +18,7 @@ export interface MemoryFrame {
 const radians = THREE.MathUtils.degToRad;
 const pitch = radians(28);
 const span = 12.43;
+const italySpeed = 38;
 
 function framePair(camera: THREE.PerspectiveCamera, frame: MemoryFrame,
   gap: number, lead: number, unit: number) {
@@ -38,6 +41,8 @@ export class SegundaMemoryView {
   private readonly focus = new THREE.Vector3();
   private readonly chaseRotation = new THREE.Quaternion();
   private lastFlightTime = 0;
+  private lastItalyTime = 0;
+  private lastItalyPhase?: 'approach' | 'italy';
   private leadView = 0;
   private followBack = 0;
   private readonly trainerCorners: THREE.Vector3[] = [];
@@ -70,7 +75,13 @@ export class SegundaMemoryView {
     const delta = joel.position.clone().sub(this.origin).applyAxisAngle(THREE.Object3D.DEFAULT_UP, -this.heading);
     this.startGap = THREE.MathUtils.clamp(-delta.x / span, 2, 4);
     this.startTrail = THREE.MathUtils.clamp(delta.z / span, 1.6, 3);
-    this.italy.add(player.clone(), joel.clone());
+    for (const original of [player, joel]) {
+      const plane = original.clone();
+      plane.getObjectByName('player_prop_blur')?.removeFromParent();
+      const gear = plane.getObjectByName('gear');
+      if (gear) gear.visible = false;
+      this.italy.add(plane);
+    }
     const bounds = new THREE.Box3().setFromObject(trainer);
     if (!bounds.isEmpty()) {
       const { min, max } = bounds;
@@ -92,14 +103,30 @@ export class SegundaMemoryView {
     if (phase === 'deck' || phase === 'finished' || phase === 'cancelled') return;
     if (phase === 'approach' || phase === 'italy') {
       const returning = phase === 'italy';
-      const t = THREE.MathUtils.smoothstep(phaseSeconds, 0, returning ? 1.4 : 2.6);
+      const duration = returning ? 1.4 : 2.6;
+      const t = THREE.MathUtils.smoothstep(phaseSeconds, 0, duration);
+      const startGap = returning ? 1.6 : this.startGap;
+      const startTrail = returning ? 0.3 : this.startTrail;
+      const previous = phase === this.lastItalyPhase ? this.lastItalyTime : 0;
+      const dt = phaseSeconds - previous;
+      if (dt > 0) {
+        const closing = (t - THREE.MathUtils.smoothstep(previous, 0, duration)) * span / dt;
+        const joelSpeed = Math.hypot((startGap - 1.6) * closing, italySpeed + startTrail * closing);
+        for (const plane of this.italy.children) {
+          const speed = plane === this.italy.children[0] ? italySpeed : joelSpeed;
+          const prop = plane.getObjectByName('propeller');
+          if (prop) prop.rotation.z += computePropSpinRate(SEGUNDA_CONFIG.approach.throttle, speed) * dt;
+        }
+      }
+      this.lastItalyTime = phaseSeconds;
+      this.lastItalyPhase = phase;
       const dip = Math.sin(Math.PI * THREE.MathUtils.smoothstep(phaseSeconds, WING_DIP_SEC, WING_DIP_SEC + 0.9));
-      const gap = THREE.MathUtils.lerp(returning ? 1.6 : this.startGap, 1.6, t);
-      const lead = (returning ? 0.3 : this.startTrail) * (1 - t);
-      this.italy.position.set(0, 0, -phaseSeconds * 38).applyAxisAngle(THREE.Object3D.DEFAULT_UP, this.heading)
+      const gap = THREE.MathUtils.lerp(startGap, 1.6, t);
+      const lead = startTrail * (1 - t);
+      this.italy.position.set(0, 0, -phaseSeconds * italySpeed).applyAxisAngle(THREE.Object3D.DEFAULT_UP, this.heading)
         .add(this.origin);
       this.italy.rotation.y = this.heading;
-      this.place(this.italy, frame, gap, lead, span, elapsedSeconds,
+      this.place(this.italy, frame, gap, lead, span,
         returning ? -planes.ramos.rotationDeg.z * (1 - t) : 0, returning ? -planes.peixoto.rotationDeg.z * (1 - t) : -14 * dip);
       const originals = [this.player, ...this.escorts];
       const visibility = originals.map(node => node.visible);
@@ -169,7 +196,7 @@ export class SegundaMemoryView {
   }
 
   private place(pair: THREE.Group, frame: MemoryFrame, gap: number, lead: number, unit: number,
-    seconds: number, rightBank: number, leftBank: number) {
+    rightBank: number, leftBank: number) {
     const right = pair.children[0]!;
     const left = pair.children[1]!;
     right.visible = left.visible = true;
@@ -177,10 +204,6 @@ export class SegundaMemoryView {
     left.position.set(-gap * unit, 0, lead * unit);
     right.rotation.set(0, 0, -radians(rightBank));
     left.rotation.set(0, 0, -radians(leftBank));
-    for (const plane of pair.children) {
-      const prop = plane.getObjectByName('propeller');
-      if (prop) prop.rotation.z = seconds * 47;
-    }
     framePair(this.camera, frame, gap, lead, unit);
     this.camera.position.addScaledVector(left.position, 0.5);
     this.camera.position.applyQuaternion(pair.quaternion).add(pair.position);
