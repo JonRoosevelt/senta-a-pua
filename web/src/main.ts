@@ -534,9 +534,9 @@ async function boot(): Promise<void> {
     else touch?.setHudLockHighlights(overlay);
   };
 
-  const resetInputs = (): void => {
-    touch?.clearHeldActions();
-    keyboard.clearHeldActions();
+  const resetInputs = (keepFlight = false): void => {
+    touch?.clearHeldActions(keepFlight);
+    keyboard.clearHeldActions(keepFlight);
     session.segunda.suppressHeldInput();
   };
 
@@ -1081,7 +1081,9 @@ async function boot(): Promise<void> {
       }
       const previousSuffolkPhase = session.suffolk.phase;
       const suffolkSpawnRevision = session.suffolk.runwaySpawnRevision;
-      const piaveSpawnRevision = session.piaveRunwaySpawnRevision;
+      const piaveSpawnRevision = session.piaveSpawnRevision;
+      const piaveRunwaySpawnRevision = session.piaveRunwaySpawnRevision;
+      const checkpoint = state.mission.checkpointId;
       const input = inputSource.sample(dt);
       const sources = keyboard.getLastSampleSources();
       const touchInteracting = Boolean(touch?.isInteracting());
@@ -1107,7 +1109,7 @@ async function boot(): Promise<void> {
       if (call?.id === 'pro_hit_blind') call.playing = sound.isBlastRadioPlaying;
       session.step(dt, input, startRecon);
       if (suffolkSpawnRevision !== session.suffolk.runwaySpawnRevision ||
-          piaveSpawnRevision !== session.piaveRunwaySpawnRevision) {
+          piaveRunwaySpawnRevision !== session.piaveRunwaySpawnRevision) {
         resetInputs();
         if (previousSuffolkPhase === 'CLEARANCE' && session.suffolk.phase === 'FINAL') arrival.start(null);
         const pad = keyboard.getActiveGamepad();
@@ -1115,6 +1117,12 @@ async function boot(): Promise<void> {
         touch?.syncThrottle();
         cameraController.snapToPlayer(state.player);
         lastObservedDead = state.player.isDead;
+      } else if (piaveSpawnRevision !== session.piaveSpawnRevision) {
+        resetInputs();
+        touch?.syncThrottle();
+      } else if (checkpoint !== state.mission.checkpointId && session.isContinuousPiaveFlight(piaveSpawnRevision)) {
+        // Another fixed step can sample held fire before the next frame.
+        resetInputs(true);
       }
       if (segundaTick) {
         if (leavingPisa && session.segunda.isRailFlight) arrival.start('rail');
@@ -1493,6 +1501,7 @@ async function boot(): Promise<void> {
   let lastObservedPaused = state.mission.paused;
   let lastObservedDead = state.player.isDead;
   let lastObservedCheckpoint = state.mission.checkpointId;
+  let lastPiaveSpawn = session.piaveSpawnRevision;
 
   const frame = (nowMs: number) => {
     const cpuStart = performance.now();
@@ -1539,15 +1548,17 @@ async function boot(): Promise<void> {
     if (
       state.mission.screen !== lastObservedScreen ||
       state.mission.paused !== lastObservedPaused ||
-      state.player.isDead !== lastObservedDead ||
-      (checkpoint !== lastObservedCheckpoint && !segundaCheckpointHandled)
+      state.player.isDead !== lastObservedDead
     ) {
       lastObservedScreen = state.mission.screen;
       lastObservedPaused = state.mission.paused;
       lastObservedDead = state.player.isDead;
       resetInputs();
+    } else if (checkpoint !== lastObservedCheckpoint && !segundaCheckpointHandled) {
+      resetInputs(session.isContinuousPiaveFlight(lastPiaveSpawn));
     }
     lastObservedCheckpoint = checkpoint;
+    lastPiaveSpawn = session.piaveSpawnRevision;
 
     if (entry && (state.mission.screen !== 'briefing' || entry.chapter !== getChapter(state))) entry = null;
     if (entry) {

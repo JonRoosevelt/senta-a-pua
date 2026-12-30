@@ -2,6 +2,7 @@
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { WEAPONS_CONFIG } from '../src/combat/config.ts';
 import { FIXED_DT } from '../src/core/clock.ts';
+import { WORLD_CONFIG } from '../src/core/config.ts';
 import { createInitialGameState } from '../src/core/state.ts';
 import { createMissionSession } from '../src/mission/session.ts';
 import { BrowserInputSource } from '../src/platform/browserInput.ts';
@@ -129,3 +130,105 @@ it.each(['pointercancel', 'lostpointercapture', 'touchcancel', 'blur', 'hidden',
     expect(sample().fire).toBe(false);
   },
 );
+
+it.each(['campaign', 'replay'])('keeps both drags through Piave flight checkpoints in %s', mode => {
+  const { touch, stick, throttle, fire, sample } = controls();
+  const bomb = touch.root.querySelector('.touch-btn--bomb')!;
+  const session = createMissionSession(createInitialGameState(), { previewMissions: true });
+  session.bootToMenu();
+  if (mode === 'replay') expect(session.startChapterReplay('piave')).toBe(true);
+  else session.newGame('piave');
+  session.launchMission();
+  const { mission, player, save } = session.state;
+  const writes = save.writeCount;
+  expect(mission.checkpointId).toBe('takeoff');
+  Object.assign(player, { isOnGround: false, takeoffMode: false, speed: 55, throttle: 0.75 });
+  pointer(stick, 'pointerdown', 2);
+  pointer(throttle, 'pointerdown', 3);
+  const { formationPoint, ipPoint } = WORLD_CONFIG.landmarks;
+  for (const [checkpoint, z] of [['form_up', 600], ['navigate', formationPoint.z], ['target_run', ipPoint.z]] as const) {
+    const spawn = session.piaveSpawnRevision;
+    Object.assign(player.pos, { x: 0, y: 80, z });
+    session.step(FIXED_DT, sample());
+    expect(mission.checkpointId).toBe(checkpoint);
+    pointer(fire, 'pointerdown', 4);
+    pointer(bomb, 'pointerdown', 5);
+    pointer(bomb, 'pointerup', 5);
+    touch.clearHeldActions(session.isContinuousPiaveFlight(spawn));
+    expect(sample()).toMatchObject({ roll: 1, throttleDelta: 1, fire: false, bomb: false });
+    expect(fire.classList.contains('is-pressed')).toBe(false);
+    pointer(fire, 'pointerup', 4);
+    pointer(stick, 'pointermove', 2, 100);
+    pointer(throttle, 'pointermove', 3, 100);
+    expect(sample()).toMatchObject({ throttleDelta: -1, fire: false, bomb: false });
+    expect(sample().pitch).toBeGreaterThan(0);
+    pointer(stick, 'pointermove', 2);
+    pointer(throttle, 'pointermove', 3);
+  }
+  if (mode === 'campaign') expect(save.lastCheckpointId).toBe('target_run');
+  else expect(save.writeCount).toBe(writes);
+  pointer(stick, 'pointerup', 2);
+  pointer(throttle, 'pointercancel', 3);
+  expect(touch.isInteracting()).toBe(false);
+});
+
+it.each(['jump', 'reset', 'pause', 'death', 'recon', 'blur'])('drops both Piave drags on %s', reason => {
+  const { touch, stick, throttle, sample } = controls();
+  const session = createMissionSession(createInitialGameState());
+  session.newGame('piave');
+  session.launchMission();
+  const spawn = session.piaveSpawnRevision;
+  pointer(stick, 'pointerdown', 2);
+  pointer(throttle, 'pointerdown', 3);
+  if (reason === 'jump') expect(session.jumpToCheckpoint('form_up')).toBe(true);
+  if (reason === 'reset') {
+    session.step(FIXED_DT, { ...sample(), reset: true });
+    expect(session.state.mission.checkpointId).toBe('takeoff');
+    expect(session.state.player.throttle).toBeGreaterThan(0);
+  }
+  if (reason === 'pause') session.pause();
+  if (reason === 'death') session.killPlayer();
+  if (reason === 'recon') session.state.mission.reconActive = true;
+  if (reason === 'blur') window.dispatchEvent(new Event('blur'));
+  else touch.clearHeldActions(session.isContinuousPiaveFlight(spawn));
+  touch.syncThrottle();
+  pointer(stick, 'pointermove', 2, 100);
+  pointer(throttle, 'pointermove', 3, 100);
+  expect(sample()).toMatchObject({ pitch: 0, roll: 0, throttleDelta: 0 });
+  expect(touch.isInteracting()).toBe(false);
+});
+
+it('keeps held flight keys through formation until release or blur', () => {
+  const base = new BrowserInputSource(window, () => []);
+  onTestFinished(() => base.dispose());
+  const key = (type: 'keydown' | 'keyup', code: string, repeat = false) =>
+    window.dispatchEvent(new KeyboardEvent(type, { code, repeat }));
+  const session = createMissionSession(createInitialGameState());
+  session.newGame('piave');
+  session.launchMission();
+  const spawn = session.piaveSpawnRevision;
+  const { player, mission } = session.state;
+  Object.assign(player, { isOnGround: false, takeoffMode: false, speed: 55, throttle: 0.75 });
+  Object.assign(player.pos, { x: 0, y: 80, z: 600 });
+  const axes = ['ArrowDown', 'KeyD', 'ShiftRight'];
+  const actions = ['Space', 'KeyB', 'KeyG', 'KeyR', 'KeyQ'];
+  const held = { pitch: 1, roll: 1, throttleDelta: 1, fire: false, bomb: false, reset: false, lookYaw: 0 };
+  for (const code of axes) key('keydown', code);
+  expect(base.sample(FIXED_DT)).toMatchObject(held);
+  session.step(FIXED_DT, base.sample(FIXED_DT));
+  expect(mission.checkpointId).toBe('form_up');
+  for (const code of actions) key('keydown', code);
+  expect(base.sample(FIXED_DT)).toMatchObject({ fire: true, bomb: true, reset: true, lookYaw: -1 });
+  base.clearHeldActions(session.isContinuousPiaveFlight(spawn));
+  expect(base.sample(FIXED_DT)).toMatchObject(held);
+  for (const code of [...axes, ...actions]) key('keydown', code, true);
+  expect(base.sample(FIXED_DT)).toMatchObject(held);
+  for (const code of [...axes, ...actions]) key('keyup', code);
+  expect(base.sample(FIXED_DT)).toMatchObject({ pitch: 0, roll: 0, throttleDelta: 0 });
+  key('keydown', 'KeyA');
+  key('keydown', 'Space');
+  expect(base.sample(FIXED_DT)).toMatchObject({ roll: -1, fire: true });
+  window.dispatchEvent(new Event('blur'));
+  key('keydown', 'KeyA', true);
+  expect(base.sample(FIXED_DT)).toMatchObject({ roll: 0, fire: false });
+});
