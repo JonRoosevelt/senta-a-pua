@@ -189,16 +189,17 @@ export class TouchControls implements InputSource {
     return false;
   }
 
-  clearHeldActions(): void {
+  clearHeldActions(keepFlight = false): void {
     this.fireTap = false;
     this.bombTap = false;
     this.buttonPointerKeys.clear();
+    this.fireBtn.classList.remove('is-pressed');
+    this.bombBtn.classList.remove('is-pressed');
+    if (keepFlight) return;
     this.stickX = 0;
     this.stickY = 0;
     this.stickPointer = null;
     this.throttlePointer = null;
-    this.fireBtn.classList.remove('is-pressed');
-    this.bombBtn.classList.remove('is-pressed');
     this.stick.classList.remove('is-active');
     this.positionKnob();
   }
