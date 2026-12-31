@@ -650,7 +650,7 @@ export class AppScreens {
           <div class="screen-prompt-bar" data-role="debrief-prompt" aria-live="polite"></div>
         </div>
         <div class="segunda-diary-panel" data-template="${SEGUNDA_DIARY.template}" hidden>
-          <div class="cutscene-controls" hidden>${frameControls()}<button type="button" class="cutscene-ctrl-btn" data-action="toggle-sound">SOM</button></div>
+          <div class="cutscene-controls" hidden>${frameControls()}<button type="button" class="cutscene-ctrl-btn" data-action="toggle-sound">SOM</button><button type="button" class="cutscene-ctrl-btn" data-action="diary-skip">PULAR</button></div>
           <div class="campaign-reading" tabindex="0" hidden></div>
           <img class="illustrated-card-art" data-role="segunda-diary" alt="Diário de Roberto Pessoa Ramos, 12ª missão, 10 de dezembro de 1944. Asa direita atingida." decoding="async" hidden />
           ${captionStrip('segunda-diary-caption')}
@@ -1279,6 +1279,9 @@ export class AppScreens {
         break;
       case 'flashback-next':
         this.advanceCutscene(true);
+        break;
+      case 'diary-skip':
+        this.finishSegundaDiary();
         break;
       case 'diary-retry-audio':
         if (this.active === 'debrief' && !this.diaryRetry.hidden) {
@@ -2361,6 +2364,7 @@ export class AppScreens {
       return !this.flashbackNextBtn.hidden ? this.flashbackNextBtn : q<HTMLElement>(this.flashbackCutsceneEl, '[data-action="flashback-skip"]');
     }
     if (this.active === 'debrief') {
+      if (this.diaryElapsedSec !== null) return q(this.segundaDiaryEl.parentElement!, '[data-action="campaign-pause"]');
       const piaveCont = this.debriefActionsEl.querySelector<HTMLElement>('[data-action="piave-continue"]:not(:disabled)');
       if (piaveCont && piaveCont.closest('[hidden]') === null) return piaveCont;
       const retry = this.debriefActionsEl.querySelector<HTMLElement>('[data-action="retry"]:not(:disabled)');
@@ -2738,6 +2742,10 @@ export class AppScreens {
     }
     if (this.campaignFrame && !q(this.campaignFrame, '.campaign-reading').hidden) {
       this.closeReading();
+      return true;
+    }
+    if (this.diaryElapsedSec !== null) {
+      this.finishSegundaDiary();
       return true;
     }
     if (this.active === 'missions') {
@@ -3422,7 +3430,9 @@ export class AppScreens {
     this.diaryRetry.hidden = true;
     this.segundaDiaryEl.src = resolvePublicUrl('/briefing/segunda/diary.svg');
     this.diaryElapsedSec = 0;
+    this.debriefActionsEl.parentElement!.hidden = true;
     q(this.segundaDiaryEl.parentElement!, '.cutscene-controls').hidden = false;
+    this.primaryFocusForActiveScreen()?.focus({ preventScroll: true });
     this.callbacks.onPlayBriefingAudio?.(
       resolvePublicUrl(SEGUNDA_DIARY.url),
       () => this.finishSegundaDiary(),
@@ -3446,13 +3456,14 @@ export class AppScreens {
     if (this.epilogue) {
       this.show('flashback');
       this.flashbackNextBtn.focus({ preventScroll: true });
-    }
+    } else this.diaryRetry.focus({ preventScroll: true });
   }
 
   private stopSegundaDiary(keepEpilogue = false): void {
     if (this.diaryElapsedSec === null) return;
     this.resetPlayback();
     q(this.segundaDiaryEl.parentElement!, '.cutscene-controls').hidden = true;
+    this.debriefActionsEl.parentElement!.hidden = false;
     this.epilogue = keepEpilogue;
     this.diaryElapsedSec = null;
     this.diaryRetry.hidden = false;

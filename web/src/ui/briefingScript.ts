@@ -25,6 +25,7 @@ export interface TacticalKey {
 }
 
 export interface CampaignPassage {
+  map?: boolean;
   tacticalKey?: TacticalKey;
   imageAlt?: string;
   template: 'cutscene' | 'briefing';
@@ -56,6 +57,7 @@ export type BriefingSlideId = (typeof BRIEFING_SLIDE_IDS)[number];
 
 const stillPose = { scale: 1, translateXPct: 0, translateYPct: 0 };
 const piaveChart = {
+  map: true,
   image: '/briefing/piave/route.svg',
   imageAlt: 'Decole da esquerda para a direita. Entre em formação e siga a curva da ferrovia até o rio Piave. A ponte tem quatro vãos. Destrua quaisquer dois dos três pilares para derrubá-la. Volte à pista e pouse.',
   kenBurns: { from: stillPose, to: stillPose },
@@ -244,6 +246,7 @@ export function buildTimedCaptions(
 }
 
 export const SUZZARA_MAP = {
+  map: true,
   image: '/briefing/suzzara/suzzara-map.svg',
   imageAlt: 'Dois canhões na entrada do pátio, três caminhões e um depósito no meio.',
   speaker: CAST.commander.name,
@@ -376,6 +379,7 @@ export const SUFFOLK_BRIEFING_SLIDES: ReadonlyArray<BriefingSlide> = [
         SUFFOLK_RETURN],
     },
     clearCaptionOnEnd: true,
+    map: true,
     image: '/briefing/suffolk/route.svg',
     imageAlt: 'Na ida, mantenha o mar à esquerda. O terceiro portão fica junto à praia. Vire para o interior no quarto. Depois da faixa de tiro e do círculo, atravesse o portão de saída. Você já estará na final. Pouse e pare na pista.',
     speaker: CAST.commander.name,
@@ -393,6 +397,7 @@ export const SUFFOLK_BRIEFING_SLIDES: ReadonlyArray<BriefingSlide> = [
 ];
 
 export const SEGUNDA_MAP = {
+  map: true,
   image: '/briefing/segunda/map.svg',
   imageAlt: 'Há trilhos dos dois lados do canal. Entre pelo sudeste. A casa da eclusa fica na margem oeste do canal. Procure canhões no vagão.',
 };

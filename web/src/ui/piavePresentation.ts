@@ -95,7 +95,7 @@ export class PiavePresentation {
     if (image?.dataset.ready !== 'yes' || !image.hidden) return;
     const prior = this.images.get(this.root.dataset.picture ?? '');
     this.stage.style.backgroundImage = name === 'room' && prior ? `url("${prior.src}")` : '';
-    this.stage.style.backgroundSize = name === 'room' ? 'cover' : 'contain';
+    this.stage.style.backgroundSize = 'cover';
     this.stage.style.backgroundPosition = name === 'room' ? 'center bottom' : 'center';
     for (const other of this.images.values()) other.hidden = other !== image;
     this.root.dataset.picture = name;
@@ -115,7 +115,7 @@ export class PiavePresentation {
     this.elapsed = 0;
     renderCaption(this.caption, null, '');
     const sequence = scene === 'opening' ? opening : scene === 'return' ? [PIAVE_CLOSING] : orders;
-    prepareFrame(this.root, sequence[0]!, sequence);
+    prepareFrame(this.root, cue, sequence);
     this.root.querySelector<HTMLElement>('.campaign-loading')!.hidden = false;
     this.root.dataset.piave = typeof scene === 'number' ? 'orders' : scene;
     this.stage.classList.remove('crossing', 'pair', 'bend');

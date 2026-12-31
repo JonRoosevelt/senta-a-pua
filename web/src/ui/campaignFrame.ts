@@ -104,6 +104,7 @@ export function syncTacticalKey(frame: HTMLElement, slide: BriefingSlide, elapse
 
 export function prepareFrame(frame: HTMLElement, passage: CampaignPassage, sequence: readonly CampaignPassage[]): void {
   frame.dataset.template = passage.template;
+  frame.classList.toggle('is-briefing-map', passage.template === 'briefing' && !!passage.map);
   frame.querySelector('.campaign-video')?.remove();
   const measure = frame.querySelector<HTMLElement>('.cue-measure')!;
   const reading = frame.querySelector<HTMLElement>('.campaign-reading')!;
@@ -147,16 +148,14 @@ export function prepareVideo(frame: HTMLElement, slide: BriefingSlide, url: (src
 }
 
 export function preparePlate(plate: HTMLImageElement, slide: BriefingSlide): void {
-  let extent = 1;
   for (const key of ['from', 'to'] as const) {
     const pose = slide.kenBurns[key];
-    plate.style.setProperty(`--kb-${key}-scale`, String(pose.scale));
+    // Translation follows scaling, so each edge needs half the extra width or height.
+    const shift = Math.max(Math.abs(pose.translateXPct), Math.abs(pose.translateYPct));
+    plate.style.setProperty(`--kb-${key}-scale`, String(Math.max(pose.scale, 1 + shift / 50)));
     plate.style.setProperty(`--kb-${key}-x`, `${pose.translateXPct}%`);
     plate.style.setProperty(`--kb-${key}-y`, `${pose.translateYPct}%`);
-    const shift = Math.max(Math.abs(pose.translateXPct), Math.abs(pose.translateYPct));
-    extent = Math.max(extent, pose.scale * (1 + 2 * shift / 100));
   }
-  plate.style.setProperty('--kb-fit', String(1 / extent));
   plate.style.setProperty('--kb-dur', `${slide.durationSec}s`);
   plate.style.animationDelay = '0s';
 }

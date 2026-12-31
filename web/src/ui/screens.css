@@ -360,7 +360,7 @@
   top: calc(max(12px, env(safe-area-inset-top)) + 106px);
 }
 
-.briefing-cutscene.is-tactical-plate .cutscene-plate {
+.campaign-frame.is-briefing-map :is(.cutscene-plate, .campaign-video, .piave-stage img) {
   object-fit: contain;
   animation: none;
   transform: none;
@@ -476,7 +476,7 @@
   opacity: 0;
   transition: opacity 0.5s ease-in-out;
   will-change: transform, opacity;
-  transform: scale(var(--kb-from-scale, 1)) translate3d(var(--kb-from-x, 0%), var(--kb-from-y, 0%), 0);
+  transform: translate3d(var(--kb-from-x, 0%), var(--kb-from-y, 0%), 0) scale(var(--kb-from-scale, 1));
 }
 
 .screen--briefing [data-slide="0"] .cutscene-plate,
@@ -566,10 +566,10 @@
 
 @keyframes cutscene-ken-burns {
   from {
-    transform: scale(var(--kb-from-scale, 1)) translate3d(var(--kb-from-x, 0%), var(--kb-from-y, 0%), 0);
+    transform: translate3d(var(--kb-from-x, 0%), var(--kb-from-y, 0%), 0) scale(var(--kb-from-scale, 1));
   }
   to {
-    transform: scale(var(--kb-to-scale, 1.06)) translate3d(var(--kb-to-x, 0%), var(--kb-to-y, 0%), 0);
+    transform: translate3d(var(--kb-to-x, 0%), var(--kb-to-y, 0%), 0) scale(var(--kb-to-scale, 1.06));
   }
 }
 
@@ -669,7 +669,7 @@
 
 .cutscene-ctrl-btn:hover,
 .cutscene-ctrl-btn:focus-visible {
-  background: rgba(230, 222, 200, 0.18);
+  background: #263441;
   outline: none;
 }
 
@@ -2804,13 +2804,9 @@
   transition: none;
 }
 
-[data-slide-id="suffolk_brief_01"] .cutscene-stage {
-  container-type: size;
-}
-
 [data-slide-id="suffolk_brief_01"] .cutscene-art {
   inset: 50% auto auto 50%;
-  width: min(100cqw, 100cqh * 1672 / 941);
+  width: max(100cqw, 100cqh * 1672 / 941);
   aspect-ratio: 1672 / 941;
   transform: translate(-50%, -50%);
 }
@@ -2949,7 +2945,7 @@
   display: block;
   position: absolute;
   inset: 0 0 max(var(--strip), calc(56px + env(safe-area-inset-bottom)));
-  background: center / contain no-repeat;
+  background: center / cover no-repeat;
   overflow: hidden;
 }
 
@@ -2961,8 +2957,8 @@
   object-fit: cover;
 }
 
-[data-slide-id="wedding"] .cutscene-plate,
-.piave-stage [data-frame="print"] { object-position: 50% 100%; }
+[data-slide-id="wedding"] :is(.cutscene-plate, .campaign-video),
+.piave-stage [data-frame="print"] { object-position: 45% 42%; }
 [data-piave] .cutscene-stamp {
   max-width: calc(100% - 44px);
   bottom: calc(var(--strip) + 10px);
@@ -2974,7 +2970,6 @@
   background: transparent;
 }
 .piave-stage [data-frame="return"] { object-position: 50% 0%; }
-.piave-stage :is([data-frame="print"], [data-frame="inah"], [data-frame="chart"]) { object-fit: contain; }
 
 [data-piave]:not([data-piave="orders"]) .cutscene-topbar {
   justify-content: flex-end;
@@ -3070,8 +3065,7 @@ body.input-gamepad-nav .screens-root * {
 }
 
 body.input-gamepad-nav .screen-btn:hover:not(.is-gamepad-focus):not(:focus-visible),
-body.input-gamepad-nav .mission-entry:hover:not(.is-gamepad-focus):not(:focus-visible),
-body.input-gamepad-nav .cutscene-ctrl-btn:hover:not(.is-gamepad-focus):not(:focus-visible) {
+body.input-gamepad-nav .mission-entry:hover:not(.is-gamepad-focus):not(:focus-visible) {
   background: rgba(230, 222, 200, 0.06);
 }
 
@@ -3105,9 +3099,10 @@ body.input-keyboard-nav .cutscene-ctrl-btn:focus-visible {
 
 .cutscene-prompt-bar {
   position: absolute;
-  left: 0;
-  bottom: 0;
+  left: var(--caption-left);
+  bottom: env(safe-area-inset-bottom);
   margin-top: 0;
+  background: #101820;
   font-size: 10px;
   opacity: 0.85;
   pointer-events: none;
@@ -3569,7 +3564,7 @@ body.input-keyboard-nav .cutscene-ctrl-btn:focus-visible {
   position: static;
   grid-row: 2;
   margin: 0;
-  padding: 0;
+  padding: 2px 6px;
   border: none;
   transform: none;
   animation: none;
@@ -3589,12 +3584,56 @@ body.input-keyboard-nav .cutscene-ctrl-btn:focus-visible {
   gap: 4px;
 }
 
-.campaign-frame .cutscene-plate,
-.campaign-frame .piave-stage img {
-  object-fit: contain;
-  transform: none;
-  animation: none;
+.campaign-frame.briefing-cutscene:not([hidden], .is-briefing-map) :is(.cutscene-stage, .piave-stage) {
+  /* Keep the free grid row measurable for automatic reading mode. */
+  position: static;
+  overflow: visible;
+  background-color: transparent;
 }
+
+.campaign-frame:not(.is-briefing-map) .piave-stage::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: inherit;
+}
+
+.campaign-frame.briefing-cutscene[data-slide-id="suffolk_brief_01"]:not([hidden]) .cutscene-stage {
+  position: absolute;
+  grid-area: auto;
+  inset: 0;
+  overflow: hidden;
+  container-type: size;
+}
+
+.campaign-frame:not(.is-briefing-map) .cutscene-art {
+  position: absolute;
+  overflow: hidden;
+}
+
+.campaign-frame:not(.is-briefing-map).is-tactical-plate .cutscene-stage {
+  display: flex;
+  align-items: end;
+}
+
+.campaign-frame:not(.is-briefing-map) .cutscene-tactical-key {
+  position: relative;
+  align-self: end;
+  max-width: 100%;
+}
+
+.campaign-frame .cutscene-eyebrow,
+.campaign-frame .cutscene-next-btn,
+.campaign-frame .cutscene-pause-hint {
+  background-color: #101820e6;
+}
+
+.campaign-frame .cutscene-eyebrow { padding: 3px 6px; flex: 0 1 auto; }
+.campaign-frame :is(.cutscene-stamp, .flashback-title-card) { justify-self: start; }
+.campaign-frame[data-slide-id="intro_01"] :is(.cutscene-plate, .campaign-video) { object-position: 40% 58%; }
+.campaign-frame:is([data-slide-id="intro_05"], [data-slide-id="ring"]) :is(.cutscene-plate, .campaign-video) { object-position: 38% 58%; }
+.campaign-frame[data-slide-id="flashback_02_roots_inah"] :is(.cutscene-plate, .campaign-video) { object-position: 72% 45%; }
+.campaign-frame[data-slide-id="flashback_03_realengo"] :is(.cutscene-plate, .campaign-video) { object-position: 38% 28%; }
 
 .campaign-frame .suffolk-hand,
 .campaign-frame .piave-stage svg { pointer-events: none; }
@@ -3606,6 +3645,18 @@ body.input-keyboard-nav .cutscene-ctrl-btn:focus-visible {
   gap: 4px;
   margin: 0;
   max-height: none;
+}
+
+@media (orientation: landscape) and (max-height: 420px) {
+  .campaign-frame.briefing-cutscene .cutscene-bottom {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto auto;
+  }
+  .campaign-frame .cutscene-bottom-actions { display: contents; }
+  .campaign-frame .cutscene-pause-hint { grid-area: 1 / 1 / 2 / -1; max-width: none; }
+  .campaign-frame .campaign-strip { grid-area: 2 / 1; min-width: 0; }
+  .campaign-frame .cutscene-bottom .screen-btn { grid-area: 2 / 2; min-width: 0; padding-inline: 8px; }
 }
 
 .campaign-frame .cutscene-bottom-actions { min-height: 46px; }
@@ -3647,7 +3698,33 @@ body.input-keyboard-nav .cutscene-ctrl-btn:focus-visible {
 .blast-caption .campaign-reading { min-height: 0; }
 .segunda-diary-panel:has(.cutscene-controls[hidden]) .campaign-strip { display: none; }
 .segunda-diary-panel .cutscene-controls:not([hidden]) { max-width: 100%; justify-content: center; }
-.segunda-diary-panel:has(.cutscene-controls:not([hidden])) img { max-height: calc(100dvh - var(--diary-caption-height) - 100px); object-fit: contain; }
+.illustrated-card .illustrated-card-copy[hidden] {
+  display: none;
+}
+
+.segunda-diary-panel:has(.cutscene-controls:not([hidden])) {
+  position: fixed;
+  inset: 0;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  padding: var(--caption-top) var(--caption-right) var(--caption-bottom) var(--caption-left);
+  background: #101820;
+}
+
+.segunda-diary-panel:has(.cutscene-controls:not([hidden])) img {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  object-fit: cover;
+  object-position: 44% 49%;
+}
+
+.segunda-diary-panel .campaign-strip { margin-top: auto; }
+.segunda-diary-panel .cutscene-controls { flex-shrink: 0; }
 .campaign-loading:not([hidden]), .media-pending .campaign-loading {
   display: block;
   grid-area: 4 / 1;
@@ -3703,7 +3780,7 @@ body.input-keyboard-nav .cutscene-ctrl-btn:focus-visible {
 
 .segunda-diary-panel .cutscene-controls[hidden] { display: none; }
 .segunda-diary-panel .campaign-reading { max-height: calc(100dvh - 130px); }
-.campaign-frame .cutscene-art :is(.cutscene-plate, .suffolk-hand) { animation: none; transform: none; object-fit: contain; }
+.campaign-frame .cutscene-art .cutscene-plate { animation: none; transform: none; }
 .campaign-frame:has(.campaign-reading:not([hidden])) :is(.cutscene-stamp, .flashback-title-card, .campaign-loading) { display: none; }
 .campaign-frame .campaign-reading { grid-row: 2 / 6; }
 .campaign-frame .cutscene-controls { flex-shrink: 1; }
@@ -3715,14 +3792,13 @@ body.input-keyboard-nav .cutscene-ctrl-btn:focus-visible {
   inset: 0;
   width: 100%;
   height: 100%;
-  object-fit: contain;
+  object-fit: cover;
   background: #0d1115;
   pointer-events: none;
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .campaign-frame:not(.is-tactical-plate, .is-horizon) .cutscene-plate.is-animating {
+  .campaign-frame:not(.is-briefing-map, .is-tactical-plate, .is-horizon) .cutscene-plate.is-animating {
     animation: cutscene-ken-burns var(--kb-dur) linear paused forwards;
-    scale: var(--kb-fit);
   }
 }

@@ -9,7 +9,7 @@ import {
   type CampaignPassage,
 } from '../src/ui/briefingScript.ts';
 import { SUFFOLK_CONFIG } from '../src/mission/suffolkConfig.ts';
-import { campaignFrame, prepareFrame, renderCaption, syncTacticalKey, updateTacticalKey } from '../src/ui/campaignFrame.ts';
+import { campaignFrame, prepareFrame, preparePlate, renderCaption, syncTacticalKey, updateTacticalKey } from '../src/ui/campaignFrame.ts';
 import { PIAVE_CLOSING, opening } from '../src/ui/piavePresentation.ts';
 import { AppScreens, BLAST_PASSAGES, type ScreenCallbacks } from '../src/ui/screens.ts';
 
@@ -152,4 +152,54 @@ it('offers shared controls only during scripted impact and clears pause on exit'
   screens.sync(state, null);
   expect(screens.campaignPaused).toBe(false);
   expect(screens.campaignFrame).toBeNull();
+});
+
+it('insets only briefing maps and resets framing when the next story starts', () => {
+  const frame = document.createElement('div');
+  frame.innerHTML = campaignFrame('briefing', 'Mapa');
+  for (const slide of [...Object.values(BRIEFING_SLIDES_BY_CHAPTER).flat(), ...FLASHBACK_SLIDES]) {
+    prepareFrame(frame, slide, [slide]);
+    expect(frame.classList.contains('is-briefing-map'), slide.id).toBe(
+      slide.template === 'briefing' && slide.image.endsWith('.svg'),
+    );
+  }
+  const route = BRIEFING_SLIDES_BY_CHAPTER.suffolk[2]!;
+  prepareFrame(frame, { ...route, template: 'cutscene' }, [route]);
+  expect(frame.classList.contains('is-briefing-map')).toBe(false);
+});
+
+it('covers every pan at both endpoints without shrinking the still', () => {
+  const plate = document.createElement('img');
+  for (const slide of [...Object.values(BRIEFING_SLIDES_BY_CHAPTER).flat(), ...FLASHBACK_SLIDES]) {
+    preparePlate(plate, slide);
+    for (const key of ['from', 'to'] as const) {
+      const pose = slide.kenBurns[key];
+      const scale = Number(plate.style.getPropertyValue(`--kb-${key}-scale`));
+      expect((scale - 1) * 50 + 1e-6).toBeGreaterThanOrEqual(
+        Math.max(Math.abs(pose.translateXPct), Math.abs(pose.translateYPct)),
+      );
+    }
+  }
+});
+
+it('keeps focus in the full-screen diary and returns to results after skipping a replay', () => {
+  const host = document.createElement('div');
+  document.body.append(host);
+  const state = createInitialGameState();
+  setChapter(state, 'segunda');
+  state.mission.screen = 'debrief';
+  const screens = new AppScreens(host, {} as ScreenCallbacks);
+  screens.sync(state, null, false, null, null, {
+    segundaDebrief: { outcome: 'complete', stopped: true, stops: 2, integrityPct: 90 },
+  });
+  const replay = host.querySelector<HTMLButtonElement>('[data-action="diary-retry-audio"]')!;
+  const results = host.querySelector('[data-role="debrief-actions"]')!;
+  replay.click();
+  expect(results.closest('[hidden]')).not.toBeNull();
+  expect(document.activeElement?.getAttribute('data-action')).toBe('campaign-pause');
+  screens.campaignFrame!.querySelector<HTMLButtonElement>('[data-action="diary-skip"]')!.click();
+  expect(results.closest('[hidden]')).toBeNull();
+  expect(document.activeElement).toBe(replay);
+  expect(screens.flashbackSlideId).toBeUndefined();
+  host.remove();
 });
