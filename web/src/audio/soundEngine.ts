@@ -115,7 +115,16 @@ interface MemoryVoice {
   source?: AudioBufferSourceNode;
 }
 
+interface WebAudioVoiceover {
+  buffer: AudioBuffer;
+  offsetSec: number;
+  startedAt: number;
+  source: AudioBufferSourceNode | null;
+  gain: GainNode | null;
+}
+
 const MASTER_GAIN = 0.6;
+const VOICEOVER_GAIN = 0.96;
 const MEMORY_WAKE_PATH = '/audio/memory/segunda/open-water-wake.wav';
 const MEMORY_WAKE_GAIN = 0.62;
 const MEMORY_RESUME_FADE_SEC = 0.12;
@@ -196,6 +205,11 @@ export class SoundEngine {
   private engine: EngineNodes | null = null;
   private voiceEl: HTMLAudioElement | null = null;
   private preloadedVoiceEl: HTMLAudioElement | null = null;
+  private preloadedVoiceUrl: string | null = null;
+  private voiceMode: 'element' | 'webaudio' | null = null;
+  private voiceBuffers = new Map<string, AudioBuffer>();
+  private voiceLoads = new Map<string, Promise<AudioBuffer | null>>();
+  private voiceBuffer: WebAudioVoiceover | null = null;
   private voiceGen = 0;
   private voiceRequest?: { url: string; callbacks: VoiceoverCallbacks };
   private resumeVoice?: () => void;
@@ -249,8 +263,14 @@ export class SoundEngine {
     if (this.voiceRequest && !this.voiceBlocked) {
       if (paused) {
         clearTimeout(this.voiceTimeout);
-        this.voiceEl?.pause();
-      } else this.resumeVoice?.();
+        if (this.voiceMode === 'webaudio') this.pauseWebAudioVoice();
+        else this.voiceEl?.pause();
+      } else {
+        if (this.voiceMode === 'webaudio' && !this.voiceBuffer && !this.resumeVoice) {
+          this.armVoiceoverLoadTimeout(this.voiceGen, this.voiceRequest.url, this.voiceRequest.callbacks);
+        }
+        this.resumeVoice?.();
+      }
     }
     this.syncSpeechDuck();
     if (paused) {
@@ -614,13 +634,74 @@ export class SoundEngine {
   }
 
   getVoiceoverTimeSec(): number | null | 'pending' {
-    if (!this.voiceEl || this.voiceBlocked || !this.voiceRequest) return null;
+    if (this.voiceBlocked || !this.voiceRequest) return null;
+    if (this.voiceMode === 'webaudio') {
+      if (!this.voicePlaying || !this.voiceBuffer) return 'pending';
+      const vb = this.voiceBuffer;
+      if (!vb.source || this.paused) return vb.offsetSec;
+      const t = vb.offsetSec + Math.max(0, (this.ctx?.currentTime ?? vb.startedAt) - vb.startedAt);
+      return Number.isFinite(t) ? Math.min(vb.buffer.duration, t) : null;
+    }
+    if (!this.voiceEl) return null;
     if (!this.voicePlaying) return 'pending';
     const t = this.voiceEl.currentTime;
     return Number.isFinite(t) ? t : null;
   }
 
+  private canLoadWebAudioVoiceover(): boolean {
+    return Boolean(
+      this.ctx &&
+      (this.outputs?.radio ?? this.master) &&
+      typeof fetch === 'function' &&
+      typeof this.ctx.decodeAudioData === 'function',
+    );
+  }
+
+  private shouldUseWebAudioVoiceover(): boolean {
+    return this.canLoadWebAudioVoiceover() && (this.ctx!.state === 'running' || this.paused);
+  }
+
+  private retainVoiceUrl(url: string): boolean {
+    return url === this.voiceRequest?.url || url === this.preloadedVoiceUrl;
+  }
+
+  private pruneVoiceBuffers(): void {
+    for (const url of this.voiceBuffers.keys()) {
+      if (!this.retainVoiceUrl(url)) this.voiceBuffers.delete(url);
+    }
+  }
+
+  private loadVoiceBuffer(url: string): Promise<AudioBuffer | null> {
+    const ctx = this.ctx;
+    if (!ctx || typeof fetch !== 'function' || typeof ctx.decodeAudioData !== 'function') {
+      return Promise.resolve(null);
+    }
+    const cached = this.voiceBuffers.get(url);
+    if (cached) return Promise.resolve(cached);
+    const inflight = this.voiceLoads.get(url);
+    if (inflight) return inflight;
+    // Pass null cache to loadBuffer so late responses after advancing or stopping are not retained.
+    const promise = this.loadBuffer(ctx, url, null, url).then(decoded => {
+      if (decoded && this.ctx === ctx && this.retainVoiceUrl(url)) {
+        this.voiceBuffers.set(url, decoded);
+        this.pruneVoiceBuffers();
+      }
+      return decoded;
+    }).finally(() => {
+      if (this.voiceLoads.get(url) === promise) this.voiceLoads.delete(url);
+    });
+    this.voiceLoads.set(url, promise);
+    return promise;
+  }
+
   preloadVoiceover(url: string): void {
+    this.preloadedVoiceUrl = url;
+    this.pruneVoiceBuffers();
+    if (this.shouldUseWebAudioVoiceover()) {
+      this.preloadedVoiceEl = null;
+      void this.loadVoiceBuffer(url);
+      return;
+    }
     if (typeof Audio === 'undefined' || this.preloadedVoiceEl?.getAttribute('src') === url) return;
     const el = new Audio();
     el.preload = 'auto';
@@ -629,26 +710,198 @@ export class SoundEngine {
   }
 
   playVoiceover(url: string, callbacks: VoiceoverCallbacks = {}): void {
-    this.stopVoiceover();
+    this.clearActiveVoiceover();
     this.voiceRequest = { url, callbacks };
-    if (typeof Audio === 'undefined') {
-      this.voiceBlocked = true;
-      callbacks.onBlocked?.();
+    this.preloadedVoiceUrl = null;
+    this.pruneVoiceBuffers();
+    const gen = this.voiceGen;
+    // Use the already-unlocked WebAudio context so post-flight narration (e.g. Piave return)
+    // is not blocked by iOS/Safari's per-element HTMLAudioElement gesture policy.
+    if (this.shouldUseWebAudioVoiceover()) {
+      this.playVoiceoverWebAudio(url, callbacks, gen);
       return;
     }
-    const gen = this.voiceGen;
+    this.playVoiceoverElement(url, callbacks, gen);
+  }
+
+  private blockVoiceover(gen: number, callbacks: VoiceoverCallbacks): void {
+    if (gen !== this.voiceGen || this.voiceBlocked || !this.voiceRequest) return;
+    this.voiceBlocked = true;
+    this.voicePlaying = false;
+    clearTimeout(this.voiceTimeout);
+    this.stopWebAudioSource();
+    this.voiceBuffer = null;
+    try {
+      this.voiceEl?.pause();
+    } catch {
+      // ignore
+    }
+    callbacks.onBlocked?.();
+  }
+
+  private armVoiceoverLoadTimeout(gen: number, url: string, callbacks: VoiceoverCallbacks): void {
+    clearTimeout(this.voiceTimeout);
+    if (this.paused) return;
+    this.voiceTimeout = setTimeout(() => {
+      if (gen !== this.voiceGen || this.voiceBlocked || !this.voiceRequest || this.paused || this.voiceBuffer) return;
+      console.warn('Narration playback timed out', url);
+      this.blockVoiceover(gen, callbacks);
+    }, SPEECH_WAIT_SEC * 1000);
+  }
+
+  private playVoiceoverWebAudio(url: string, callbacks: VoiceoverCallbacks, gen: number): void {
+    this.voiceMode = 'webaudio';
+    this.preloadedVoiceEl = null;
+    const startWithBuffer = (buffer: AudioBuffer | null) => {
+      if (gen !== this.voiceGen || this.voiceBlocked || !this.voiceRequest) return;
+      clearTimeout(this.voiceTimeout);
+      if (!buffer) {
+        this.playVoiceoverElement(url, callbacks, gen);
+        return;
+      }
+      this.voiceBuffer = { buffer, offsetSec: 0, startedAt: 0, source: null, gain: null };
+      let attempt = 0;
+      const startAtOffset = (current: number) => {
+        if (gen !== this.voiceGen || this.voiceBlocked || !this.voiceRequest || !this.voiceBuffer) return;
+        if (this.paused || current !== attempt) return;
+        const ctx = this.ctx;
+        const master = this.outputs?.radio ?? this.master;
+        if (!ctx || !master) {
+          this.blockVoiceover(gen, callbacks);
+          return;
+        }
+        const vb = this.voiceBuffer;
+        if (vb.offsetSec >= vb.buffer.duration) {
+          this.finishWebAudioVoice(gen, callbacks);
+          return;
+        }
+        if (ctx.state !== 'running') {
+          clearTimeout(this.voiceTimeout);
+          this.voiceTimeout = setTimeout(() => {
+            if (gen === this.voiceGen && !this.paused && current === attempt && !this.voiceBuffer?.source) {
+              console.warn('Narration playback timed out', url);
+              this.blockVoiceover(gen, callbacks);
+            }
+          }, SPEECH_WAIT_SEC * 1000);
+          void ctx.resume().then(() => {
+            if (gen !== this.voiceGen || this.paused || this.voiceBlocked || current !== attempt) return;
+            if (ctx.state === 'running') startAtOffset(current);
+            else this.blockVoiceover(gen, callbacks);
+          }, () => {
+            if (gen === this.voiceGen && !this.paused && current === attempt) {
+              this.blockVoiceover(gen, callbacks);
+            }
+          });
+          return;
+        }
+        this.stopWebAudioSource();
+        try {
+          const src = ctx.createBufferSource();
+          const gain = ctx.createGain();
+          src.buffer = vb.buffer;
+          gain.gain.value = VOICEOVER_GAIN / MASTER_GAIN;
+          src.connect(gain);
+          gain.connect(master);
+          vb.source = src;
+          vb.gain = gain;
+          vb.startedAt = ctx.currentTime;
+          src.onended = () => {
+            if (gen !== this.voiceGen || this.voiceBlocked || this.voiceBuffer?.source !== src) return;
+            vb.source = null;
+            vb.gain = null;
+            try {
+              src.disconnect();
+              gain.disconnect();
+            } catch {
+              // ignore
+            }
+            this.finishWebAudioVoice(gen, callbacks);
+          };
+          src.start(vb.startedAt, vb.offsetSec);
+          this.voicePlaying = true;
+          callbacks.onPlaying?.();
+          clearTimeout(this.voiceTimeout);
+          const checkAt = vb.startedAt;
+          this.voiceTimeout = setTimeout(() => {
+            if (gen !== this.voiceGen || this.voiceBlocked || !this.voiceRequest || this.paused) return;
+            if (this.voiceBuffer?.source !== src) return;
+            if (ctx.currentTime <= checkAt) {
+              console.warn('Narration playback timed out', url);
+              this.voiceBuffers.delete(url);
+              this.blockVoiceover(gen, callbacks);
+            }
+          }, SPEECH_WAIT_SEC * 1000);
+        } catch {
+          this.voiceBuffers.delete(url);
+          this.blockVoiceover(gen, callbacks);
+        }
+      };
+      this.resumeVoice = () => {
+        const current = ++attempt;
+        startAtOffset(current);
+      };
+      if (!this.paused) this.resumeVoice();
+    };
+    const cached = this.voiceBuffers.get(url);
+    if (cached) {
+      startWithBuffer(cached);
+      return;
+    }
+    this.armVoiceoverLoadTimeout(gen, url, callbacks);
+    void this.loadVoiceBuffer(url).then(startWithBuffer);
+  }
+
+  private pauseWebAudioVoice(): void {
+    const vb = this.voiceBuffer;
+    if (!vb || !vb.source) return;
+    const elapsed = Math.max(0, (this.ctx?.currentTime ?? vb.startedAt) - vb.startedAt);
+    vb.offsetSec = Math.min(vb.buffer.duration, vb.offsetSec + elapsed);
+    this.stopWebAudioSource();
+  }
+
+  private stopWebAudioSource(): void {
+    const vb = this.voiceBuffer;
+    if (!vb?.source) return;
+    const { source, gain } = vb;
+    vb.source = null;
+    vb.gain = null;
+    source.onended = null;
+    try {
+      source.stop();
+    } catch {
+      // ignore
+    }
+    try {
+      source.disconnect();
+      gain?.disconnect();
+    } catch {
+      // ignore
+    }
+  }
+
+  private finishWebAudioVoice(gen: number, callbacks: VoiceoverCallbacks): void {
+    if (gen !== this.voiceGen || this.voiceBlocked) return;
+    clearTimeout(this.voiceTimeout);
+    this.voiceBuffer = null;
+    this.voiceRequest = undefined;
+    this.voicePlaying = false;
+    this.resumeVoice = undefined;
+    this.pruneVoiceBuffers();
+    callbacks.onEnded?.();
+  }
+
+  private playVoiceoverElement(url: string, callbacks: VoiceoverCallbacks, gen: number): void {
+    if (gen !== this.voiceGen || this.voiceBlocked || !this.voiceRequest) return;
+    this.voiceMode = 'element';
+    if (typeof Audio === 'undefined') {
+      this.blockVoiceover(gen, callbacks);
+      return;
+    }
     const preloaded = this.preloadedVoiceEl?.getAttribute('src') === url ? this.preloadedVoiceEl : null;
     if (preloaded) this.preloadedVoiceEl = null;
     const el = preloaded && !preloaded.error ? preloaded : new Audio();
     this.voiceEl = el;
-    const blocked = () => {
-      if (gen !== this.voiceGen || this.voiceBlocked || !this.voiceRequest) return;
-      this.voiceBlocked = true;
-      this.voicePlaying = false;
-      clearTimeout(this.voiceTimeout);
-      el.pause();
-      callbacks.onBlocked?.();
-    };
+    const blocked = () => this.blockVoiceover(gen, callbacks);
     let lastTime = -1;
     const watch = () => {
       if (gen !== this.voiceGen || this.voiceBlocked || !this.voiceRequest) return;
@@ -670,6 +923,7 @@ export class SoundEngine {
       clearTimeout(this.voiceTimeout);
       this.voiceRequest = undefined;
       this.voicePlaying = false;
+      this.pruneVoiceBuffers();
       callbacks.onEnded?.();
     };
     el.onerror = blocked;
@@ -677,7 +931,7 @@ export class SoundEngine {
     el.preload = 'auto';
     el.setAttribute('playsinline', '');
     el.muted = this.muted;
-    el.volume = 0.96;
+    el.volume = VOICEOVER_GAIN;
     if (el !== preloaded) el.src = url;
     let attempt = 0;
     this.resumeVoice = () => {
@@ -705,13 +959,38 @@ export class SoundEngine {
     if (!this.voiceBlocked || !this.voiceRequest) return;
     this.unlock();
     const { url, callbacks: previous } = this.voiceRequest;
-    this.playVoiceover(url, { ...previous, ...callbacks });
+    const onPlaying = previous.onPlaying || callbacks.onPlaying
+      ? () => {
+          previous.onPlaying?.();
+          callbacks.onPlaying?.();
+        }
+      : undefined;
+    const merged = { ...previous, ...callbacks, onPlaying };
+    // Only retry WebAudio when the buffer is already decoded and ctx is running so a tap
+    // after fetch/decode failure invokes HTMLAudioElement.play() synchronously in the gesture.
+    const useWebAudio =
+      this.canLoadWebAudioVoiceover() &&
+      this.ctx!.state === 'running' &&
+      this.voiceBuffers.has(url);
+    this.clearActiveVoiceover();
+    this.voiceRequest = { url, callbacks: merged };
+    this.preloadedVoiceUrl = null;
+    this.pruneVoiceBuffers();
+    const gen = this.voiceGen;
+    if (useWebAudio) {
+      this.playVoiceoverWebAudio(url, merged, gen);
+      return;
+    }
+    this.playVoiceoverElement(url, merged, gen);
   }
 
-  stopVoiceover(): void {
+  private clearActiveVoiceover(): void {
     this.voiceGen += 1;
     this.resumeVoice = undefined;
     clearTimeout(this.voiceTimeout);
+    this.stopWebAudioSource();
+    this.voiceBuffer = null;
+    this.voiceMode = null;
     this.voiceRequest = undefined;
     this.voiceBlocked = false;
     this.voicePlaying = false;
@@ -725,6 +1004,15 @@ export class SoundEngine {
         // ignore
       }
     }
+  }
+
+  stopVoiceover(keepPreloadUrl?: string): void {
+    this.clearActiveVoiceover();
+    if (!keepPreloadUrl || this.preloadedVoiceUrl !== keepPreloadUrl) {
+      this.preloadedVoiceUrl = null;
+      this.preloadedVoiceEl = null;
+    }
+    this.pruneVoiceBuffers();
   }
 
   unlock(): void {
@@ -1879,6 +2167,8 @@ export class SoundEngine {
     this.blastMuffle = false;
     this.radioBuffers.clear();
     this.radioLoads.clear();
+    this.voiceBuffers.clear();
+    this.voiceLoads.clear();
     this.lastVolleyAt = -1;
     this.consecutiveVolleys = 0;
   }

@@ -112,3 +112,254 @@ it('holds the commander at the same playback position while paused and resumes m
   expect(sound.getVoiceoverTimeSec()).toBe(3.867);
   sound.stopVoiceover();
 });
+
+it('plays preloaded WebAudio voiceover across pause/resume, fences stale ends and preserves retry onPlaying', async () => {
+  vi.useFakeTimers();
+  const sources: Array<{
+    buffer: { duration: number } | null;
+    start: ReturnType<typeof vi.fn>;
+    stop: ReturnType<typeof vi.fn>;
+    connect: ReturnType<typeof vi.fn>;
+    disconnect: ReturnType<typeof vi.fn>;
+    onended: (() => void) | null;
+  }> = [];
+  const ctx = {
+    state: 'running' as AudioContextState,
+    currentTime: 2,
+    createBufferSource: vi.fn(() => {
+      const src = {
+        buffer: null as { duration: number } | null,
+        start: vi.fn(),
+        stop: vi.fn(),
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+        onended: null as (() => void) | null,
+      };
+      sources.push(src);
+      return src;
+    }),
+    createGain: vi.fn(() => ({ gain: { value: 1, setTargetAtTime: vi.fn() }, connect: vi.fn(), disconnect: vi.fn() })),
+    decodeAudioData: vi.fn(async () => ({ duration: 5.8 })),
+    suspend: vi.fn(async () => { ctx.state = 'suspended'; }),
+    resume: vi.fn(async () => { ctx.state = 'running'; }),
+  };
+  const master = { gain: { value: 0.6, setTargetAtTime: vi.fn() } };
+  const fetchMock = vi.fn(async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) }));
+  vi.stubGlobal('fetch', fetchMock);
+  const sound = new SoundEngine();
+  Object.assign(sound, { ctx, output: master, master });
+  sound.preloadVoiceover('/audio/piave/ramos-return.mp3');
+  await vi.waitFor(() => expect(ctx.decodeAudioData).toHaveBeenCalledOnce());
+
+  const onPlaying = vi.fn();
+  const onEnded = vi.fn();
+  const onBlocked = vi.fn();
+  sound.playVoiceover('/audio/piave/ramos-return.mp3', { onPlaying, onEnded, onBlocked });
+  expect(fetchMock).toHaveBeenCalledOnce();
+  expect(onPlaying).toHaveBeenCalledOnce();
+  expect(sources).toHaveLength(1);
+  expect(sources[0]!.start).toHaveBeenCalledWith(2, 0);
+
+  ctx.currentTime = 4.2;
+  expect(sound.getVoiceoverTimeSec()).toBeCloseTo(2.2, 5);
+  sound.setPaused(true);
+  expect(sources[0]!.stop).toHaveBeenCalledOnce();
+  vi.advanceTimersByTime(SPEECH_WAIT_SEC * 2000);
+  expect(onBlocked).not.toHaveBeenCalled();
+  expect(sound.getVoiceoverTimeSec()).toBeCloseTo(2.2, 5);
+
+  sound.toggleMute();
+  sound.setPaused(false);
+  await Promise.resolve();
+  expect(sources).toHaveLength(2);
+  expect(sources[1]!.start).toHaveBeenCalledWith(4.2, expect.closeTo(2.2, 5));
+  ctx.currentTime = 6.5;
+  expect(sound.getVoiceoverTimeSec()).toBeCloseTo(4.5, 5);
+  sources[1]!.onended!();
+  expect(onEnded).toHaveBeenCalledOnce();
+  sound.dispose();
+
+  const play = vi.fn()
+    .mockRejectedValueOnce(new DOMException('Denied', 'NotAllowedError'))
+    .mockResolvedValueOnce(undefined);
+  vi.stubGlobal('Audio', class {
+    currentTime = 0;
+    play = play;
+    pause = vi.fn();
+    setAttribute = vi.fn();
+  });
+  const fallback = new SoundEngine();
+  const firstOnPlaying = vi.fn();
+  const retryOnPlaying = vi.fn();
+  fallback.playVoiceover('/audio/piave/ramos-return.mp3', { onPlaying: firstOnPlaying, onBlocked });
+  await Promise.resolve();
+  expect(fallback.isVoiceoverBlocked).toBe(true);
+  fallback.retryVoiceover({ onPlaying: retryOnPlaying });
+  await Promise.resolve();
+  expect(firstOnPlaying).toHaveBeenCalledOnce();
+  expect(retryOnPlaying).toHaveBeenCalledOnce();
+  fallback.stopVoiceover();
+});
+
+it('bounds retained WebAudio voiceBuffers to active and next including late decode responses', async () => {
+  const sources: Array<{ onended: (() => void) | null; stop: ReturnType<typeof vi.fn> }> = [];
+  const deferred = new Map<string, (buf: { duration: number }) => void>();
+  const ctx = {
+    state: 'running' as AudioContextState,
+    currentTime: 0,
+    createBufferSource: vi.fn(() => {
+      const src = {
+        buffer: null as { duration: number } | null,
+        start: vi.fn(),
+        stop: vi.fn(),
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+        onended: null as (() => void) | null,
+      };
+      sources.push(src);
+      return src;
+    }),
+    createGain: vi.fn(() => ({ gain: { value: 1, setTargetAtTime: vi.fn() }, connect: vi.fn(), disconnect: vi.fn() })),
+    decodeAudioData: vi.fn((bytes: ArrayBuffer) => {
+      const tag = new TextDecoder().decode(bytes);
+      if (tag === '/v-late.mp3') {
+        return new Promise<{ duration: number }>(resolve => { deferred.set(tag, resolve); });
+      }
+      return Promise.resolve({ duration: 4 });
+    }),
+  };
+  const master = { gain: { value: 0.6, setTargetAtTime: vi.fn() } };
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => ({
+    ok: true,
+    arrayBuffer: async () => new TextEncoder().encode(url).buffer,
+  })));
+  const sound = new SoundEngine();
+  Object.assign(sound, { ctx, output: master, master });
+  const voiceBuffers = (sound as unknown as { voiceBuffers: Map<string, unknown> }).voiceBuffers;
+
+  const urls = ['/v1.mp3', '/v2.mp3', '/v3.mp3', '/v4.mp3'];
+  sound.preloadVoiceover('/v-late.mp3');
+  sound.playVoiceover(urls[0]!);
+  await vi.waitFor(() => expect(sources).toHaveLength(1));
+  expect([...voiceBuffers.keys()]).toEqual([urls[0]]);
+
+  sound.preloadVoiceover(urls[1]!);
+  await vi.waitFor(() => expect(voiceBuffers.has(urls[1]!)).toBe(true));
+  expect(voiceBuffers.size).toBe(2);
+
+  // Late decode for an obsolete preloaded track must not be retained.
+  deferred.get('/v-late.mp3')!({ duration: 9 });
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(voiceBuffers.has('/v-late.mp3')).toBe(false);
+  expect(voiceBuffers.size).toBe(2);
+
+  // Finishing active evicts active while preserving preloaded next.
+  sources[0]!.onended!();
+  expect([...voiceBuffers.keys()]).toEqual([urls[1]]);
+
+  for (let i = 1; i < urls.length; i += 1) {
+    sound.playVoiceover(urls[i]!);
+    if (urls[i + 1]) {
+      sound.preloadVoiceover(urls[i + 1]!);
+      await vi.waitFor(() => expect(voiceBuffers.has(urls[i + 1]!)).toBe(true));
+    }
+    expect(voiceBuffers.size).toBeLessThanOrEqual(2);
+  }
+  expect([...voiceBuffers.keys()]).toEqual([urls[3]]);
+
+  sound.preloadVoiceover('/v5.mp3');
+  await vi.waitFor(() => expect(voiceBuffers.has('/v5.mp3')).toBe(true));
+  sound.stopVoiceover('/v5.mp3');
+  expect([...voiceBuffers.keys()]).toEqual(['/v5.mp3']);
+
+  sound.stopVoiceover();
+  expect(voiceBuffers.size).toBe(0);
+  sound.dispose();
+});
+
+it('skips HTMLAudioElement preload while unlocked WebAudio handles voiceovers', async () => {
+  const audioCtor = vi.fn();
+  class Media {
+    src = '';
+    preload = '';
+    getAttribute(name: string) { return name === 'src' ? this.src : null; }
+    constructor() { audioCtor(); }
+  }
+  vi.stubGlobal('Audio', Media);
+  const fetchMock = vi.fn(async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) }));
+  vi.stubGlobal('fetch', fetchMock);
+  const ctx = {
+    state: 'running' as AudioContextState,
+    currentTime: 0,
+    createBufferSource: vi.fn(),
+    createGain: vi.fn(),
+    decodeAudioData: vi.fn(async () => ({ duration: 5.8 })),
+  };
+  const master = { gain: { value: 0.6, setTargetAtTime: vi.fn() } };
+  const sound = new SoundEngine();
+  Object.assign(sound, { ctx, output: master, master });
+
+  sound.preloadVoiceover('/audio/piave/ramos-return.mp3');
+  await vi.waitFor(() => expect(ctx.decodeAudioData).toHaveBeenCalledOnce());
+  expect(audioCtor).not.toHaveBeenCalled();
+  expect(fetchMock).toHaveBeenCalledOnce();
+
+  ctx.state = 'suspended';
+  sound.preloadVoiceover('/audio/briefing/slide_01.mp3');
+  expect(audioCtor).toHaveBeenCalledOnce();
+  expect(fetchMock).toHaveBeenCalledOnce();
+  sound.dispose();
+});
+
+it.each(['fetch', 'decode'] as const)('invokes HTMLAudioElement.play synchronously in retryVoiceover after WebAudio %s failure', async failure => {
+  const play = vi.fn()
+    .mockRejectedValueOnce(new DOMException('Denied', 'NotAllowedError'))
+    .mockResolvedValueOnce(undefined);
+  vi.stubGlobal('Audio', class {
+    src = '';
+    preload = '';
+    muted = false;
+    volume = 1;
+    currentTime = 0;
+    play = play;
+    pause = vi.fn();
+    setAttribute = vi.fn();
+    getAttribute(name: string) { return name === 'src' ? this.src : null; }
+  });
+  const fetchMock = vi.fn(async () => (
+    failure === 'fetch'
+      ? { ok: false, arrayBuffer: async () => new ArrayBuffer(0) }
+      : { ok: true, arrayBuffer: async () => new ArrayBuffer(8) }
+  ));
+  vi.stubGlobal('fetch', fetchMock);
+  const ctx = {
+    state: 'running' as AudioContextState,
+    currentTime: 1,
+    createBufferSource: vi.fn(),
+    createGain: vi.fn(),
+    decodeAudioData: vi.fn(async () => { throw new Error('bad mp3'); }),
+    resume: vi.fn(async () => undefined),
+  };
+  const master = { gain: { value: 0.6, setTargetAtTime: vi.fn() } };
+  const sound = new SoundEngine();
+  Object.assign(sound, { ctx, output: master, master, samplesLoadStarted: true, propLoadStarted: true });
+  const onBlocked = vi.fn();
+  const firstOnPlaying = vi.fn();
+  const retryOnPlaying = vi.fn();
+
+  sound.playVoiceover('/audio/piave/ramos-return.mp3', { onBlocked, onPlaying: firstOnPlaying });
+  await vi.waitFor(() => expect(onBlocked).toHaveBeenCalledOnce());
+  expect(fetchMock).toHaveBeenCalledOnce();
+  expect(play).toHaveBeenCalledOnce();
+
+  // Synchronous check: play() must fire inside the tap call stack before any microtask, with no second fetch.
+  sound.retryVoiceover({ onPlaying: retryOnPlaying });
+  expect(play).toHaveBeenCalledTimes(2);
+  expect(fetchMock).toHaveBeenCalledOnce();
+
+  await Promise.resolve();
+  expect(firstOnPlaying).toHaveBeenCalledOnce();
+  expect(retryOnPlaying).toHaveBeenCalledOnce();
+  sound.dispose();
+});

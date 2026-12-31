@@ -70,7 +70,8 @@ import { buildSegundaHudOverlay, tickStopDetail } from './ui/segundaHud.ts';
 import { buildSuffolkHudOverlay } from './ui/suffolkHud.ts';
 import { shouldResetCanopyOverlay } from './ui/canopyOverlayGuard.ts';
 import { InputDeviceTracker, eventFiresTouch } from './ui/inputDeviceTracker.ts';
-import { AppScreens, type InputModeUi, type ScreenCallbacks } from './ui/screens.ts';
+import { PIAVE_CLOSING } from './ui/piavePresentation.ts';
+import { AppScreens, resolvePublicUrl, type InputModeUi, type ScreenCallbacks } from './ui/screens.ts';
 import { advanceBuild } from './world/worldBuild.ts';
 import { PoValleyWorldScene } from './world/worldScene.ts';
 import { MemoryStorage } from './save/storage.ts';
@@ -555,8 +556,17 @@ async function boot(): Promise<void> {
     sound.syncMemory(frame);
   });
 
+  let piaveReturnPreloaded = false;
   const syncScreens = (piaveReturn = false): void => {
     const chapter = getChapter(state);
+    const inPiaveReturn = chapter === 'piave' && state.mission.screen === 'mission' &&
+      state.mission.state === 'RETURN_TO_BASE';
+    if (inPiaveReturn && !piaveReturnPreloaded) {
+      piaveReturnPreloaded = true;
+      sound.preloadVoiceover(resolvePublicUrl(PIAVE_CLOSING.audio));
+    } else if (!inPiaveReturn) {
+      piaveReturnPreloaded = false;
+    }
     if (chapter !== radioChapter || state.mission.screen === 'menu' ||
         (chapter === 'segunda' && radioSegundaRevision !== session.segunda.revision)) {
       if (chapter !== 'segunda') keyboard.waitForNeutralGamepad(false);
@@ -975,8 +985,8 @@ async function boot(): Promise<void> {
     onPlayBriefingAudio: (url, onEnded, onBlocked, onPlaying) => {
       sound.playVoiceover(url, { onEnded, onBlocked, onPlaying });
     },
-    onStopBriefingAudio: () => {
-      sound.stopVoiceover();
+    onStopBriefingAudio: keepPreloadUrl => {
+      sound.stopVoiceover(keepPreloadUrl);
     },
     onRetryBriefingAudio: (onPlaying) => {
       sound.retryVoiceover({ onPlaying });

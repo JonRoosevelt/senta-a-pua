@@ -463,3 +463,9 @@ A direção de arte do projeto segue o estilo **low-poly de alto contraste**:
 > - [x] Start linking Brazil shaders on deck and cache terrain and sky bounds before the first Rio frame. Two simulated touch flights in Chromium on a Mac measured gaps of 48.8 and 48.0 ms at Rio. All 1,317 tests passed on the candidate based on `863a518`.
 > - [ ] Profile the return to rail flight after the flashback closes. Both gaps exceeded the 50 ms target at 60.7 and 65.6 ms.
 > - [ ] Check the Pisa climb, Rio transition and return to flight on a physical phone and in Safari. Verify touch input, memory use and audio during replay.
+
+> **Prévia web · Fala final de Ramos no Piave · 2026-12-31**
+>
+> - [x] Reproduzir falas de briefing e fechamento pelo WebAudio desbloqueado com pré-carregamento de `ramos-return.mp3` em `RETURN_TO_BASE`, retenção limitada aos buffers ativo e próximo, pré-carregamento único e retomada síncrona no toque após falha ou bloqueio.
+> - [x] Verificar na versão candidata sobre `78ba0e37`: análise de tipos sem erros, 1.325 testes em 106 arquivos, builds de produção e QA sem vazamentos, áudio audível nas duas frases em Chromium e WebKit com toque simulado, controles de pausa, mudo e pulo, além de repetição na mesma sessão.
+> - [ ] Testar a reprodução pelos alto-falantes e o uso de memória em iPhone físico, no Safari do iOS e no PWA instalado.

@@ -93,7 +93,7 @@ export interface ScreenCallbacks {
   ) => void;
   onPauseBriefing?: (paused: boolean) => void;
   onPiaveReturnEnd?: () => void;
-  onStopBriefingAudio?: () => void;
+  onStopBriefingAudio?: (keepPreloadUrl?: string) => void;
   onRetryBriefingAudio?: (onPlaying: () => void) => void;
   onGetBriefingAudioTime?: () => number | null | 'pending';
   onBriefingSlideChime?: () => void;
