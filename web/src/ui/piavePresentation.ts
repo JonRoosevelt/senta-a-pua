@@ -18,17 +18,24 @@ export const PIAVE_OPENING = {
   dissolveSec: 0.60,
   roomHoldSec: 0.35,
 } as const;
-const closing = { audio: '/audio/piave/ramos-return.mp3', durationSec: 5.8 };
+export const PIAVE_CLOSING = {
+  audio: '/audio/piave/ramos-return.mp3',
+  durationSec: 5.8,
+  secondCaptionSec: 2.688,
+  captionEndSec: 5.103,
+} as const;
 
 export class PiavePresentation {
   private readonly stage = document.createElement('div');
   private readonly caption: HTMLElement;
   private readonly pause: HTMLButtonElement;
+  private readonly audioPrompt: HTMLButtonElement | null;
   private readonly images = new Map<string, HTMLImageElement>();
   private readonly reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   private elapsed = 0;
   private handoffSec: number | null = null;
   private waiting = false;
+  private blocked = false;
   private ended = false;
   private suspended = false;
   private manualPause = false;
@@ -42,6 +49,7 @@ export class PiavePresentation {
   ) {
     this.caption = root.querySelector<HTMLElement>('.cutscene-caption')!;
     this.pause = root.querySelector<HTMLButtonElement>('[data-action="piave-pause"]')!;
+    this.audioPrompt = root.querySelector<HTMLButtonElement>('[data-role="cutscene-audio-prompt"]');
     this.stage.className = 'piave-stage';
     this.stage.innerHTML = `
       <svg viewBox="0 0 720 228" aria-hidden="true" fill="none" stroke="#8f301f" stroke-width="5">
@@ -58,7 +66,7 @@ export class PiavePresentation {
 
   get prop(): number | undefined {
     if (this.scene === null || typeof this.scene === 'number') return undefined;
-    const duration = this.scene === 'return' ? closing.durationSec : PIAVE_OPENING.durationSec;
+    const duration = this.scene === 'return' ? PIAVE_CLOSING.durationSec : PIAVE_OPENING.durationSec;
     if (this.waiting || this.handoffSec !== null) return 0;
     return Math.max(0, Math.min(1, this.elapsed / 0.15, (duration - this.elapsed) / 0.5));
   }
@@ -112,12 +120,16 @@ export class PiavePresentation {
 
   start(scene: PiaveScene, previous = ''): void {
     this.generation++;
-    this.callbacks.onStopBriefingAudio?.();
+    const cue = typeof scene === 'number' ? orders[scene]! : scene === 'return' ? PIAVE_CLOSING : PIAVE_OPENING;
+    const cueAudio = this.url(cue.audio);
+    this.callbacks.onStopBriefingAudio?.(cueAudio);
     this.scene = scene;
     this.waiting = true;
+    this.blocked = false;
     this.ended = false;
     this.elapsed = 0;
     this.handoffSec = null;
+    if (this.audioPrompt) this.audioPrompt.hidden = true;
     this.root.style.removeProperty('--room-opacity');
     this.caption.textContent = '';
     this.caption.setAttribute('aria-label', typeof scene === 'number' ? CAST.commander.name : CAST.ramos.name);
@@ -127,6 +139,7 @@ export class PiavePresentation {
     if (previous) this.stage.style.backgroundImage = `url("${previous}")`;
     if (this.manualPause) this.togglePause();
     else if (this.suspended) this.syncPause();
+    this.callbacks.onPreloadBriefingAudio?.(cueAudio);
     if (scene === 'return') {
       this.load('return', '/briefing/piave/03-return.webp', 'A asa do P-47 sobre a ponte destruída e os trilhos partidos.');
     } else {
@@ -163,7 +176,7 @@ export class PiavePresentation {
     if (scene === null || this.paused) return false;
     if (this.handoffSec !== null) return this.handoff(this.handoffSec + dt);
     const slide = typeof scene === 'number' ? orders[scene]! : null;
-    const cue = slide ?? (scene === 'return' ? closing : PIAVE_OPENING);
+    const cue = slide ?? (scene === 'return' ? PIAVE_CLOSING : PIAVE_OPENING);
     if (this.waiting) {
       this.elapsed += dt;
       const frame = slide ? scene === 0 ? 'room' : 'chart' : scene === 'return' ? 'return' : 'print';
@@ -175,13 +188,21 @@ export class PiavePresentation {
       const generation = this.generation;
       this.callbacks.onPlayBriefingAudio?.(this.url(cue.audio),
         () => { if (generation === this.generation) this.ended = true; },
-        () => { if (generation === this.generation) this.callbacks.onStopBriefingAudio?.(); },
-        () => {});
+        () => {
+          if (generation !== this.generation) return;
+          this.blocked = true;
+          if (this.audioPrompt) this.audioPrompt.hidden = false;
+        },
+        () => {
+          if (generation !== this.generation) return;
+          this.blocked = false;
+          if (this.audioPrompt) this.audioPrompt.hidden = true;
+        });
       const next = typeof scene === 'number' ? orders[scene + 1] : scene === 'return' ? null : orders[0];
       if (next) this.callbacks.onPreloadBriefingAudio?.(this.url(next.audio));
       dt = 0;
     }
-    const audio = this.callbacks.onGetBriefingAudioTime?.();
+    const audio = this.blocked ? null : this.callbacks.onGetBriefingAudioTime?.();
     if (audio === 'pending') return false;
     const t = this.ended ? cue.durationSec : audio ?? this.elapsed + dt;
     this.elapsed = t;
@@ -196,7 +217,8 @@ export class PiavePresentation {
       this.stage.classList.toggle('crossing', scene === 2);
       this.stage.classList.toggle('pair', scene === 2 && t >= range.startSec && t < range.endSec);
     } else if (scene === 'return') {
-      text = t < 2.688 ? 'Subi fazendo a curva.' : t < 5.103 ? 'Lá embaixo, vi as explosões.' : '';
+      text = t < PIAVE_CLOSING.secondCaptionSec ? 'Subi fazendo a curva.'
+        : t < PIAVE_CLOSING.captionEndSec ? 'Lá embaixo, vi as explosões.' : '';
     } else {
       const { captionStartSec, beachSec, printSec } = PIAVE_OPENING;
       this.display(t >= beachSec && t < printSec ? 'inah' : 'print');
@@ -215,6 +237,8 @@ export class PiavePresentation {
     this.callbacks.onStopBriefingAudio?.();
     if (this.paused) this.callbacks.onPauseBriefing?.(false);
     this.manualPause = false;
+    this.blocked = false;
+    if (this.audioPrompt) this.audioPrompt.hidden = true;
     this.pause.textContent = 'PAUSAR';
     this.root.classList.remove('piave-paused');
     this.caption.textContent = '';

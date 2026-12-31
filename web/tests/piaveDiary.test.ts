@@ -12,7 +12,7 @@ import { applyMissionState, MISSION_FLOW_CONFIG } from '../src/mission/missionFl
 import { createMissionSession } from '../src/mission/session.ts';
 import { MemoryStorage } from '../src/save/storage.ts';
 import { BRIEFING_SLIDES } from '../src/ui/briefingScript.ts';
-import { PIAVE_OPENING } from '../src/ui/piavePresentation.ts';
+import { PIAVE_CLOSING, PIAVE_OPENING } from '../src/ui/piavePresentation.ts';
 import { AppScreens, type ScreenCallbacks } from '../src/ui/screens.ts';
 import { landAtPiave } from './piaveLandingFixture.ts';
 
@@ -20,7 +20,7 @@ const portrait = 'Eu olhava pro retrato e quase ouvia a voz dela.';
 const { captionStartSec, beachSec, printSec, durationSec, printHoldSec, dissolveSec, roomHoldSec } = PIAVE_OPENING;
 const handoffSec = printHoldSec + dissolveSec + roomHoldSec;
 
-function mount(sound?: SoundEngine, gym = false) {
+function mount(sound?: SoundEngine, gym = false, preload = false) {
   const root = document.createElement('div');
   const state = createInitialGameState();
   const storage = new MemoryStorage();
@@ -35,7 +35,7 @@ function mount(sound?: SoundEngine, gym = false) {
     play.mockImplementation((url, onEnded, onBlocked, onPlaying) =>
       sound.playVoiceover(url, { onEnded, onBlocked, onPlaying }));
     pause.mockImplementation((value: boolean) => sound.setPaused(value));
-    stop.mockImplementation(() => sound.stopVoiceover());
+    stop.mockImplementation((keepUrl?: string) => sound.stopVoiceover(keepUrl));
   }
   const screens: AppScreens = new AppScreens(root, {
     onLaunch: () => session.launchMission(),
@@ -44,8 +44,10 @@ function mount(sound?: SoundEngine, gym = false) {
     onPiaveReturnEnd: () => sync(),
     onSuffolkContinue: () => session.completeSuffolkDebrief(),
     onToggleSound: () => { muted = sound?.toggleMute() ?? !muted; },
+    onPreloadBriefingAudio: preload && sound ? url => sound.preloadVoiceover(url) : undefined,
     onPlayBriefingAudio: play, onGetBriefingAudioTime: () => sound ? sound.getVoiceoverTimeSec() : time,
     onPauseBriefing: pause, onStopBriefingAudio: stop,
+    onRetryBriefingAudio: sound ? onPlaying => sound.retryVoiceover({ onPlaying }) : undefined,
     onBackToMenu: vi.fn(), onContinue: () => session.continueFromMenu(), onNewGame: vi.fn(), onQuit: vi.fn(),
     onReorganize: vi.fn(), onFarewellBack: vi.fn(), onResume: vi.fn(), onRestartCheckpoint: vi.fn(),
     onToggleInvertPitch: vi.fn(), onPauseMenu: vi.fn(), onRewindCheckpoint: vi.fn(),
@@ -582,6 +584,229 @@ it('stops real SoundEngine narration on skip and falls back to timed orders when
     expect(sound.getVoiceoverTimeSec()).toBeNull();
     ui.click('cutscene-skip');
     expect(ui.screens.piave.scene).toBeNull();
+  } finally {
+    sound.stopVoiceover();
+    vi.unstubAllGlobals();
+  }
+});
+
+function createMockWebAudio(durationSec: number) {
+  const sources: Array<{
+    buffer: { duration: number } | null;
+    start: ReturnType<typeof vi.fn>;
+    stop: ReturnType<typeof vi.fn>;
+    disconnect: ReturnType<typeof vi.fn>;
+    connect: ReturnType<typeof vi.fn>;
+    onended: (() => void) | null;
+  }> = [];
+  const gains: Array<{ gain: { value: number; setTargetAtTime: ReturnType<typeof vi.fn> }; connect: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn> }> = [];
+  const master = {
+    gain: { value: 0.6, setTargetAtTime: vi.fn((v: number) => { master.gain.value = v; }) },
+    connect: vi.fn(),
+    disconnect: vi.fn(),
+  };
+  const ctx = {
+    state: 'running' as AudioContextState,
+    currentTime: 10,
+    createBufferSource: vi.fn(() => {
+      const src = {
+        buffer: null as { duration: number } | null,
+        start: vi.fn(),
+        stop: vi.fn(),
+        disconnect: vi.fn(),
+        connect: vi.fn(),
+        onended: null as (() => void) | null,
+      };
+      sources.push(src);
+      return src;
+    }),
+    createGain: vi.fn(() => {
+      const node = {
+        gain: { value: 1, setTargetAtTime: vi.fn((v: number) => { node.gain.value = v; }) },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      };
+      gains.push(node);
+      return node;
+    }),
+    decodeAudioData: vi.fn(async () => ({ duration: durationSec })),
+    suspend: vi.fn(async () => { ctx.state = 'suspended'; }),
+    resume: vi.fn(async () => { ctx.state = 'running'; }),
+  };
+  return { ctx, master, sources, gains };
+}
+
+it('plays Ramos return voice via unlocked WebAudio even when HTMLAudioElement autoplay rejects, syncs captions, pause, mute and debrief', async () => {
+  const { ctx, master, sources, gains } = createMockWebAudio(PIAVE_CLOSING.durationSec);
+  const htmlPlay = vi.fn().mockRejectedValue(new DOMException('Denied', 'NotAllowedError'));
+  const audioCtor = vi.fn();
+  vi.stubGlobal('Audio', class {
+    src = '';
+    preload = '';
+    muted = false;
+    volume = 1;
+    currentTime = 0;
+    play = htmlPlay;
+    pause = vi.fn();
+    setAttribute = vi.fn();
+    getAttribute(name: string) { return name === 'src' ? this.src : null; }
+    constructor() { audioCtor(); }
+  });
+  const fetchMock = vi.fn(async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(16) }));
+  vi.stubGlobal('fetch', fetchMock);
+  const sound = new SoundEngine();
+  Object.assign(sound, { ctx, output: master, master });
+  const voiceBuffers = (sound as unknown as { voiceBuffers: Map<string, unknown> }).voiceBuffers;
+  try {
+    const ui = mount(sound, false, true);
+    // Simulate RETURN_TO_BASE preload before touchdown; PiavePresentation.start('return') must reuse it.
+    sound.preloadVoiceover(PIAVE_CLOSING.audio);
+    await vi.waitFor(() => expect(ctx.decodeAudioData).toHaveBeenCalledOnce());
+    finishFlight(ui);
+    ui.sync();
+    expect(ui.screens.piave.scene).toBe('return');
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledWith(PIAVE_CLOSING.audio, undefined);
+    expect(audioCtor).not.toHaveBeenCalled();
+    await ui.ready('return');
+    expect(htmlPlay).not.toHaveBeenCalled();
+    expect(audioCtor).not.toHaveBeenCalled();
+    expect(sources).toHaveLength(1);
+    expect(sources[0]!.start).toHaveBeenCalledWith(10, 0);
+    expect(gains[0]!.gain.value).toBeCloseTo(0.96 / 0.6, 5);
+    expect(sound.isVoiceoverBlocked).toBe(false);
+    expect(ui.cut.querySelector<HTMLButtonElement>('[data-role="cutscene-audio-prompt"]')!.hidden).toBe(true);
+    expect(ui.caption.textContent).toBe('Subi fazendo a curva.');
+
+    ctx.currentTime = 10 + PIAVE_CLOSING.secondCaptionSec - 0.01;
+    ui.screens.tickBriefing(0.016);
+    expect(ui.caption.textContent).toBe('Subi fazendo a curva.');
+
+    ctx.currentTime = 10 + PIAVE_CLOSING.secondCaptionSec;
+    ui.screens.tickBriefing(0.016);
+    expect(ui.caption.textContent).toBe('Lá embaixo, vi as explosões.');
+
+    ui.click('piave-pause');
+    expect(sound.isPaused).toBe(true);
+    expect(sources[0]!.stop).toHaveBeenCalledOnce();
+    const pausedOffset = sound.getVoiceoverTimeSec();
+    expect(pausedOffset).toBeCloseTo(PIAVE_CLOSING.secondCaptionSec, 5);
+    ctx.currentTime = 15;
+    ui.screens.tickBriefing(1);
+    expect(ui.caption.textContent).toBe('Lá embaixo, vi as explosões.');
+
+    ui.click('piave-pause');
+    await vi.waitFor(() => expect(sources).toHaveLength(2));
+    expect(sources[1]!.start).toHaveBeenCalledWith(15, pausedOffset);
+
+    ui.click('toggle-sound');
+    expect(sound.isMuted).toBe(true);
+    expect(master.gain.setTargetAtTime).toHaveBeenCalledWith(0, 15, 0.03);
+    ctx.currentTime = 15 + (PIAVE_CLOSING.captionEndSec - PIAVE_CLOSING.secondCaptionSec);
+    ui.screens.tickBriefing(0.016);
+    expect(ui.caption.textContent).toBe('');
+    expect(ui.root.querySelector<HTMLElement>('[data-screen="debrief"]')!.hidden).toBe(true);
+
+    ui.click('toggle-sound');
+    expect(sound.isMuted).toBe(false);
+    ctx.currentTime = 15 + (PIAVE_CLOSING.durationSec - PIAVE_CLOSING.secondCaptionSec);
+    ui.screens.tickBriefing(0.016);
+    expect(ui.root.querySelector<HTMLElement>('[data-screen="debrief"]')!.hidden).toBe(true);
+
+    sources[1]!.onended!();
+    expect(voiceBuffers.size).toBe(0);
+    ui.screens.tickBriefing(0.016);
+    expect(ui.screens.piave.scene).toBeNull();
+    expect(ui.root.querySelector<HTMLElement>('[data-screen="debrief"]')!.hidden).toBe(false);
+    ui.click('piave-continue');
+    expect(getChapter(ui.state)).toBe('segunda');
+  } finally {
+    sound.dispose();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('stops WebAudio Ramos return voice cleanly on skip and keeps debrief navigation working', async () => {
+  const { ctx, master, sources } = createMockWebAudio(PIAVE_CLOSING.durationSec);
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(16) })));
+  const sound = new SoundEngine();
+  Object.assign(sound, { ctx, output: master, master });
+  const voiceBuffers = (sound as unknown as { voiceBuffers: Map<string, unknown> }).voiceBuffers;
+  try {
+    const ui = mount(sound, false, true);
+    finishFlight(ui);
+    ui.sync();
+    await vi.waitFor(() => expect(ctx.decodeAudioData).toHaveBeenCalledOnce());
+    await ui.ready('return');
+    expect(sources).toHaveLength(1);
+    ui.click('cutscene-skip');
+    expect(sources[0]!.stop).toHaveBeenCalledOnce();
+    expect(sound.getVoiceoverTimeSec()).toBeNull();
+    expect(voiceBuffers.size).toBe(0);
+    expect(ui.screens.piave.scene).toBeNull();
+    expect(ui.root.querySelector<HTMLElement>('[data-screen="debrief"]')!.hidden).toBe(false);
+    ui.click('piave-continue');
+    expect(getChapter(ui.state)).toBe('segunda');
+  } finally {
+    sound.dispose();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('reveals audio retry prompt and recovers Ramos return voice when autoplay blocks without unlocked WebAudio', async () => {
+  const mediaList: Array<{
+    src: string;
+    currentTime: number;
+    muted: boolean;
+    volume: number;
+    play: ReturnType<typeof vi.fn>;
+    pause: ReturnType<typeof vi.fn>;
+    setAttribute: ReturnType<typeof vi.fn>;
+    onended: (() => void) | null;
+    onerror: (() => void) | null;
+  }> = [];
+  const playMock = vi.fn()
+    .mockRejectedValueOnce(new DOMException('Denied', 'NotAllowedError'))
+    .mockResolvedValue(undefined);
+  vi.stubGlobal('Audio', class {
+    src = '';
+    currentTime = 0;
+    muted = false;
+    volume = 1;
+    play = playMock;
+    pause = vi.fn();
+    setAttribute = vi.fn();
+    onended: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    constructor() { mediaList.push(this); }
+  });
+  const sound = new SoundEngine();
+  try {
+    const ui = mount(sound);
+    finishFlight(ui);
+    ui.sync();
+    await ui.ready('return');
+    await Promise.resolve();
+    const retryBtn = ui.cut.querySelector<HTMLButtonElement>('[data-role="cutscene-audio-prompt"]')!;
+    expect(sound.isVoiceoverBlocked).toBe(true);
+    expect(retryBtn.hidden).toBe(false);
+    ui.screens.tickBriefing(PIAVE_CLOSING.secondCaptionSec);
+    expect(ui.caption.textContent).toBe('Lá embaixo, vi as explosões.');
+
+    retryBtn.click();
+    await Promise.resolve();
+    expect(playMock).toHaveBeenCalledTimes(2);
+    expect(sound.isVoiceoverBlocked).toBe(false);
+    expect(retryBtn.hidden).toBe(true);
+    mediaList[1]!.currentTime = 0.5;
+    ui.screens.tickBriefing(0.016);
+    expect(ui.caption.textContent).toBe('Subi fazendo a curva.');
+    mediaList[1]!.currentTime = PIAVE_CLOSING.secondCaptionSec;
+    ui.screens.tickBriefing(0.016);
+    expect(ui.caption.textContent).toBe('Lá embaixo, vi as explosões.');
+    mediaList[1]!.onended!();
+    ui.screens.tickBriefing(0.016);
+    expect(ui.root.querySelector<HTMLElement>('[data-screen="debrief"]')!.hidden).toBe(false);
   } finally {
     sound.stopVoiceover();
     vi.unstubAllGlobals();
