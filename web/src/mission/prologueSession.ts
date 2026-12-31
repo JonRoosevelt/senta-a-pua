@@ -31,12 +31,14 @@ import {
   type PrologueCombatState,
 } from './prologueCombat.ts';
 import {
+  PROLOGUE_RADIO_LINES,
   PROLOGUE_BANNERS,
   PROLOGUE_CONFIG,
   PROLOGUE_STATE_BY_PHASE,
   type ProloguePhase,
 } from './prologueConfig.ts';
 import {
+  playPrologueRadio,
   clearPrologueRadio,
   completePrologueFlashback,
   createPrologueFlowState,
@@ -93,6 +95,7 @@ export class PrologueRuntime {
   private lastFlakDestroyed = 0;
   private lastTrucksDestroyed = 0;
   private lastHangarDestroyed = false;
+  private blastPlayer: PlayerState | null = null;
   private blastStartPending = false;
   private oilStrikePending = false;
   private oilStrikeFired = false;
@@ -130,6 +133,23 @@ export class PrologueRuntime {
 
   isBlastPhase(): boolean {
     return this.active && this.flow.phase === 'BLAST';
+  }
+
+  replayBlast(player: PlayerState): boolean {
+    if (!this.isBlastPhase() || !this.blastPlayer) return false;
+    Object.assign(player, structuredClone(this.blastPlayer));
+    this.flow.blastTimerSec = this.flow.stateTimerSec = 0;
+    clearPrologueRadio(this.flow);
+    playPrologueRadio(this.flow, PROLOGUE_RADIO_LINES.pro_hit_blind);
+    this.flushRadioEvent();
+    this.startBlastEffects();
+    return true;
+  }
+
+  private startBlastEffects(): void {
+    this.blastStartPending = true;
+    this.oilStrikePending = false;
+    this.oilStrikeFired = false;
   }
 
   getBlastElapsedSec(): number {
@@ -524,9 +544,8 @@ export class PrologueRuntime {
         clearPrologueProjectiles(this.combat);
         this.fireLatch = false;
         this.bombLatch = false;
-        this.blastStartPending = true;
-        this.oilStrikePending = false;
-        this.oilStrikeFired = false;
+        this.blastPlayer = structuredClone(player);
+        this.startBlastEffects();
       }
       this.applyState(state, this.flow.phase);
     }

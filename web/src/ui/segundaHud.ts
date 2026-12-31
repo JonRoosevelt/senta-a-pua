@@ -206,12 +206,8 @@ export function buildSegundaHudOverlay(
   const result = stopped ? '2 trens parados' : confirmation ? STOP_DETAIL
     : discoveredAll && stopCount ? '1 de 2 parados' : '';
   const lowMiss = player.altitudeAgl < 40 && (guidance?.kind === 'recover' || session.keepWestRecoveryPrompt);
-  const optionalGun = gunSight?.id === 'wagon_gun' || gunSight?.id === 'crossing_gun';
   const evasion = guidance?.kind === 'departure' && player.altitudeAgl >= 40 &&
     (session.defenses?.wagon.engaged || session.defenses?.crossing.engaged) ? 'Varie o rumo' : '';
-  const critical = optionalGun || order || confirmation || climbing || session.atPisa || stopped || guidance?.kind === 'recover' ||
-    session.breakingEast || session.keepWestRecoveryPrompt ||
-    (searchCue && searchCue.label !== SEGUNDA_COPY.searchNear && searchCue.label !== SEGUNDA_COPY.reacquire);
   let task: HudOverlayData['task'] = null;
   if (pisaTask) task = { label: pisaTask, detail: '' };
   else if (session.breakingEast) task = {
@@ -251,7 +247,7 @@ export function buildSegundaHudOverlay(
       remainingSec: radio.remainingSec,
       durationSec: radio.durationSec,
     } : null,
-    replaceTaskWithRadio: critical ? false : mode === 'touch' ? true : undefined,
+    replaceTaskWithRadio: false,
     task,
     objectives,
     primaryObjectives: objectives,

@@ -7,8 +7,7 @@ const leftCall = {
 
 export const MEMORY_LINES = {
   wing: [`${CAST.ramos.name}: Quando o Joel baixou a asa, por um instante eu tava voando com o Peixoto de novo.`, 6.3],
-  field: [`${CAST.ramos.name}: Parece que foi ontem. Nós dois, lá no Campo dos Afonsos.`, 5.1],
-  boarding: [`${CAST.ramos.name}: Eu tinha onze anos. Ia pro Colégio Militar, no Rio. Em Maceió, o Peixoto embarcou.`, 8.1],
+  boarding: [`${CAST.ramos.name}: Em Maceió, o Peixoto embarcou.`, 3.1],
   friendship: [`${CAST.ramos.name}: Nossa amizade começou ali.`, 2.8],
   join: [`${CAST.peixoto.name}: Ô, Ramos! Guardou meu lugar?`, 2.22],
   lead: [`${CAST.ramos.name}: Do meu lado. Onde é que você acha?`, 3.2],
@@ -25,7 +24,6 @@ export type MemoryMasters = Readonly<Partial<Record<MemoryCue, {
 
 export const SEGUNDA_MEMORY_MASTERS = {
   wing: { url: '/audio/segunda/ramos/ramos-wing.mp3', durationSec: MEMORY_LINES.wing[1] },
-  field: { url: '/audio/segunda/ramos/ramos-field.mp3', durationSec: MEMORY_LINES.field[1] },
   boarding: { url: '/audio/segunda/ramos/ramos-boarding.mp3', durationSec: MEMORY_LINES.boarding[1] },
   friendship: { url: '/audio/segunda/ramos/ramos-friendship.mp3', durationSec: MEMORY_LINES.friendship[1] },
   join: { url: '/audio/memory/segunda/peixoto-seat.mp3', durationSec: MEMORY_LINES.join[1] },
@@ -113,6 +111,7 @@ export type SegundaRadioCue = (typeof SEGUNDA_RADIO)[SegundaRadioKey] & SpeechCl
 };
 
 export const SEGUNDA_DIARY = {
+  template: 'cutscene',
   speaker: CAST.ramos.name,
   url: '/audio/segunda/ramos/05-ramos-diary-dry.mp3',
   durationSec: 10.85,

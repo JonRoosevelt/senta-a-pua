@@ -286,6 +286,7 @@ export function buildPrologueHudOverlay(
         text: flow.radio.text,
         remainingSec: Math.max(0, flow.radio.remainingSec),
         durationSec: flow.radio.durationSec,
+        captionPages: flow.radio.captionPages,
       }
     : null;
   const stateEnum = PROLOGUE_STATE_BY_PHASE[flow.phase];

@@ -9,8 +9,10 @@ for (const path of retired) {
 }
 assert(retired.has('audio/briefing/intro_01.mp3'));
 assert(existsSync('dist/audio/suzzara/intro_01.mp3'));
-assert(retired.has('audio/piave/ramos-inah.mp3'));
-assert(existsSync('dist/audio/piave/ramos-retrato.mp3'));
+assert(retired.has('audio/piave/ramos-retrato.mp3'));
+for (const track of ['ramos-inah', 'ramos-inah-diario-01', 'ramos-inah-diario-02']) {
+  assert(existsSync('dist/audio/piave/' + track + '.mp3'));
+}
 assert(existsSync('dist/audio/suzzara/flashback_02.mp3'));
 const manifest = 'assets/manifest.json';
 const expected = JSON.parse(readFileSync('public/' + manifest, 'utf8'));

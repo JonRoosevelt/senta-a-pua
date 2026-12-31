@@ -1,5 +1,4 @@
 // @vitest-environment happy-dom
-import { readFileSync } from 'node:fs';
 import { expect, it, vi } from 'vitest';
 import { SoundEngine } from '../src/audio/soundEngine.ts';
 import { damagePillar } from '../src/combat/targets.ts';
@@ -12,13 +11,11 @@ import { applyMissionState, MISSION_FLOW_CONFIG } from '../src/mission/missionFl
 import { createMissionSession } from '../src/mission/session.ts';
 import { MemoryStorage } from '../src/save/storage.ts';
 import { BRIEFING_SLIDES } from '../src/ui/briefingScript.ts';
-import { PIAVE_CLOSING, PIAVE_OPENING } from '../src/ui/piavePresentation.ts';
+import { PIAVE_CLOSING, opening } from '../src/ui/piavePresentation.ts';
 import { AppScreens, type ScreenCallbacks } from '../src/ui/screens.ts';
 import { landAtPiave } from './piaveLandingFixture.ts';
 
-const portrait = 'Eu olhava pro retrato e quase ouvia a voz dela.';
-const { captionStartSec, beachSec, printSec, durationSec, printHoldSec, dissolveSec, roomHoldSec } = PIAVE_OPENING;
-const handoffSec = printHoldSec + dissolveSec + roomHoldSec;
+const portrait = 'Voei tranquilo.';
 
 function mount(sound?: SoundEngine, gym = false, preload = false) {
   const root = document.createElement('div');
@@ -86,184 +83,49 @@ function mountAfterSuffolk(sound?: SoundEngine) {
   return ui;
 }
 
-it('fits both pictures without cropping and clears the Suffolk drawing on decode', async () => {
-  const ui = mountAfterSuffolk();
-  const style = document.createElement('style');
-  style.textContent = readFileSync('src/ui/screens.css', 'utf8');
-  ui.root.append(style);
-  document.body.append(ui.root);
-  try {
-    ui.screens.piave.start('opening', '/briefing/suffolk/debrief.webp');
-    expect(ui.stage.style.backgroundImage).toContain('suffolk/debrief.webp');
-    await ui.ready('print', 'inah');
-    expect(ui.stage.style.backgroundImage).toBe('');
-    expect(getComputedStyle(ui.image('print')).objectFit).toBe('contain');
-    ui.at(beachSec);
-    expect(getComputedStyle(ui.image('inah')).objectFit).toBe('contain');
-    expect(ui.stage.style.backgroundImage).toBe('');
-    await ui.ready('room');
-    ui.play.mock.calls[0]![1]();
-    ui.at(null);
-    const stamp = ui.cut.querySelector<HTMLElement>('.cutscene-stamp')!;
-    expect(getComputedStyle(stamp).display).toBe('none');
-    ui.screens.tickBriefing(printHoldSec + dissolveSec / 2);
-    expect(Number(getComputedStyle(ui.image('room')).opacity)).toBeCloseTo(0.5);
-    expect(Number(getComputedStyle(stamp).opacity)).toBeCloseTo(0.5);
-  } finally {
-    ui.root.remove();
-  }
-});
-
-it('waits for both images and speech, cuts on ouvia and holds the print for late orders', async () => {
+it('plays two diary sentences over one print before fictional orders', async () => {
   const ui = mountAfterSuffolk();
   ui.sync();
-  ui.click('toggle-sound');
+  const stamp = ui.cut.querySelector('[data-role="cutscene-stamp"]')!;
+  expect(stamp.textContent).toContain('12 de novembro de 1944');
+  expect(ui.image('inah')).toBeNull();
   await ui.ready('print');
+  expect(ui.play.mock.calls[0]![0]).toBe('/audio/piave/ramos-inah-diario-01.mp3');
+  expect(ui.caption.textContent).toBe('Voei tranquilo.');
+  ui.click('campaign-pause');
   ui.screens.tickBriefing(3);
-  expect(ui.play).not.toHaveBeenCalled();
-  ui.at('pending');
-  await ui.ready('inah');
-  expect(ui.play.mock.calls[0]![0]).toBe('/audio/piave/ramos-retrato.mp3');
-  expect(ui.cut.dataset.picture).toBe('print');
-  ui.at(captionStartSec - 0.001);
-  expect(ui.caption.textContent).toBe('');
-  ui.at(captionStartSec);
-  expect(ui.caption.getAttribute('aria-label')).toBe('Ramos');
-  expect(ui.caption.textContent).toBe(portrait);
-  ui.click('piave-pause');
-  ui.at(beachSec);
-  expect(ui.cut.dataset.picture).toBe('print');
-  ui.click('piave-pause');
-  expect(ui.pause.mock.calls).toEqual([[true], [false]]);
-  ui.at(beachSec - 0.001);
-  expect(ui.cut.dataset.picture).toBe('print');
-  ui.at(beachSec);
-  expect(ui.cut.dataset.picture).toBe('inah');
-  expect(ui.caption.textContent).toBe(portrait);
-  ui.at(printSec - 0.001);
-  expect(ui.caption.textContent).toBe(portrait);
-  expect(ui.play).toHaveBeenCalledTimes(1);
-  ui.at(printSec);
-  expect(ui.cut.dataset.picture).toBe('print');
-  expect(ui.caption.textContent).toBe('');
-  ui.at((printSec + durationSec) / 2);
-  expect(ui.screens.piave.prop).toBeCloseTo(0.5);
+  expect(ui.play).toHaveBeenCalledOnce();
+  ui.click('campaign-pause');
   ui.play.mock.calls[0]![1]();
   ui.at(null);
-  ui.screens.tickBriefing(handoffSec);
-  expect(ui.screens.piave.scene).toBe('opening');
+  expect(ui.play.mock.calls[1]![0]).toBe('/audio/piave/ramos-inah-diario-02.mp3');
+  expect(ui.caption.textContent).toBe('Só pensei na minha mulher, a Inah, na hora de decolar.');
   expect(ui.cut.dataset.picture).toBe('print');
-  expect(ui.play).toHaveBeenCalledTimes(1);
+  ui.play.mock.calls[1]![1]();
+  ui.at(null);
+  expect(ui.screens.piave.scene).toBe(0);
+  expect(stamp.textContent).toBe('Piave, novembro de 1944');
+  expect(ui.cut.textContent?.match(/missão fictícia/gi)).toHaveLength(1);
   await ui.ready('room');
-  ui.screens.tickBriefing(dissolveSec / 2);
-  expect(Number(ui.cut.style.getPropertyValue('--room-opacity'))).toBeCloseTo(0.5);
-  ui.screens.tickBriefing(dissolveSec / 2 + roomHoldSec);
-  expect(ui.screens.piave.scene).toBe(0);
   expect(ui.caption.textContent).toBe(BRIEFING_SLIDES[0]!.captions[0]!.text);
-  expect(ui.caption.getAttribute('aria-label')).toBe('Comandante');
+  expect(ui.cut.querySelector('.cue-speaker')?.textContent).toBe('Comandante');
 });
 
-it('holds the print after Ramos, freezes the dissolve, then waits for the commander clock', async () => {
+it('uses the retake clock in silence and cancels the second phrase on skip', async () => {
   const ui = mountAfterSuffolk();
   ui.sync();
-  await ui.ready('print', 'inah', 'room');
-  ui.click('toggle-sound');
-  ui.at(printSec);
-  ui.play.mock.calls[0]![1]();
-  ui.at(null);
-  const next = ui.cut.querySelector<HTMLButtonElement>('[data-action="cutscene-next"]')!;
-  const opacity = () => Number(ui.cut.style.getPropertyValue('--room-opacity'));
-  ui.screens.tickBriefing(printHoldSec);
-  expect(ui.cut.dataset.picture).toBe('print');
-  expect(ui.screens.piave.prop).toBe(0);
-  expect(ui.image('room').hidden).toBe(true);
-  ui.screens.tickBriefing(dissolveSec / 4);
-  expect(ui.stage.style.backgroundImage).toContain('01-print.webp');
-  expect(opacity()).toBeGreaterThan(0);
-  expect(opacity()).toBeLessThan(0.25);
-  ui.screens.tickBriefing(dissolveSec / 4);
-  expect(opacity()).toBeCloseTo(0.5);
-  ui.click('piave-pause');
-  ui.screens.tickBriefing(2);
-  expect(opacity()).toBeCloseTo(0.5);
-  ui.screens.piave.suspend(true);
-  ui.click('piave-pause');
-  ui.screens.tickBriefing(2);
-  expect(opacity()).toBeCloseTo(0.5);
-  ui.screens.piave.suspend(false);
-  ui.screens.tickBriefing(dissolveSec / 2);
-  expect(opacity()).toBeCloseTo(1);
-  expect(ui.cut.dataset.picture).toBe('room');
-  ui.screens.tickBriefing(roomHoldSec - 0.001);
-  expect(ui.cut.dataset.piave).toBe('opening');
-  expect(next.hidden).toBe(true);
-  expect(ui.caption.textContent).toBe('');
-  expect(ui.play).toHaveBeenCalledTimes(1);
-  ui.play.mockImplementationOnce(() => ui.at('pending'));
-  ui.screens.tickBriefing(0.002);
-  expect(ui.cut.dataset.piave).toBe('orders');
-  expect(next.hidden).toBe(false);
-  expect(ui.play.mock.calls.map(call => call[0])).toEqual([PIAVE_OPENING.audio, BRIEFING_SLIDES[0]!.audio]);
-  ui.screens.tickBriefing(1);
-  expect(ui.caption.textContent).toBe('');
-  ui.at(0);
-  expect(ui.caption.textContent).toBe(BRIEFING_SLIDES[0]!.captions[0]!.text);
-});
-
-it.each([
-  ['keyboard', printHoldSec / 2],
-  ['gamepad', printHoldSec + dissolveSec / 2],
-  ['button', handoffSec - roomHoldSec / 2],
-] as const)('skips the handoff once via %s', async (input, elapsed) => {
-  const ui = mountAfterSuffolk();
-  ui.sync();
-  await ui.ready('print', 'inah', 'room');
-  ui.screens.tickBriefing(durationSec + elapsed);
-  expect(ui.screens.piave.scene).toBe('opening');
-  if (input === 'keyboard') ui.screens.handleKeyboardConfirm();
-  else if (input === 'gamepad') ui.screens.handleGamepadConfirm();
-  else ui.click('cutscene-skip');
-  expect(ui.screens.piave.scene).toBe(0);
-  expect(ui.cut.dataset.picture).toBe('room');
-  expect(ui.cut.style.getPropertyValue('--room-opacity')).toBe('');
-  expect(ui.caption.textContent).toBe(BRIEFING_SLIDES[0]!.captions[0]!.text);
-  ui.play.mock.calls[0]![1]();
-  ui.screens.tickBriefing(handoffSec);
-  expect(ui.play.mock.calls.map(call => call[0])).toEqual([PIAVE_OPENING.audio, BRIEFING_SLIDES[0]!.audio]);
-  expect(ui.screens.piave.scene).toBe(0);
+  await ui.ready('print', 'room');
+  ui.screens.tickBriefing(2.18);
+  expect(ui.caption.textContent).toBe('Voei tranquilo.');
+  ui.screens.tickBriefing(0.02);
+  expect(ui.caption.textContent).toContain('a Inah');
+  const late = ui.play.mock.calls.at(-1)![1];
   ui.click('cutscene-skip');
-  expect(ui.screens.piave.scene).toBeNull();
-});
-
-it('cuts at the midpoint with reduced motion and keeps the same order cue', async () => {
-  const media = vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: true } as MediaQueryList);
-  try {
-    const ui = mountAfterSuffolk();
-    ui.sync();
-    await ui.ready('print', 'inah', 'room');
-    ui.screens.tickBriefing(durationSec);
-    ui.screens.tickBriefing(printHoldSec + dissolveSec / 2 - 0.001);
-    expect(ui.cut.dataset.picture).toBe('print');
-    ui.screens.tickBriefing(0.001);
-    expect(ui.cut.dataset.picture).toBe('room');
-    expect(ui.cut.style.getPropertyValue('--room-opacity')).toBe('1');
-    expect(ui.play).toHaveBeenCalledTimes(1);
-    ui.screens.tickBriefing(dissolveSec / 2 + roomHoldSec);
-    expect(ui.screens.piave.scene).toBe(0);
-  } finally {
-    media.mockRestore();
-  }
-});
-
-it('keeps the decoded print and starts orders when the room times out', async () => {
-  const ui = mountAfterSuffolk();
-  ui.sync();
-  await ui.ready('print', 'inah');
-  ui.screens.tickBriefing(durationSec + printHoldSec);
-  ui.screens.tickBriefing(15);
-  expect(ui.cut.dataset.picture).toBe('print');
-  expect(ui.image('room').hidden).toBe(true);
-  expect(ui.caption.textContent).toBe(BRIEFING_SLIDES[0]!.captions[0]!.text);
+  late();
+  ui.screens.tickBriefing(0.1);
+  expect(ui.screens.piave.scene).toBe(0);
+  expect(ui.caption.textContent).toContain('Pilotos');
+  expect(ui.state.mission.screen).toBe('briefing');
 });
 
 it('plays Ramos once after Suffolk and once on Continue, then skips the diary on retry', async () => {
@@ -272,18 +134,18 @@ it('plays Ramos once after Suffolk and once on Continue, then skips the diary on
   ui.state.mission.screen = 'debrief';
   ui.sync();
   ui.click('suffolk-continue');
-  await ui.ready('print', 'inah');
-  ui.at(captionStartSec);
+  await ui.ready('print');
+  ui.at(0.5);
   expect(ui.caption.textContent).toBe(portrait);
-  expect(ui.play.mock.calls.map(call => call[0])).toEqual([PIAVE_OPENING.audio]);
+  expect(ui.play.mock.calls.map(call => call[0])).toEqual([opening[0]!.audio]);
   ui.session.returnToMenu();
   ui.sync();
   ui.click('continue');
-  await ui.ready('print', 'inah');
-  ui.at(beachSec);
-  expect(ui.cut.dataset.picture).toBe('inah');
+  await ui.ready('print');
+  ui.at(1.2);
+  expect(ui.cut.dataset.picture).toBe('print');
   expect(ui.caption.textContent).toBe(portrait);
-  expect(ui.play.mock.calls.map(call => call[0])).toEqual([PIAVE_OPENING.audio, PIAVE_OPENING.audio]);
+  expect(ui.play.mock.calls.map(call => call[0])).toEqual([opening[0]!.audio, opening[0]!.audio]);
   expect(ui.screens.piave.prop).toBe(1);
   ui.click('cutscene-skip');
   expect(ui.screens.piave.scene).toBe(0);
@@ -326,22 +188,22 @@ it('times all four orders, traces and the example pair to the muted voice clock'
   expect(ui.stage.classList.contains('pair')).toBe(true);
   expect(ui.stage.querySelectorAll('g.pair > circle')).toHaveLength(2);
   expect(ui.caption.textContent).toContain('Dois pilares');
-  ui.screens.piave.suspend(true);
+  ui.screens.suspendCampaign(true);
   ui.at(6.67);
   expect(ui.stage.classList.contains('pair')).toBe(true);
-  ui.screens.piave.suspend(false);
+  ui.screens.suspendCampaign(false);
   ui.at(6.67);
   expect(ui.stage.classList.contains('pair')).toBe(false);
   end();
-  ui.at(5.67);
+  ui.at(2.39);
   expect(ui.stage.style.getPropertyValue('--trace')).toBe('0');
-  ui.at(8.5);
+  ui.at(5.22);
   expect(ui.stage.style.getPropertyValue('--trace')).toBe('1');
   end();
   expect(ui.play.mock.calls.map(call => call[0])).toEqual(BRIEFING_SLIDES.map(s => s.audio));
-  expect(ui.cut.querySelector<HTMLButtonElement>('[data-action="piave-pause"]')!.hidden).toBe(true);
-  ui.screens.piave.togglePause();
-  expect(ui.screens.piave.paused).toBe(false);
+  expect(ui.cut.querySelector<HTMLButtonElement>('[data-action="campaign-pause"]')!.hidden).toBe(true);
+  ui.screens.toggleCampaignPause();
+  expect(ui.screens.campaignPaused).toBe(false);
   expect(ui.cut.querySelector('.cutscene-pause-hint')?.textContent).toContain('Destrua 2 dos 3 pilares e volte à pista.');
   ui.click('launch');
   expect(ui.screens.piave.scene).toBeNull();
@@ -352,14 +214,14 @@ it('ignores a late decode, late speech and a paused presentation after restart',
   ui.sync();
   let resolve!: () => void;
   vi.spyOn(ui.image('print'), 'decode').mockReturnValueOnce(new Promise<void>(done => { resolve = done; }));
-  await ui.ready('print', 'inah', 'room');
+  await ui.ready('print', 'room');
   ui.click('cutscene-skip');
   resolve();
   await Promise.resolve();
   ui.screens.tickBriefing(1);
   expect(ui.cut.dataset.picture).toBe('room');
   const old = ui.play.mock.calls.at(-1)!;
-  ui.click('piave-pause');
+  ui.click('campaign-pause');
   ui.session.launchMission();
   ui.sync();
   expect(ui.pause).toHaveBeenLastCalledWith(false);
@@ -368,10 +230,10 @@ it('ignores a late decode, late speech and a paused presentation after restart',
   ui.state.mission.screen = 'debrief';
   expect(ui.session.completeSuffolkDebrief()).toBe(true);
   ui.sync();
-  await ui.ready('print', 'inah');
+  await ui.ready('print');
   old[1]();
   old[2]();
-  ui.at(captionStartSec);
+  ui.at(0.5);
   expect(ui.screens.piave.scene).toBe('opening');
   expect(ui.caption.textContent).toBe(portrait);
   ui.session.newGame();
@@ -518,23 +380,16 @@ it('plays the first order as soon as the room loads on direct launch and replay'
   }
 });
 
-it('keeps captions on failed campaign voice and holds the last decoded picture through a failed chart', async () => {
+it('keeps captions on a failed campaign voice and holds the last decoded picture through a failed chart', async () => {
   const ui = mountAfterSuffolk();
   ui.sync();
-  ui.image('inah').dispatchEvent(new Event('error'));
   await ui.ready('print', 'room');
-  expect(ui.play.mock.calls[0]![0]).toBe(PIAVE_OPENING.audio);
+  expect(ui.play.mock.calls[0]![0]).toBe('/audio/piave/ramos-inah-diario-01.mp3');
   ui.play.mock.calls[0]![2]();
-  ui.screens.tickBriefing(beachSec);
-  expect(ui.caption.textContent).toBe(portrait);
+  ui.screens.tickBriefing(1);
+  expect(ui.caption.textContent).toContain('Voei tranquilo.');
   expect(ui.cut.dataset.picture).toBe('print');
-  ui.screens.tickBriefing(durationSec - beachSec - 0.001);
-  expect(ui.screens.piave.scene).toBe('opening');
-  ui.screens.tickBriefing(0.002);
-  expect(ui.screens.piave.scene).toBe('opening');
-  ui.screens.tickBriefing(handoffSec);
-  expect(ui.cut.dataset.picture).toBe('room');
-  expect(ui.play.mock.calls[1]![0]).toBe(BRIEFING_SLIDES[0]!.audio);
+  ui.click('cutscene-skip');
   ui.image('chart').dispatchEvent(new Event('error'));
   ui.click('cutscene-next');
   expect(ui.cut.dataset.picture).toBe('room');
@@ -553,22 +408,22 @@ it('stops real SoundEngine narration on skip and falls back to timed orders when
   try {
     const ui = mountAfterSuffolk(sound);
     ui.sync();
-    await ui.ready('print', 'inah', 'room');
+    await ui.ready('print', 'room');
     await Promise.resolve();
-    expect(media.src).toBe(PIAVE_OPENING.audio);
+    expect(media.src).toBe(opening[0]!.audio);
     ui.click('toggle-sound');
     expect(media.muted).toBe(true);
-    media.currentTime = beachSec;
+    media.currentTime = 1.2;
     ui.screens.tickBriefing(0);
     expect(ui.caption.textContent).toBe(portrait);
-    expect(ui.cut.dataset.picture).toBe('inah');
+    expect(ui.cut.dataset.picture).toBe('print');
     ui.click('toggle-sound');
     expect(media.muted).toBe(false);
     expect(ui.screens.piave.prop).toBe(1);
     const late = media.onended!;
-    ui.click('piave-pause');
+    ui.click('campaign-pause');
     expect(sound.isPaused).toBe(true);
-    ui.click('piave-pause');
+    ui.click('campaign-pause');
     expect(sound.isPaused).toBe(false);
     media.play.mockRejectedValueOnce(new Error('blocked'));
     ui.click('cutscene-skip');
@@ -577,9 +432,9 @@ it('stops real SoundEngine narration on skip and falls back to timed orders when
     ui.screens.tickBriefing(0.5);
     expect(media.pause).toHaveBeenCalled();
     expect(media.src).toBe(BRIEFING_SLIDES[0]!.audio);
-    expect(ui.stage.style.backgroundImage).toContain('02-inah.webp');
-    expect(ui.stage.style.backgroundPosition).toBe('');
-    expect(ui.stage.style.backgroundSize).toBe('');
+    expect(ui.stage.style.backgroundImage).toContain('01-print.webp');
+    expect(ui.stage.style.backgroundPosition).toBe('center bottom');
+    expect(ui.stage.style.backgroundSize).toBe('cover');
     expect(ui.caption.textContent).toContain('Pilotos');
     expect(sound.getVoiceoverTimeSec()).toBeNull();
     ui.click('cutscene-skip');
@@ -686,7 +541,7 @@ it('plays Ramos return voice via unlocked WebAudio even when HTMLAudioElement au
     ui.screens.tickBriefing(0.016);
     expect(ui.caption.textContent).toBe('Lá embaixo, vi as explosões.');
 
-    ui.click('piave-pause');
+    ui.click('campaign-pause');
     expect(sound.isPaused).toBe(true);
     expect(sources[0]!.stop).toHaveBeenCalledOnce();
     const pausedOffset = sound.getVoiceoverTimeSec();
@@ -695,7 +550,7 @@ it('plays Ramos return voice via unlocked WebAudio even when HTMLAudioElement au
     ui.screens.tickBriefing(1);
     expect(ui.caption.textContent).toBe('Lá embaixo, vi as explosões.');
 
-    ui.click('piave-pause');
+    ui.click('campaign-pause');
     await vi.waitFor(() => expect(sources).toHaveLength(2));
     expect(sources[1]!.start).toHaveBeenCalledWith(15, pausedOffset);
 

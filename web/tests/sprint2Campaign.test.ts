@@ -77,7 +77,7 @@ describe('Sprint 2 campaign catalog & order', () => {
     expect(nextChapterId('suffolk')).toBe('piave');
     expect(nextChapterId('piave')).toBe('segunda');
     expect(nextChapterId('segunda')).toBeNull();
-    expect(getMissionDefById('piave')?.title).toBe('Missão 1: Batismo de Fogo');
+    expect(getMissionDefById('piave')?.title).toBe('Ponte do Piave');
     expect(getMissionDefById('piave')?.objectives.map((o) => o.id)).toEqual(['pillar_1']);
     expect(getMissionDefById('prologue')?.objectives.map((o) => o.id)).toEqual([
       'prologue_approach',

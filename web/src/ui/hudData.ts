@@ -405,7 +405,13 @@ export interface HudOverlayData {
   maxBombs: number;
   health: number;
   maxHealth: number;
-  radio: { speaker: string; text: string; remainingSec: number; durationSec: number } | null;
+  radio: {
+    speaker: string;
+    text: string;
+    remainingSec: number;
+    durationSec: number;
+    captionPages?: readonly [string, string];
+  } | null;
   replaceTaskWithRadio?: boolean;
   compactReturn?: boolean;
   task: (Pick<HudObjectiveRow, 'label' | 'detail'> & { labelSuffix?: string }) | null;

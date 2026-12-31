@@ -186,7 +186,7 @@ describe('Wave 20 QA-3 regression: debrief subtitle matches the active chapter',
     setChapter(state, 'piave');
     screens.sync(state, sampleDebriefSummary(), false, null, null);
     const subtitle = root.querySelector('[data-screen="debrief"] [data-role="debrief-subtitle"]')!;
-    expect(subtitle.textContent).toBe('Missão 1: Batismo de Fogo · Novembro de 1944 — Rio Piave, Vêneto');
+    expect(subtitle.textContent).toBe('Ponte do Piave · Piave, novembro de 1944 · Missão fictícia');
     expect(subtitle.textContent).not.toContain('Prólogo');
     expect(subtitle.textContent).not.toContain('Suzzara');
     root.remove();
@@ -209,7 +209,7 @@ describe('Wave 20 QA-3 regression: debrief subtitle matches the active chapter',
     setChapter(state, 'piave');
     screens.sync(state, sampleDebriefSummary(), false, null, null);
     expect(root.querySelector('[data-screen="debrief"] [data-role="debrief-subtitle"]')!.textContent).toBe(
-      'Missão 1: Batismo de Fogo · Novembro de 1944 — Rio Piave, Vêneto',
+      'Ponte do Piave · Piave, novembro de 1944 · Missão fictícia',
     );
 
     state.mission.state = 'SUFFOLK_DEBRIEF';

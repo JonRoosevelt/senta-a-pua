@@ -1475,7 +1475,7 @@ export class MissionSession {
       }
       for (const ev of this.suffolk.takeEvents()) {
         if (ev.type === 'mission_complete') this.unlockAfterReplay(MISSION_ID_SUFFOLK);
-        this.events.length < MAX_QUEUED_EVENTS ? this.events.push(ev) : undefined;
+        this.emit(ev.type === 'mission_complete' ? { ...ev, chapter: MISSION_ID_SUFFOLK } : ev);
       }
       return;
     }

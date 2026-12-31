@@ -131,7 +131,7 @@ describe('mission selection', () => {
   it.each([
     ['prologue', 'prologue_approach', 'PRÓLOGO · ROBERTO PESSOA RAMOS'],
     ['suffolk', 'suffolk_takeoff', 'TREINAMENTO · SUFFOLK FIELD'],
-    ['piave', 'takeoff', 'MISSÃO 01 · PONTE DO PIAVE'],
+    ['piave', 'takeoff', 'PONTE DO PIAVE · MISSÃO FICTÍCIA'],
     ['segunda', 'segunda_takeoff', 'MISSÃO 02 · A SEGUNDA PASSAGEM'],
   ] as const)('opens %s briefing and starts at %s on a clean Preview', async (chapter, checkpoint, story) => {
     vi.stubEnv('BASE_URL', './');

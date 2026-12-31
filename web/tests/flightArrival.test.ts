@@ -7,7 +7,7 @@ it.each([
   ['suffolk', 'Suffolk · Estados Unidos'],
   ['piave', 'Ponte do Piave · Itália'],
   ['segunda', 'Pisa · Itália'],
-  ['rail', 'Verona–Ostiglia · Itália'],
+  ['rail', 'Itália · 10 de dezembro de 1944'],
 ] as const)('shows %s once for three unpaused seconds clear of speech', (place, text) => {
   const hud = document.createElement('div');
   const canvas = document.createElement('canvas');

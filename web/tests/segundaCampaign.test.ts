@@ -90,7 +90,7 @@ function mountScreens(session: MissionSession) {
       pauseDetails: { ...overlay(), recentRadio: [] },
     });
     if (session.takeEvents().some((event) => event.type === 'mission_complete' && event.chapter === 'segunda')) {
-      screens.playSegundaDiary();
+      screens.playSegundaDiary(session.state.mission.campaignStarted && !session.isReplay);
     }
   };
   const button = (action: string) => {
@@ -290,7 +290,7 @@ describe('December campaign entry and replay', () => {
     expect(ui.button('launch')).toBeNull();
     expect(ui.screens.handleGamepadCancel()).toBe(true);
     expect(ui.root.querySelector('.cutscene-plate.is-active')?.getAttribute('src')).toContain('/segunda/map.svg');
-    expect(ui.root.querySelector('[data-role="cutscene-stamp"]')?.textContent).toContain('10 DE DEZEMBRO');
+    expect(ui.root.querySelector('[data-role="cutscene-stamp"]')?.textContent).toContain('Ostiglia–Verona · 10 de dezembro de 1944');
     expect(ui.button('launch')).toBeNull();
     ui.click('cutscene-skip');
     expect(ui.button('launch').textContent).toBe('PREPARANDO…');
@@ -647,6 +647,22 @@ describe('December campaign entry and replay', () => {
     expect(diary.hidden).toBe(false);
     expect(diary.src).not.toContain('#summary');
     finished.screens.tickBriefing(SEGUNDA_DIARY.durationSec);
+    finished.render();
+    expect(finished.screens.flashbackSlideId).toBe('suzzara-return');
+    const beforeMarch = save.load();
+    finished.click('flashback-next');
+    expect(finished.screens.flashbackSlideId).toBe('inspection');
+    expect(finished.root.querySelector('[data-role="fb-caption"]')?.textContent).toContain('53 furos e rasgos');
+    const playMarch = vi.mocked(finished.callbacks.onPlayBriefingAudio!);
+    expect(playMarch.mock.calls.at(-1)![0]).toContain('/suzzara/ramos-inspecao.mp3');
+    playMarch.mock.calls.at(-1)![1]();
+    finished.screens.tickBriefing(CUTSCENE_TAIL_SEC);
+    expect(finished.screens.flashbackSlideId).toBe('ring');
+    expect(finished.root.querySelector('[data-role="fb-caption"]')?.textContent).toContain('nascimento da Ruth');
+    expect(playMarch).toHaveBeenCalledTimes(2);
+    finished.click('flashback-skip');
+    expect(finished.screens.flashbackSlideId).toBeUndefined();
+    expect(save.load()).toEqual(beforeMarch);
     expect(diary.src).toContain('#summary');
     expect(finished.button('diary-retry-audio').hidden).toBe(false);
     finished.click('diary-retry-audio');
@@ -664,12 +680,12 @@ describe('December campaign entry and replay', () => {
     });
 
     finished.screens.tickBriefing(SEGUNDA_DIARY.durationSec);
-    expect(finished.callbacks.onStopBriefingAudio).toHaveBeenCalledTimes(2);
+    expect(finished.screens.flashbackSlideId).toBeUndefined();
     finished.click('menu');
-    expect(finished.callbacks.onStopBriefingAudio).toHaveBeenCalledTimes(2);
+    expect(finished.screens.flashbackSlideId).toBeUndefined();
     expect(caption?.textContent).toBe('');
     finished.click('continue');
-    expect(finished.callbacks.onPlayBriefingAudio).toHaveBeenCalledTimes(2);
+    expect(finished.callbacks.onPlayBriefingAudio).toHaveBeenCalledTimes(3);
 
     let status: SegundaLaunchStatus = 'failed';
     const reloaded = createMissionSession(createInitialGameState(), { saveManager: save, getSegundaLaunchStatus: () => status });

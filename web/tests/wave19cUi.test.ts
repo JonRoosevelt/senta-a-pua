@@ -166,7 +166,7 @@ describe('Wave 19C identity emblems (happy-dom)', () => {
     const miniFlag = eyebrow.querySelector<HTMLImageElement>('.cutscene-mini-flag')!;
     expect(miniEmblem.getAttribute('src')).toContain('/emblems/emblem_fab_roundel.png');
     expect(miniFlag.getAttribute('src')).toContain('/emblems/flag_brazil_1944.png');
-    expect(eyebrow.textContent).toContain('MISSÃO 01 · PONTE DO PIAVE');
+    expect(eyebrow.textContent).toContain('PONTE DO PIAVE · MISSÃO FICTÍCIA');
     // Topbar controls remain separate from the emblem cluster.
     expect(briefing.querySelector('[data-role="cutscene-sound"]')).not.toBeNull();
     expect(briefing.querySelector('[data-action="cutscene-skip"]')).not.toBeNull();
@@ -206,15 +206,15 @@ describe('Wave 19C identity emblems (happy-dom)', () => {
     expect(flag().getAttribute('src')).toContain('/emblems/flag_brazil_1944.png');
     expect(fb.querySelector('[data-role="fb-badge-label"]')!.textContent).toBe('ESCOLA MILITAR DE REALENGO · 1937');
 
-    // Beat 4 — FAB career: FAB roundel badge.
     next();
     expect(slide()).toBe('3');
+    expect(fb.querySelector('[data-role="fb-badge-label"]')!.textContent).toBe('MARIA INAH');
+    next();
     expect(emblem()).toContain('/emblems/emblem_fab_roundel.png');
     expect(fb.querySelector('[data-role="fb-badge-label"]')!.textContent).toBe('FORÇA AÉREA BRASILEIRA');
 
-    // Beat 6 — Suffolk arrival: Senta a Pua beside SUFFOLK FIELD title card.
     next();
-    next();
+    screens.tickBriefing(5.505);
     expect(slide()).toBe('5');
     expect(emblem()).toContain('/emblems/emblem_senta_a_pua.png');
     expect(fb.querySelectorAll('[data-role="fb-titlecard"]:not([hidden])')).toHaveLength(1);
@@ -404,6 +404,8 @@ describe('Wave 19C identity emblems (happy-dom)', () => {
     const cutsceneLaunch = root.querySelector<HTMLButtonElement>('[data-role="cutscene-launch"]')!;
     expect(cutsceneHint.hidden).toBe(true);
     screens.showBriefingSlide(2);
+    expect(cutsceneLaunch.hidden).toBe(true);
+    vi.mocked(callbacks.onPlayBriefingAudio!).mock.calls.at(-1)![1]();
     expect(cutsceneLaunch.hidden).toBe(false);
     expect(cutsceneHint.hidden).toBe(false);
     expect(cutsceneHint.textContent).toBe('Pausa para ver objetivos e controles (II).');
@@ -488,6 +490,7 @@ describe('Wave 19C identity emblems (happy-dom)', () => {
     const task = root.querySelector<HTMLElement>('.hud-state')!;
     const radio = root.querySelector<HTMLElement>('.hud-radio')!;
     vi.spyOn(task, 'getBoundingClientRect').mockReturnValue(new DOMRect(14, 52, 248, 25));
+    Object.defineProperties(radio, { clientHeight: { value: 44 }, scrollHeight: { value: 88 } });
     const radioBounds = vi.spyOn(radio, 'getBoundingClientRect').mockReturnValue(new DOMRect(179, 10, 282, 69));
     const renderState = buildWorldRenderState(state, 1);
     hud.update(renderState, overlay);
@@ -496,6 +499,11 @@ describe('Wave 19C identity emblems (happy-dom)', () => {
     expect(radio.querySelector('.hud-radio-text')?.textContent).toBe(RADIO_LINES.wingFlak.text);
     expect(radio.classList.contains('is-visible')).toBe(true);
     expect(task.style.visibility).toBe('hidden');
+
+    expect(radio.scrollTop).toBe(0);
+    overlay.radio!.remainingSec = overlay.radio!.durationSec / 4;
+    hud.update(renderState, overlay);
+    expect(radio.scrollTop).toBe(44);
 
     const muteHint = root.querySelector('.hud-mute')!;
     expect(muteHint.classList.contains('is-visible')).toBe(true);
@@ -555,7 +563,7 @@ describe('Wave 19C identity emblems (happy-dom)', () => {
 
     setChapter(state, 'piave');
     screens.sync(state, null, false, null, null);
-    expect(root.querySelector('[data-role="pause-eyebrow"]')!.textContent).toBe('VOO SUSPENSO · MISSÃO 01');
+    expect(root.querySelector('[data-role="pause-eyebrow"]')!.textContent).toBe('VOO SUSPENSO · PIAVE');
     expect(root.querySelector('[data-role="pause-rules-title"]')!.textContent).toBe('REGRAS DA MISSÃO');
     const piaveLines = root.querySelector('[data-role="pause-rules-lines"]')!.textContent ?? '';
     expect(piaveLines).toContain('pilares + volta à base');

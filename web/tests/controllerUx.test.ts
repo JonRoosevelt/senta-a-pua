@@ -663,7 +663,7 @@ describe('Real DOM interaction: unified focus, dialogs, Missions, shared Setting
     session.newGame('piave');
     syncState({ brand: 'xbox', scheme: 'arcade' });
     expect(root.querySelector('[data-role="briefing-pause-hint"]')?.textContent).toBe(
-      'RT Metralhar · LT Soltar bomba. Destrua 2 dos 3 pilares e volte à pista. Pausa para ver objetivos e controles (MENU).',
+      'RT Metralhar · LT Soltar bomba. Destrua 2 dos 3 pilares e volte à pista. Pilotos: 6/6. Quedas neste checkpoint: 0/3. Pausa para ver objetivos e controles (MENU).',
     );
 
     // F6 + F7: Arrow keys navigate Main Menu; Escape on Farewell stays in keyboard mode with Enter Confirmar.

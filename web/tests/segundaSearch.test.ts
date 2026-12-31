@@ -32,10 +32,8 @@ vi.mock('../src/world/segundaMemoryView.ts', () => ({
   },
 }));
 
-const approachSec = WING_DIP_SEC + MEMORY_LINES.wing[1] + MEMORY_LINES.field[1];
-const boardingFirst = 'Ramos: Eu tinha onze anos.';
-const boardingSecond = 'Ramos: Ia pro Colégio Militar, no Rio.';
-const boardingThird = 'Ramos: Em Maceió, o Peixoto embarcou.';
+const approachSec = WING_DIP_SEC + MEMORY_LINES.wing[1];
+const boardingCaption = 'Ramos: Em Maceió, o Peixoto embarcou.';
 const idle = createFlightInput();
 
 afterEach(() => {
@@ -107,12 +105,10 @@ it.each(['play', 'skip', 'fail'] as const)('holds boarding captions during cold 
     expect(caption()).toBe('');
     return;
   }
-  expect(caption()).toBe(boardingFirst);
+  expect(caption()).toBe(boardingCaption);
   advance(2.9);
-  expect(caption()).toBe(boardingSecond);
-  advance(2.4);
-  expect(caption()).toBe(boardingThird);
-  advance(2.9);
+  expect(caption()).toBe(boardingCaption);
+  advance(0.2);
   expect(caption()).toBe(MEMORY_LINES.friendship[0]);
 });
 
@@ -149,7 +145,7 @@ it.each([0, 1])('holds the muted caption and quiet beat with %s extra seconds of
   advance(0.45);
   expect(Number(document.querySelector<HTMLElement>('.segunda-memory-veil')!.style.opacity)).toBeCloseTo(1);
   advance(approachSec + 0.6 - 0.45);
-  expect(document.querySelector('.memory-place')?.textContent).toBe('Maceió · Brasil');
+  expect(document.querySelector('.memory-place')?.textContent).toBe('Maceió · Ramos aos onze anos');
   expect(caption()).toBe('');
   const wake = document.querySelectorAll<HTMLImageElement>('.segunda-memory-plate')[1]!;
   expect(wake.src).toContain('wake.webp');
@@ -158,25 +154,26 @@ it.each([0, 1])('holds the muted caption and quiet beat with %s extra seconds of
   expect(document.querySelector<HTMLImageElement>('.segunda-memory-plate')?.alt).toContain('oferece um lugar');
   expect(wake.style.opacity).toBe('0');
   advance(0.2);
-  expect(caption()).toBe(boardingFirst);
+  expect(caption()).toBe(boardingCaption);
   expect(document.querySelector('.segunda-memory-caption')?.getAttribute('aria-hidden')).toBe('true');
   const transcript = document.querySelector('.segunda-memory-transcript')!;
   const announcement = transcript.firstChild;
   expect(transcript.textContent).toBe(MEMORY_LINES.boarding[0]);
   memory.suspend(true);
   advance(2);
-  expect(caption()).toBe(boardingFirst);
+  expect(caption()).toBe(boardingCaption);
   memory.suspend(false);
   advance(1.8);
   expect(boardingSeconds).toBeCloseTo(1.9, 1);
-  expect(caption()).toBe(boardingFirst);
-  advance(0.5);
-  expect(caption()).toBe(boardingSecond);
+  expect(caption()).toBe(boardingCaption);
+  advance(1.1 + extra);
+  expect(caption()).toBe(boardingCaption);
   expect(transcript.firstChild).toBe(announcement);
-  advance(2.8);
-  expect(caption()).toBe(boardingThird);
+  const boarding = document.querySelector<HTMLImageElement>('.segunda-memory-plate')!;
+  expect(boarding.src).toContain('boarding.webp');
+  expect(boarding.hidden).toBe(false);
   expect(wake.hidden).toBe(true);
-  advance(3.5 + extra);
+  advance(0.6);
   expect(caption()).toBe(MEMORY_LINES.friendship[0]);
   expect(wake.style.opacity).toBe('1');
   advance(2.3);
@@ -184,7 +181,7 @@ it.each([0, 1])('holds the muted caption and quiet beat with %s extra seconds of
   expect(transcript.textContent).toBe('');
   expect(memory.onDeck).toBe(true);
   for (let frame = 0; frame < 150 && memory.onDeck; frame++) advance(FIXED_DT);
-  expect(document.querySelector('.memory-place')?.textContent).toBe('Campo dos Afonsos · Rio de Janeiro');
+  expect(document.querySelector('.memory-place')?.textContent).toBe('Brasil · Com Peixoto');
   expect(caption()).toBe('');
   expect(starts).toEqual([42]);
   expect(quietFrames).toBe(CADET_FLIGHT.quietSec / FIXED_DT);
@@ -322,10 +319,8 @@ it.each(['skip', 'assisted right', 'fast left', 'Joel absent', 'failed decode', 
       advance(FIXED_DT);
       expect(caption()).toBe('Ramos: por um instante eu tava voando com o Peixoto de novo.');
       advanceToCueTime(MEMORY_LINES.wing[1]);
-      expect(caption()).toBe('Ramos: Parece que foi ontem.');
-      advance(2.4);
-      expect(caption()).toBe('Ramos: Nós dois, lá no Campo dos Afonsos.');
-      expect(memory.onDeck).toBe(false);
+      expect(caption()).toBe('');
+      expect(memory.onDeck).toBe(true);
       for (let frame = 0; frame < 19 * 60 && memory.power === undefined; frame++) advance(FIXED_DT);
       expect(memory.power).toBe(CADET_FLIGHT.cruise);
       expect(caption()).toBe('');
@@ -392,7 +387,7 @@ it.each(['skip', 'assisted right', 'fast left', 'Joel absent', 'failed decode', 
       expect(sawTrainerFade).toBe(false);
       for (let frame = 0; frame < 2 * 60 && !phases.has('italy'); frame++) advance(FIXED_DT);
       expect(sawTrainerFade).toBe(true);
-      expect(document.querySelector('.memory-place')?.textContent).toBe('Itália · Dezembro de 1944');
+      expect(document.querySelector('.memory-place')?.textContent).toBe('Itália · 10 de dezembro de 1944');
       if (mode === 'Joel absent') {
         expect(latest).toMatchObject({ phase: 'italy', cue: null, phaseSeconds: 0 });
         expect(resume).not.toHaveBeenCalled();
@@ -506,7 +501,7 @@ it('gives live sector bearings after misses on either side while keeping unrecog
     session.step(state, idle, FIXED_DT);
     expect(session.radio?.key).not.toBe('search_hint');
   }
-  expect(flyAt(-2800, -500).replaceTaskWithRadio).toBe(true);
+  expect(flyAt(-2800, -500).replaceTaskWithRadio).toBe(false);
   session.step(state, idle, FIXED_DT);
   expect(session.radio?.key).not.toBe('search_hint');
   let time = 12;
@@ -535,7 +530,7 @@ it('gives live sector bearings after misses on either side while keeping unrecog
   flyAt(-3800, -650);
   session.step(state, idle, FIXED_DT);
   expect(session.radio).toBe(searchCall);
-  expect(flyAt(-2800, -650).replaceTaskWithRadio).toBe(true);
+  expect(flyAt(-2800, -650).replaceTaskWithRadio).toBe(false);
 
   expect(observe(true, 1)).toBe('Carga à vista');
   expect(observe(false, delayFrames + 1)).toBe('Perdeu de vista');

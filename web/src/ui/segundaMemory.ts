@@ -31,8 +31,6 @@ export interface MemoryPlayback {
 const idle = createFlightInput();
 const captionCuts: Partial<Record<MemoryCue, number[]>> = {
   wing: [3.205],
-  field: [2.361],
-  boarding: [2.352, 5.197],
   lead: [1.422],
 };
 
@@ -290,8 +288,7 @@ export class SegundaMemory {
     if ((!this.cue || this.cuePublished) && !waitingForSpeech(this.speech, dt)) this.cueSeconds += dt;
     if (this.cue && this.cueSeconds + 1e-9 >= this.cueDuration(this.cue)) {
       switch (this.cue) {
-        case 'wing': this.say('field'); break;
-        case 'field':
+        case 'wing':
           this.deckCut = this.phaseSeconds;
           flight.startDeck();
           this.say(null);
@@ -350,10 +347,10 @@ export class SegundaMemory {
     label(this.pause, 'Pausar');
     label(this.hint, this.cue === 'reply' ? '' : flight.hint(mode, brand, scheme));
     const cadetSeconds = this.elapsed - this.cadetsStartedAt;
-    const place = this.onDeck && this.phaseSeconds < 3 ? 'Maceió · Brasil'
-      : phase === 'italy' && this.phaseSeconds < 3 ? 'Itália · Dezembro de 1944'
+    const place = this.onDeck && this.phaseSeconds < 3 ? 'Maceió · Ramos aos onze anos'
+      : phase === 'italy' && this.phaseSeconds < 3 ? 'Itália · 10 de dezembro de 1944'
       : (phase === 'join' || phase === 'alongside') && cadetSeconds < 3
-        ? 'Campo dos Afonsos · Rio de Janeiro' : '';
+        ? 'Brasil · Com Peixoto' : '';
     label(this.title, place);
     const placeTime = this.onDeck || phase === 'italy' ? this.phaseSeconds : Math.min(3, cadetSeconds);
     this.title.style.opacity = String(Math.min(1, placeTime / this.fade, (3 - placeTime) / this.fade));

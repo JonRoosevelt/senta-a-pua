@@ -16,7 +16,6 @@ import { MemoryStorage } from '../src/save/storage.ts';
 import { SUFFOLK_BRIEFING_SLIDES } from '../src/ui/briefingScript.ts';
 import { HudShell } from '../src/ui/hud.ts';
 import { AppScreens, type ScreenCallbacks } from '../src/ui/screens.ts';
-import { PIAVE_OPENING } from '../src/ui/piavePresentation.ts';
 import { buildSuffolkHudOverlay, getSuffolkHint } from '../src/ui/suffolkHud.ts';
 
 function makeCallbacks() {
@@ -37,7 +36,7 @@ function makeCallbacks() {
     onRewindCheckpoint: vi.fn(),
     onRestartMission: vi.fn(),
     onToggleInputMode: vi.fn(),
-    onPlayBriefingAudio: vi.fn(),
+    onPlayBriefingAudio: vi.fn<NonNullable<ScreenCallbacks['onPlayBriefingAudio']>>(),
     onStopBriefingAudio: vi.fn(),
     onRetryBriefingAudio: vi.fn(),
     onGetBriefingAudioTime: vi.fn(() => null),
@@ -75,6 +74,67 @@ function sampleDebrief(overrides: Partial<SuffolkDebriefView> = {}): SuffolkDebr
 }
 
 describe('Suffolk spoken orders', () => {
+  it.each(['ended', 'timed', 'skip', 'replay'])('returns from the stop reflection to results once (%s)', exit => {
+    const root = document.createElement('div');
+    const callbacks = makeCallbacks();
+    const screens = new AppScreens(root, callbacks);
+    const state = createInitialGameState();
+    setChapter(state, 'suffolk');
+    state.mission.screen = 'debrief';
+    const sync = () => screens.sync(state, null, false, null, null, {
+      suffolkDebrief: sampleDebrief(), replay: exit === 'replay',
+    });
+    sync();
+    expect(callbacks.onPlayBriefingAudio).not.toHaveBeenCalled();
+    screens.show('flashback');
+    sync();
+    const [url, ended] = callbacks.onPlayBriefingAudio.mock.calls[0]!;
+    expect(url).toContain('/suzzara/intro_02-suffolk.mp3');
+    screens.tickBriefing(8.938);
+    expect(root.querySelector('[data-role="fb-caption"]')!.textContent).toBe('E uma guerra inteira pela frente.');
+    if (exit === 'skip' || exit === 'replay') screens.skipCutscene();
+    else if (exit === 'ended') ended();
+    else screens.tickBriefing(2.613);
+    expect(screens.isCutsceneActive()).toBe(false);
+    ended();
+    sync();
+    expect(root.querySelector<HTMLElement>('[data-screen="suffolk_debrief"]')!.hidden).toBe(false);
+    expect(callbacks.onPlayBriefingAudio).toHaveBeenCalledOnce();
+    expect(callbacks.onFlashbackComplete).not.toHaveBeenCalled();
+    expect(callbacks.onSuffolkContinue).not.toHaveBeenCalled();
+    const next = root.querySelector<HTMLButtonElement>('[data-role="suffolk-continue"]')!;
+    expect(next.textContent).toContain(exit === 'replay' ? 'MENU' : 'PIAVE');
+    next.click();
+    expect(callbacks.onSuffolkContinue).toHaveBeenCalledOnce();
+  });
+
+  it('clears each order during its join and waits for launch after the chart', async () => {
+    const root = document.createElement('div');
+    const callbacks = makeCallbacks();
+    const screens = new AppScreens(root, callbacks);
+    const state = createInitialGameState();
+    setChapter(state, 'suffolk');
+    state.mission.screen = 'briefing';
+    screens.sync(state, null, true);
+    root.querySelector('.cutscene-plate.is-active')!.dispatchEvent(new Event('load'));
+    await Promise.resolve();
+    const launch = root.querySelector<HTMLButtonElement>('[data-role="cutscene-launch"]')!;
+    for (const [i, slide] of SUFFOLK_BRIEFING_SLIDES.entries()) {
+      expect(launch.hidden).toBe(true);
+      screens.tickBriefing(slide.durationSec);
+      expect(root.querySelector('[data-role="cutscene-caption"]')!.textContent).toBe('');
+      if (i < 2) {
+        screens.tickBriefing(0.149);
+        expect(callbacks.onPlayBriefingAudio).toHaveBeenCalledTimes(i + 1);
+        screens.tickBriefing(0.002);
+      }
+    }
+    expect(launch.hidden).toBe(false);
+    expect(callbacks.onLaunch).not.toHaveBeenCalled();
+    launch.click();
+    expect(callbacks.onLaunch).toHaveBeenCalledOnce();
+  });
+
   it('holds the first order through decode, ignores skipped work and retries from the start', async () => {
     const root = document.createElement('div');
     const callbacks = makeCallbacks();
@@ -101,7 +161,7 @@ describe('Suffolk spoken orders', () => {
     plate().dispatchEvent(new Event('load'));
     await Promise.resolve();
     expect(loading.hidden).toBe(true);
-    expect(caption.textContent).toMatch(/^Agosto/);
+    expect(caption.textContent).toMatch(/^Hoje você assume/);
     expect(callbacks.onPlayBriefingAudio).toHaveBeenCalledOnce();
     screens.advanceCutscene();
     screens.tickBriefing(4.349);
@@ -132,9 +192,8 @@ describe('Suffolk spoken orders', () => {
     expect(cut.querySelector('.cutscene-tactical-key')!.textContent).toBe('');
     expect(cut.querySelector('.cutscene-caption')!.textContent).toBe('');
     screens.tickBriefing(15);
-    expect(callbacks.onPlayBriefingAudio.mock.calls[0]![0]).toBe(PIAVE_OPENING.audio);
-    screens.tickBriefing(PIAVE_OPENING.captionStartSec);
-    expect(cut.querySelector('.cutscene-caption')!.textContent).toContain('retrato');
+    expect(callbacks.onPlayBriefingAudio).toHaveBeenCalledOnce();
+    expect(cut.querySelector('.cutscene-caption')!.textContent).toBe('Voei tranquilo.');
     screens.skipCutscene();
     screens.tickBriefing(15);
     expect(cut.querySelector('.cutscene-caption')!.textContent).toContain('Pilotos');
@@ -143,7 +202,7 @@ describe('Suffolk spoken orders', () => {
     expect(root.querySelector<HTMLElement>('[data-role="briefing-card"]')!.hidden).toBe(false);
   });
 
-  it.each(['ready', 'late', 'reduced'])('checks the hand once on the final phrase (%s)', async mode => {
+  it.each(['ready', 'late', 'reduced'])('checks the hand once on the opening phrase (%s)', async mode => {
     const root = document.createElement('div');
     const callbacks = makeCallbacks();
     let time: number | 'pending' = 'pending';
@@ -162,11 +221,8 @@ describe('Suffolk spoken orders', () => {
     Object.defineProperty(hand, 'complete', { get: () => ready });
     const media = vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: mode === 'reduced' } as MediaQueryList);
     try {
-      const phrase = SUFFOLK_BRIEFING_SLIDES[0]!.captions[2]!;
+      const phrase = SUFFOLK_BRIEFING_SLIDES[0]!.captions[0]!;
       screens.tickBriefing(10);
-      expect(hand.hidden).toBe(true);
-      time = phrase.startSec - 0.01;
-      screens.tickBriefing(0);
       expect(hand.hidden).toBe(true);
       time = phrase.startSec;
       screens.tickBriefing(0.01);

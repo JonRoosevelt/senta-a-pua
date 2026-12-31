@@ -155,7 +155,9 @@ function touchDownAndStop(state: GameState, session: MissionSession): void {
   expect(duration).toBeGreaterThanOrEqual(20);
   expect(duration).toBeLessThanOrEqual(30);
   expect(state.mission.screen).toBe('debrief');
-  expect(session.takeEvents().filter((event) => event.type === 'mission_complete')).toHaveLength(1);
+  expect(session.takeEvents().filter((event) => event.type === 'mission_complete')).toEqual([
+    { type: 'mission_complete', chapter: 'suffolk' },
+  ]);
   session.step(FIXED_DT, input());
   expect(session.takeEvents()).toHaveLength(0);
 }
@@ -1066,6 +1068,7 @@ describe('Suffolk landing checkpoint', () => {
     expect(resumed.continueFromMenu()).toBe(true);
     resumed.launchMission();
     expect(resumed.state.mission.screen).toBe('debrief');
+    expect(resumed.takeEvents().some(event => event.type === 'mission_complete')).toBe(false);
     expect(resumed.getSuffolkDebrief()?.learned).not.toContain('Pouso alinhado, parada na pista e arremetida com potência');
     expect(resumed.completeSuffolkDebrief()).toBe(true);
     expect(mgr.loadSave()?.checkpoint_id).toBe('piave_briefing');

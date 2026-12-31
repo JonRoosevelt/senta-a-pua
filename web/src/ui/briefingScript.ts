@@ -1,3 +1,4 @@
+import { SUFFOLK_CONFIG } from '../mission/suffolkConfig.ts';
 import { CAST, type Speaker } from '../audio/characters.ts';
 
 export interface BriefingKenBurnsPose {
@@ -17,13 +18,26 @@ export interface BriefingCaption {
   text: string;
 }
 
-export interface BriefingSlide {
+export interface TacticalKey {
+  title: string;
+  lines: readonly string[];
+  byCue?: readonly number[];
+}
+
+export interface CampaignPassage {
+  tacticalKey?: TacticalKey;
+  imageAlt?: string;
+  template: 'cutscene' | 'briefing';
   speaker: Speaker | null;
+  durationSec: number;
+  captions: readonly BriefingCaption[];
+}
+
+export interface BriefingSlide extends CampaignPassage {
   id: string;
   image: string;
-  imageAlt?: string;
+  video?: string;
   audio: string;
-  durationSec: number;
   clearCaptionOnEnd?: boolean;
   kenBurns: BriefingKenBurns;
   captions: BriefingCaption[];
@@ -49,6 +63,7 @@ const piaveChart = {
 
 export const BRIEFING_SLIDES: ReadonlyArray<BriefingSlide> = [
   {
+    template: 'briefing',
     id: 'slide_01_briefing_room',
     image: '/briefing/slide_01_briefing_room.webp',
     speaker: CAST.commander.name,
@@ -69,9 +84,10 @@ export const BRIEFING_SLIDES: ReadonlyArray<BriefingSlide> = [
     ],
     ttsText:
       'Pilotos do Primeiro Grupo de Aviação de Caça. A inteligência confirmou: os alemães movem homens e suprimentos pela ferrovia do Rio Piave. Uma única ponte. E ela vai cair.',
-    stamp: 'MISSÃO 1 · BATISMO DE FOGO — PONTE DO PIAVE · NOVEMBRO DE 1944',
+    stamp: 'Piave, novembro de 1944 · Missão fictícia',
   },
   {
+    template: 'briefing',
     id: 'slide_02_po_valley_fog',
     ...piaveChart,
     speaker: CAST.commander.name,
@@ -95,6 +111,7 @@ export const BRIEFING_SLIDES: ReadonlyArray<BriefingSlide> = [
     stamp: null,
   },
   {
+    template: 'briefing',
     id: 'slide_03_piave_bridge_train',
     ...piaveChart,
     speaker: CAST.commander.name,
@@ -123,27 +140,19 @@ export const BRIEFING_SLIDES: ReadonlyArray<BriefingSlide> = [
     stamp: null,
   },
   {
+    template: 'briefing',
     id: 'slide_04_senta_a_pua_scram',
     ...piaveChart,
     speaker: CAST.commander.name,
     audio: '/audio/briefing/slide_04.mp3',
-    durationSec: 10.38,
+    durationSec: 7.10322,
     captions: [
-      {
-        startSec: 0.0,
-        endSec: 3.1,
-        text: 'Três quedas custam um piloto. Vocês têm seis.',
-      },
-      { startSec: 3.34, endSec: 5.43, text: 'Munição é pouca: não desperdice.' },
-      {
-        startSec: 5.67,
-        endSec: 8.5,
-        text: 'Derrube a ponte, rompa contato, volte para casa.',
-      },
-      { startSec: 8.92, endSec: 10.38, text: 'Senta a Pua!' },
+      { startSec: 0, endSec: 2.15, text: 'Munição é pouca: não desperdice.' },
+      { startSec: 2.39, endSec: 5.22, text: 'Derrube a ponte, rompa contato, volte para casa.' },
+      { startSec: 5.64, endSec: 7.10322, text: 'Senta a Pua!' },
     ],
     ttsText:
-      'Três quedas custam um piloto. Vocês têm seis. Munição é pouca: não desperdice. Derrube a ponte, rompa contato, volte para casa. Senta a Pua!',
+      'Munição é pouca: não desperdice. Derrube a ponte, rompa contato, volte para casa. Senta a Pua!',
     stamp: 'SENTA A PUA!',
   },
 ];
@@ -180,6 +189,7 @@ export interface CutsceneEmblemBadge {
 }
 
 export interface FlashbackSlide extends BriefingSlide {
+  template: 'cutscene';
   speaker: Speaker;
   chapterLabel: string;
   emblem: CutsceneEmblemBadge;
@@ -195,6 +205,7 @@ export const EMBLEM_ASSETS = {
 } as const;
 
 const CUTSCENE_TAIL_SEC = 0.5;
+export const SUFFOLK_JOIN_SEC = 0.15;
 
 export function buildTimedCaptions(
   spoken: string,
@@ -232,25 +243,6 @@ export function buildTimedCaptions(
   return out;
 }
 
-const SUFFOLK_BRIEF_SPOKEN = [
-  'Agosto de mil novecentos e quarenta e quatro, Suffolk County, Long Island. Bem-vindo ao campo de treinamento do Primeiro Grupo de Caça. Hoje você assume os comandos do Republic Pê quarenta e sete Thunderbolt.',
-  'Após a decolagem, siga os quatro portões aéreos sobre a costa do Atlântico. Sinta o peso das asas, incline com suavidade e mantenha a velocidade estável.',
-] as const;
-
-const SUFFOLK_BRIEF_PARTS: ReadonlyArray<ReadonlyArray<string>> = [
-  [
-    'Agosto de mil novecentos e quarenta e quatro, Suffolk County, Long Island.',
-    'Bem-vindo ao campo de treinamento do Primeiro Grupo de Caça.',
-    'Hoje você assume os comandos do Republic Pê quarenta e sete Thunderbolt.',
-  ],
-  [
-    'Após a decolagem, siga os quatro portões aéreos sobre a costa do Atlântico.',
-    'Sinta o peso das asas, incline com suavidade e mantenha a velocidade estável.',
-  ],
-];
-
-const SUFFOLK_BRIEF_DURATIONS = [12.958, 9.317] as const;
-
 export const SUZZARA_MAP = {
   image: '/briefing/suzzara/suzzara-map.svg',
   imageAlt: 'Dois canhões na entrada do pátio, três caminhões e um depósito no meio.',
@@ -265,8 +257,14 @@ export const SUZZARA_ORDERS = [
   'Guarde as bombas pro depósito do meio.',
 ] as const;
 
+const yardKey = {
+  title: 'Suzzara · Depósitos de munição',
+  lines: ['2 canhões na entrada do pátio', '2 dos 3 caminhões'],
+};
+
 export const PROLOGUE_BRIEFING_SLIDES: ReadonlyArray<BriefingSlide> = [
   {
+    template: 'cutscene',
     id: 'intro_01',
     image: '/briefing/suzzara/07-pisa.webp',
     imageAlt: 'Dois caças sobrevoam os campos à tarde.',
@@ -279,26 +277,27 @@ export const PROLOGUE_BRIEFING_SLIDES: ReadonlyArray<BriefingSlide> = [
     stamp: '1º Grupo de Aviação de Caça · FAB · Itália',
   },
   {
+    template: 'cutscene',
     id: 'intro_05',
     image: '/briefing/suzzara/04-ruth.webp',
     imageAlt: 'Mão de Ramos sobre o diário, com a aliança à vista.',
     speaker: CAST.ramos.name,
     audio: '/audio/suzzara/intro_05-ruth.mp3',
-    durationSec: 12.23,
+    durationSec: 6.8,
     clearCaptionOnEnd: true,
     kenBurns: { from: stillPose, to: stillPose },
     captions: [
-      { startSec: 0, endSec: 3.068, text: 'Soube que minha filha Ruth tinha nascido.' },
-      { startSec: 3.068, endSec: 5.088, text: 'Eu nem estava escalado.' },
-      { startSec: 5.088, endSec: 7.78, text: 'Na volta, me chamaram pra voar.' },
-      { startSec: 7.78, endSec: 12.23, text: 'Naquele dia, eu tinha mais um motivo pra voltar.' },
+      { startSec: 0, endSec: 4.229, text: 'Em Livorno, soube que minha filha Ruth tinha nascido.' },
+      { startSec: 4.229, endSec: 6.8, text: 'Na volta, me chamaram pra voar.' },
     ],
-    ttsText: 'Soube que minha filha Ruth tinha nascido. Eu nem estava escalado. Na volta, me chamaram pra voar. Naquele dia, eu tinha mais um motivo pra voltar.',
+    ttsText: 'Em Livorno, soube que minha filha Ruth tinha nascido. Na volta, me chamaram pra voar.',
     stamp: 'Livorno · 4 de março de 1945',
   },
   {
     ...SUZZARA_MAP,
+    template: 'briefing',
     id: 'prologue_brief_02',
+    tacticalKey: { ...yardKey, byCue: [0, 0, 1] },
     audio: '/audio/briefing/prologue_brief_02.mp3',
     durationSec: 9.103,
     captions: [
@@ -310,7 +309,12 @@ export const PROLOGUE_BRIEFING_SLIDES: ReadonlyArray<BriefingSlide> = [
   },
   {
     ...SUZZARA_MAP,
+    template: 'briefing',
     id: 'prologue_brief_03',
+    tacticalKey: {
+      ...yardKey, byCue: [2, 2, 2],
+      lines: [...yardKey.lines, 'Mire no centro do telhado, acima da entrada escura.'],
+    },
     audio: '/audio/briefing/prologue_brief_03.mp3',
     durationSec: 4.8,
     captions: [
@@ -322,38 +326,56 @@ export const PROLOGUE_BRIEFING_SLIDES: ReadonlyArray<BriefingSlide> = [
   },
 ];
 
+export const SUFFOLK_GATES = `Passe pelos ${SUFFOLK_CONFIG.ringsRequired} portões em ordem.`;
+export const SUFFOLK_PANELS = `Destrua ${SUFFOLK_CONFIG.gunneryRequired} dos ${SUFFOLK_CONFIG.gunneryTargets.length} painéis com rajadas curtas.`;
+export const SUFFOLK_RETURN = 'Último portão → final direta. Pouse e pare na pista.';
 export const SUFFOLK_BRIEFING_SLIDES: ReadonlyArray<BriefingSlide> = [
   {
+    template: 'briefing',
     id: 'suffolk_brief_01',
+    clearCaptionOnEnd: true,
     image: '/briefing/suffolk/briefing.webp',
     imageAlt: 'O comandante aponta para a pista de giz. Um P-47 espera do lado de fora.',
     speaker: CAST.commander.name,
     audio: '/audio/briefing/suffolk_brief_01.mp3',
-    durationSec: SUFFOLK_BRIEF_DURATIONS[0],
+    durationSec: 4.768141,
     kenBurns: { from: stillPose, to: stillPose },
-    captions: buildTimedCaptions(
-      SUFFOLK_BRIEF_SPOKEN[0], SUFFOLK_BRIEF_PARTS[0]!, SUFFOLK_BRIEF_DURATIONS[0], [0, 4.778, 8.238],
-    ),
-    ttsText: SUFFOLK_BRIEF_SPOKEN[0],
+    captions: [
+      { startSec: 0, endSec: 4.768141, text: 'Hoje você assume os comandos do Republic P-47 Thunderbolt.' },
+    ],
+    ttsText: 'Hoje você assume os comandos do Republic Pê quarenta e sete Thunderbolt.',
     stamp: null,
   },
   {
+    template: 'briefing',
     id: 'suffolk_brief_02',
+    clearCaptionOnEnd: true,
     image: '/opening/suffolk.webp',
     imageAlt: 'Um caça sobrevoa o litoral de Long Island.',
     speaker: CAST.commander.name,
     audio: '/audio/briefing/suffolk_brief_02.mp3',
-    durationSec: SUFFOLK_BRIEF_DURATIONS[1],
+    durationSec: 9.317,
     kenBurns: {
       from: { scale: 1.05, translateXPct: 2.5, translateYPct: 0 },
       to: { scale: 1.05, translateXPct: -2, translateYPct: 0 },
     },
-    captions: buildTimedCaptions(SUFFOLK_BRIEF_SPOKEN[1], SUFFOLK_BRIEF_PARTS[1]!, SUFFOLK_BRIEF_DURATIONS[1], [0, 4.35]),
-    ttsText: SUFFOLK_BRIEF_SPOKEN[1],
+    captions: [
+      { startSec: 0, endSec: 4.35, text: 'Após a decolagem, siga os quatro portões aéreos sobre a costa do Atlântico.' },
+      { startSec: 4.35, endSec: 9.317, text: 'Sinta o peso das asas, incline com suavidade e mantenha a velocidade estável.' },
+    ],
+    ttsText: 'Após a decolagem, siga os quatro portões aéreos sobre a costa do Atlântico. Sinta o peso das asas, incline com suavidade e mantenha a velocidade estável.',
     stamp: null,
   },
   {
+    template: 'briefing',
     id: 'suffolk_brief_03',
+    tacticalKey: {
+      title: 'Rota de Suffolk', byCue: [1, 2, 3],
+      lines: [SUFFOLK_GATES, SUFFOLK_PANELS,
+        `Solte a bomba no quadriculado. Suba já a ${SUFFOLK_CONFIG.diveRecoverMinAltitudeAgl} m do solo.`,
+        SUFFOLK_RETURN],
+    },
+    clearCaptionOnEnd: true,
     image: '/briefing/suffolk/route.svg',
     imageAlt: 'Na ida, mantenha o mar à esquerda. O terceiro portão fica junto à praia. Vire para o interior no quarto. Depois da faixa de tiro e do círculo, atravesse o portão de saída. Você já estará na final. Pouse e pare na pista.',
     speaker: CAST.commander.name,
@@ -377,6 +399,7 @@ export const SEGUNDA_MAP = {
 
 export const SEGUNDA_BRIEFING_SLIDES: ReadonlyArray<BriefingSlide> = [
   {
+    template: 'cutscene',
     id: 'segunda-pisa',
     image: '/briefing/segunda/pisa.webp',
     imageAlt: 'Cinco ganchos vazios à esquerda da lâmpada. Na porta, a bandeira do Brasil e a flâmula da Esquadrilha Amarela.',
@@ -393,7 +416,12 @@ export const SEGUNDA_BRIEFING_SLIDES: ReadonlyArray<BriefingSlide> = [
     stamp: 'PISA · 3 DE DEZEMBRO DE 1944 · PESSOA RAMOS',
   },
   {
+    template: 'briefing',
     id: 'segunda-map',
+    tacticalKey: {
+      title: 'Ostiglia–Verona · Duas ferrovias', byCue: [0, 0, 1],
+      lines: ['Confirme a carga militar antes de atirar.', 'Pare os trens militares e volte a Pisa.'],
+    },
     ...SEGUNDA_MAP,
     speaker: CAST.commander.name,
     audio: '/audio/briefing/segunda/03-rail-briefing-recon-dry.mp3',
@@ -405,7 +433,7 @@ export const SEGUNDA_BRIEFING_SLIDES: ReadonlyArray<BriefingSlide> = [
       { startSec: 8.765, endSec: 12.024, text: 'Pare os trens militares que encontrar e volte a Pisa.' },
     ],
     ttsText: 'Faça o reconhecimento entre Ostiglia e Verona. Há trilhos dos dois lados do canal. Confirme a carga militar antes de atirar. Pare os trens militares que encontrar e volte a Pisa.',
-    stamp: '10 DE DEZEMBRO DE 1944 · COMANDANTE',
+    stamp: 'Ostiglia–Verona · 10 de dezembro de 1944',
   },
 ];
 
@@ -429,42 +457,38 @@ export const SUZZARA_HORIZON = '/briefing/suzzara/05-horizon.webp';
 const FLASHBACK_PARTS = [
   [
     'Ouvi um barulho de lata.', 'Achei que era o fim.', 'Saí do outro lado.', 'Ainda estava voando.',
-    'O avião tremia. Ganhei altura pra saltar.', 'Consegui compensar o avião.', 'Foi difícil, mas voltei.',
-    'Depois do pouso, contaram 53 furos e rasgos.',
+    'O avião tremia.', 'Ganhei altura pra saltar.', 'Consegui compensar o avião.', 'Foi difícil, mas voltei.',
   ],
-  ['Nasci em João Pessoa.', 'Aos onze anos, fui pro Colégio Militar, no Rio.', 'Em 1941, casei com Maria Inah.'],
-  [
-    'Lembrei dos pátios da Escola Militar de Realengo, em 1937.',
-    'Do orgulho do uniforme do Exército Brasileiro',
-    'e dos primeiros voos na Escola Militar de Aviação.',
-  ],
+  ['Nasci em João Pessoa.', 'Aos onze anos, fui pro Colégio Militar, no Rio.'],
+  ['Entrei na Escola Militar de Realengo.', 'Depois vieram os primeiros voos na Escola Militar de Aviação.'],
+  ['Em 1941, casei com Maria Inah.'],
   ['Voei no Correio Aéreo Nacional.', 'Em Natal, pilotei o P-40.', 'Fiz 44 missões de patrulha no Atlântico Sul.'],
-  [
-    'Em agosto de 1944, deixei Natal', 'com Perdigão, Waldyr e Eustórgio.', 'Miami, Nova Iorque,',
-    'e o trem rumo ao desconhecido,', 'atrás de uma máquina pesada que ainda precisava virar nossa.',
-  ],
+  ['Em agosto de 1944, deixei Natal rumo aos Estados Unidos.', 'Lá, eu ia aprender a voar o P-47.'],
   ['Faltava avião.', 'Em Suffolk, só consegui voar uma hora no P-47.', 'Uma hora de voo.', 'E uma guerra inteira pela frente.'],
 ] as const;
 
-const FLASHBACK_DURATIONS = [25.5, 10.8, 14.2, 10.7, 15.4, 11.55] as const;
+const FLASHBACK_DURATIONS = [18.16, 5.9, 5.79, 4.9, 10.7, 8.48, 11.55] as const;
 const FLASHBACK_STEMS = [
   'flashback_01_blast',
   'flashback_02_roots_inah',
   'flashback_03_realengo',
+  'wedding',
   'flashback_04_fab_career',
   'flashback_05_northbound',
   'flashback_06_suffolk',
 ] as const;
 const FLASHBACK_CAPTION_STARTS = [
-  [0, 2.502, 4.451, 6.294, 8.415, 12.643, 15.611, 18.443],
-  [0, 2.072, 6.066],
-  [0, 6.228, 9.63],
+  [0, 2.502, 4.451, 6.294, 8.415, 10.136, 12.643, 15.611],
+  [0, 2.072],
+  [0, 2.688],
+  [0],
   [0, 3.048, 6.04],
-  [0, 3.472, 6.645, 8.7, 11.261],
+  [0, 5.505],
   [0, 1.951, 6.25, 8.938],
 ] as const;
 
 const FLASHBACK_META: ReadonlyArray<{
+  tacticalKey?: TacticalKey;
   chapterLabel: string;
   emblem: CutsceneEmblemBadge;
   stamp: string | null;
@@ -488,19 +512,30 @@ const FLASHBACK_META: ReadonlyArray<{
   {
     chapterLabel: 'A VIDA NUM INSTANTE · III',
     emblem: { emblem: EMBLEM_ASSETS.exercito, flag: EMBLEM_ASSETS.flagBrazil, label: 'ESCOLA MILITAR DE REALENGO · 1937' },
-    stamp: 'Quatro anos antes · Realengo, 1937',
+    stamp: 'Realengo · 1937',
     titleCard: null,
     kenBurns: { from: { scale: 1.04, translateXPct: 0, translateYPct: -1 }, to: { scale: 1.11, translateXPct: -2, translateYPct: 1.5 } },
   },
   {
     chapterLabel: 'A VIDA NUM INSTANTE · IV',
+    emblem: { emblem: EMBLEM_ASSETS.fabRoundel, label: 'MARIA INAH' },
+    stamp: 'Casamento · 12 de janeiro de 1941',
+    titleCard: null,
+    kenBurns: { from: stillPose, to: stillPose },
+  },
+  {
+    chapterLabel: 'A VIDA NUM INSTANTE · V',
     emblem: { emblem: EMBLEM_ASSETS.fabRoundel, flag: EMBLEM_ASSETS.flagBrazil, label: 'FORÇA AÉREA BRASILEIRA' },
     stamp: 'ATLÂNTICO SUL · 1941–1944',
     titleCard: null,
     kenBurns: { from: { scale: 1.03, translateXPct: 2, translateYPct: 0 }, to: { scale: 1.1, translateXPct: -1.5, translateYPct: -0.5 } },
   },
   {
-    chapterLabel: 'A VIDA NUM INSTANTE · V',
+    tacticalKey: {
+      title: 'Rumo ao norte',
+      lines: ['Natal · 2 de agosto de 1944', 'Miami → Nova Iorque → Suffolk Field'],
+    },
+    chapterLabel: 'Perdigão, Waldyr e Eustórgio',
     emblem: {
       emblem: EMBLEM_ASSETS.sentaAPua,
       flag: EMBLEM_ASSETS.flagBrazil,
@@ -512,7 +547,7 @@ const FLASHBACK_META: ReadonlyArray<{
     kenBurns: { from: { scale: 1.05, translateXPct: 0, translateYPct: 1 }, to: { scale: 1.11, translateXPct: 1.5, translateYPct: -1 } },
   },
   {
-    chapterLabel: 'A VIDA NUM INSTANTE · VI',
+    chapterLabel: 'A VIDA NUM INSTANTE · VII',
     emblem: {
       emblem: EMBLEM_ASSETS.sentaAPua,
       flag: EMBLEM_ASSETS.flagBrazil,
@@ -525,28 +560,53 @@ const FLASHBACK_META: ReadonlyArray<{
   },
 ];
 
-export const FLASHBACK_SLIDES: ReadonlyArray<FlashbackSlide> = FLASHBACK_STEMS.map((stem, i) => {
+const recollections: ReadonlyArray<FlashbackSlide> = FLASHBACK_STEMS.map((stem, i) => {
   const meta = FLASHBACK_META[i]!;
   const durationSec = FLASHBACK_DURATIONS[i]!;
   const parts = FLASHBACK_PARTS[i]!;
   const ttsText = parts.join(' ');
-  const recording = stem === 'flashback_06_suffolk' ? 'intro_02-suffolk' : `flashback_0${i + 1}`;
+  const recording = stem === 'flashback_06_suffolk' ? 'intro_02-suffolk' : stem.split('_', 2).join('_');
   return {
+    template: 'cutscene',
     id: stem,
-    image: `/briefing/sprint2/${stem}.webp`,
+    image: stem === 'wedding' ? '/briefing/piave/01-print.webp' : `/briefing/sprint2/${stem}.webp`,
     speaker: CAST.ramos.name,
-    audio: `/audio/suzzara/${recording}.mp3`,
+    audio: stem === 'wedding' ? '/audio/piave/ramos-inah.mp3' : `/audio/suzzara/${recording}.mp3`,
     durationSec,
-    clearCaptionOnEnd: stem === 'flashback_06_suffolk',
+    clearCaptionOnEnd: true,
     kenBurns: meta.kenBurns,
     captions: buildTimedCaptions(ttsText, parts, durationSec, FLASHBACK_CAPTION_STARTS[i]!),
     ttsText,
     stamp: meta.stamp,
+    tacticalKey: meta.tacticalKey,
     chapterLabel: meta.chapterLabel,
     emblem: meta.emblem,
     titleCard: meta.titleCard,
   };
 });
+
+export const FLASHBACK_SLIDES: readonly FlashbackSlide[] = recollections.slice(0, -1);
+export const SUFFOLK_REFLECTION = recollections.at(-1)!;
+
+export const MARCH_EPILOGUE: readonly FlashbackSlide[] = [
+  {
+    ...FLASHBACK_SLIDES[0]!, clearCaptionOnEnd: false, id: 'suzzara-return', chapterLabel: 'De volta a Suzzara',
+    audio: '', durationSec: 2, ttsText: '', captions: [],
+  },
+  {
+    ...FLASHBACK_SLIDES[0]!, clearCaptionOnEnd: false, id: 'inspection', chapterLabel: 'Depois do pouso',
+    image: SUZZARA_HORIZON, kenBurns: { from: stillPose, to: stillPose },
+    audio: '/audio/suzzara/ramos-inspecao.mp3', durationSec: 7.34,
+    ttsText: 'Depois do pouso, contaram 53 furos e rasgos.',
+    captions: [{ startSec: 0, endSec: 7.34, text: 'Depois do pouso, contaram 53 furos e rasgos.' }],
+  },
+  {
+    ...FLASHBACK_SLIDES[0]!, clearCaptionOnEnd: false, id: 'ring', chapterLabel: 'Livorno', stamp: 'Livorno · 4 de março de 1945',
+    image: PROLOGUE_BRIEFING_SLIDES[1]!.image, kenBurns: { from: stillPose, to: stillPose },
+    audio: '', durationSec: 4, ttsText: '',
+    captions: [{ startSec: 0, endSec: 4, text: 'Foi nesse dia que soube do nascimento da Ruth.' }],
+  },
+];
 
 export const FLASHBACK_TOTAL_DURATION_SEC: number = FLASHBACK_SLIDES.reduce(
   (sum, slide) => sum + slide.durationSec,

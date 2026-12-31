@@ -90,6 +90,7 @@ export class HudShell {
   private readonly radioEl: HTMLDivElement;
   private readonly radioSpeakerEl: HTMLSpanElement;
   private readonly radioTextEl: HTMLSpanElement;
+  private readonly radioAnnouncementEl: HTMLSpanElement;
   private readonly targetEl: HTMLDivElement;
   private readonly targetArrowEl: HTMLDivElement;
   private readonly targetDiamondEl: HTMLDivElement;
@@ -289,7 +290,9 @@ export class HudShell {
     this.radioEl = el('div', 'hud-radio');
     this.radioTextEl = el('span', 'hud-radio-text', '');
     this.radioSpeakerEl = el('span', 'hud-radio-tag');
-    this.radioEl.append(this.radioSpeakerEl, this.radioTextEl);
+    this.radioEl.setAttribute('role', 'status');
+    this.radioAnnouncementEl = el('span', 'hud-radio-announcement');
+    this.radioEl.append(this.radioSpeakerEl, this.radioTextEl, this.radioAnnouncementEl);
 
     const warning = el('div', 'hud-warning');
     this.flakWarnEl = el('span', 'hud-warning-item hud-warning--flak');
@@ -342,7 +345,8 @@ export class HudShell {
     this.spotterProgressFillEl = el('div', 'hud-spotter-progress-fill');
     progressBar.appendChild(this.spotterProgressFillEl);
     this.spotterSubtitleEl = el('div', 'hud-spotter-subtitle', '');
-    spotterLeft.append(progressBar, this.spotterSubtitleEl);
+    this.spotterSubtitleEl.setAttribute('role', 'status');
+    spotterLeft.append(progressBar);
     const skipBtn = el('button', 'hud-spotter-skip', 'PULAR');
     skipBtn.type = 'button';
     skipBtn.setAttribute('aria-label', 'Pular reconhecimento');
@@ -353,7 +357,7 @@ export class HudShell {
     });
     this.spotterSkipBtn = skipBtn;
     this.spotterFooter.append(spotterLeft, skipBtn);
-    this.spotterEl.append(spotterTop, spotterBracketsLayer, this.spotterFooter);
+    this.spotterEl.append(spotterTop, spotterBracketsLayer, this.spotterSubtitleEl, this.spotterFooter);
 
     this.tipEl = el('div', 'hud-tip', '');
 
@@ -544,15 +548,32 @@ export class HudShell {
       }
     }
 
+    const radio = overlay.radio;
+    const captionPages = radio?.captionPages;
+    const radioText = captionPages && radio
+      ? captionPages[radio.remainingSec > radio.durationSec * 0.45 ? 0 : 1]
+      : radio?.text;
     const radioKey = overlay.radio ? `${overlay.radio.speaker}|${overlay.radio.text}|${overlay.radio.remainingSec > 0.4 ? '1' : 'fade'}` : '';
+    if (radio && radioText !== undefined && this.radioTextEl.textContent !== radioText) {
+      this.radioTextEl.textContent = radioText;
+    }
     if (radioKey !== this.lastRadioKey) {
       this.lastRadioKey = radioKey;
       const visible = overlay.radio !== null && overlay.radio.remainingSec > 0;
       this.radioEl.classList.toggle('is-visible', visible);
       this.radioEl.classList.toggle('is-fading', visible && overlay.radio!.remainingSec <= 0.4);
       if (overlay.radio) {
-        this.radioSpeakerEl.textContent = `[${overlay.radio.speaker}]`;
-        this.radioTextEl.textContent = overlay.radio.text;
+        const speaker = `[${overlay.radio.speaker}]`;
+        if (this.radioSpeakerEl.textContent !== speaker) this.radioSpeakerEl.textContent = speaker;
+        for (const fragment of [this.radioSpeakerEl, this.radioTextEl]) {
+          if (captionPages) fragment.setAttribute('aria-hidden', 'true');
+          else fragment.removeAttribute('aria-hidden');
+        }
+        const announcement = captionPages && visible ? `${speaker} ${overlay.radio.text}` : '';
+        if (this.radioAnnouncementEl.textContent !== announcement) this.radioAnnouncementEl.textContent = announcement;
+        if (captionPages) this.radioEl.scrollTop = 0;
+      } else {
+        this.radioAnnouncementEl.textContent = '';
       }
     }
 
@@ -566,7 +587,15 @@ export class HudShell {
     } else {
       this.radioEl.style.removeProperty('--segunda-radio-left');
     }
-    this.radioEl.classList.toggle('is-segunda-task', !!overlay.replaceTaskWithRadio);
+    if (captionVisible && overlay.radio && !captionPages) {
+      const { durationSec, remainingSec } = overlay.radio;
+      const page = this.radioEl.clientHeight;
+      if (page && durationSec > 0) {
+        const pages = Math.ceil((this.radioEl.scrollHeight - 1) / page);
+        const index = Math.floor((1 - remainingSec / durationSec) * pages);
+        this.radioEl.scrollTop = Math.max(0, index) * page;
+      }
+    }
     const hideTaskForCaption = overlay.task && !overlay.compactReturn && captionVisible && (overlay.replaceTaskWithRadio ??
       labelRectsOverlap(this.stateEl.getBoundingClientRect(), this.radioEl.getBoundingClientRect(), 0));
     this.stateEl.classList.toggle('is-suffolk-return', !!overlay.compactReturn &&
@@ -1405,6 +1434,8 @@ export class HudShell {
     }
     this.updateWorldBrackets(this.spotterBracketPool, spotter.brackets, false);
     const occupied: HudLabelRect[] = [];
+    const caption = this.spotterSubtitleEl.getBoundingClientRect();
+    if (caption.width && caption.height) occupied.push(caption);
     for (const { root, box, label } of this.spotterBracketPool) {
       if (!root.classList.contains('is-visible')) continue;
       const bounds = [box.getBoundingClientRect(), label.getBoundingClientRect()];

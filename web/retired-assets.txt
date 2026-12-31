@@ -35,7 +35,7 @@ audio/memory/segunda/ramos-italy-return-radio.mp3
 audio/memory/segunda/ramos-return-radio.mp3
 audio/memory/segunda/ramos-side.mp3
 audio/memory/segunda/ramos-wing.mp3
-audio/piave/ramos-inah.mp3
+audio/piave/ramos-retrato.mp3
 audio/radio/pro_contact.mp3
 audio/radio/pro_hangar_attack.mp3
 audio/radio/pro_hit_blind.mp3
