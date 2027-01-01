@@ -603,17 +603,27 @@ describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', ()
     root.remove();
   });
 
-  it.each(['error', 'stall'])('retains the blind return and finishes once after media %s', reason => {
+  it.each(['error', 'stall'])('keeps the cockpit blind before and after the memories and finishes once after media %s', reason => {
     const root = makeRoot();
     const { callbacks } = makeCallbacks();
     const screens = new AppScreens(root, callbacks);
     screens.sync(flashbackState(), null, false, null, null, { flashbackActive: true });
     const frame = screens.campaignFrame!;
-    if (reason === 'error') frame.querySelector('video')!.dispatchEvent(new Event('error'));
-    else screens.tickBriefing(10);
-    expect(frame.querySelector('video')).toBeNull();
-    screens.tickBriefing(40.971);
     const still = frame.querySelector<HTMLImageElement>('.ramos-picture img')!;
+    const video = frame.querySelector('video')!;
+    Object.defineProperty(video, 'readyState', { value: 1 });
+    screens.tickBriefing(1);
+    expect(video.classList.contains('is-ready')).toBe(false);
+    expect(still.src).toContain('blind.jpg');
+    if (reason === 'error') video.dispatchEvent(new Event('error'));
+    else screens.tickBriefing(9);
+    expect(frame.querySelector('video')).toBeNull();
+    expect(still.src).toContain('return.jpg');
+    screens.tickBriefing(2.502);
+    expect(still.src).toContain('return.jpg');
+    screens.tickBriefing(4.601 - 2.502);
+    expect(still.src).toContain('beach.jpg');
+    screens.tickBriefing(40.971 - 4.601);
     expect(still.src).toContain('return.jpg');
     screens.toggleCampaignPause();
     screens.tickBriefing(20);

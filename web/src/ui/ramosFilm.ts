@@ -20,8 +20,8 @@ const titles: Record<number, string> = {
 // The recording includes the recovery immediately after "fim". The film resumes it after Suffolk.
 const original = FLASHBACK_SLIDES.flatMap(slide => slide.captions);
 const shots = [
-  [0, 0, 'blind', 0],
-  [2.502, 1, 'blind', 0],
+  [0, 0, 'return', 0],
+  [2.502, 1, 'return', 0],
   [4.601, 8, 'beach', 8],
   [6.673, 9, 'rio', 9],
   [10.651, 10, 'school', 10],
@@ -71,6 +71,8 @@ export function playRamosFilm(frame: HTMLElement, muted: boolean, done: () => vo
   const title = picture.querySelectorAll('img')[1]!;
   const prompt = frame.querySelector<HTMLElement>('[data-role="fb-audio-prompt"]')!;
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  still.decoding = 'sync';
+  if (!reduced) still.src = directory + 'blind.jpg';
   picture.append(strip);
   frame.append(stage);
   delete frame.dataset.slide;
@@ -85,7 +87,7 @@ export function playRamosFilm(frame: HTMLElement, muted: boolean, done: () => vo
   let revealed = false;
 
   function preloadStills() {
-    for (const shot of new Set(['return', ...ramosCues.map(cue => cue.shot)])) {
+    for (const shot of new Set(ramosCues.map(cue => cue.shot))) {
       new Image().src = directory + shot + '.jpg';
     }
   }
@@ -106,7 +108,7 @@ export function playRamosFilm(frame: HTMLElement, muted: boolean, done: () => vo
       title.src = directory + 'title-' + id + '.png';
     }
     const shot = blind ? 'return' : cue.shot;
-    if ((fallback || reduced || !time) && still.dataset.shot !== shot) {
+    if ((fallback || reduced) && still.dataset.shot !== shot) {
       still.dataset.shot = shot;
       still.src = directory + shot + '.jpg';
     }

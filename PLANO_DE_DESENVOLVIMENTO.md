@@ -492,5 +492,7 @@ A direção de arte do projeto segue o estilo **low-poly de alto contraste**:
 > **Web staging · Ramos after the Suzzara blast · 1 January 2027**
 >
 > - [x] Play the approved 54.830 s film after the live radio and metal strike. Start the memories at 4.601 s, return to the blind cockpit at 40.971 s and start clearing the glass at 41.121 s. Keep the 18 captions on the media clock and use the same timeline for stills.
+> - [x] Hold the clear cockpit image from the live strike until the first video frame is ready during normal playback.
+> - [x] Keep the windshield opaque during both opening lines and the blind return when reduced motion is on or the film fails or stalls. Show the first clearing still at 41.121 s.
 > - [x] Preserve passage replay, reading, pause, skip and the single save at Suffolk orders. TypeScript, 1,374 tests, three builds and both release checks passed locally.
 > - [ ] Check the full attack through Suffolk orders with audible playback, touch and controller input. Verify the deployed media on iPhone and in the installed PWA.
