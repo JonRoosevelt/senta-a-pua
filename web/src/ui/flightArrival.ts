@@ -5,7 +5,7 @@ const locations = {
   suffolk: 'Suffolk · Estados Unidos',
   piave: 'Ponte do Piave · Itália',
   segunda: 'Pisa · Itália',
-  rail: 'Verona–Ostiglia · Itália',
+  rail: 'Itália · 10 de dezembro de 1944',
 } satisfies Record<ChapterId | 'rail', string>;
 
 export class FlightArrival {

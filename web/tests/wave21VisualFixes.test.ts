@@ -67,6 +67,23 @@ function rule(css: string, selector: string, from = 0): string {
   return css.slice(idx, css.indexOf('}', idx));
 }
 
+it('shares Piave typography and separates scene captions from flight calls', async () => {
+  const { screens, hud } = await loadCss();
+  const captions = screens.slice(screens.indexOf('.cutscene-caption,'), screens.indexOf('#pause-radio p {'));
+  for (const selector of ['.cutscene-caption', '.blast-caption', '.segunda-diary-caption', '.segunda-memory-caption',
+    '.hud-radio', '.hud-spotter-subtitle']) expect(captions).toContain(selector);
+  expect(rule(screens, '#pause-radio p')).toContain('font: 600 var(--caption-size)/1.35 sans-serif');
+  expect(rule(screens, '.blast-caption')).toContain('bottom: var(--caption-bottom)');
+  expect(rule(screens, '.cutscene-bottom', screens.indexOf('#pause-radio p'))).toContain('align-items: center');
+  expect(hud).toMatch(/\.hud-radio,\s*\.hud-spotter-subtitle\s*\{[^}]*top: var\(--caption-top\)/);
+  expect(rule(screens, '.segunda-memory-heading')).toContain('grid-column: 2');
+  expect(rule(screens, '.segunda-memory:not([hidden])')).toContain('padding: var(--caption-top)');
+  expect(rule(screens, '.briefing-cutscene.is-tactical-plate .cutscene-bottom')).toContain('left: auto');
+  expect(rule(hud, '.hud-radio')).toContain('height: calc(2lh + 12px)');
+  expect(hud).not.toMatch(/\.hud-radio\s*\{[^}]*(?:bottom:|font-size:)/);
+  expect(screens).not.toMatch(/\.cutscene-caption\s*\{[^}]*(?:font[-:]|line-clamp)/);
+});
+
 it('keeps captions visible when the spotter closes and the flashback opens', async () => {
   const { screens, hud } = await loadCss();
   expect(rule(hud, '.hud-radio.is-visible')).not.toContain('transition: opacity');
@@ -146,11 +163,8 @@ describe('Wave 21 #2: flashback badge + chapter label restack', () => {
     const chapterRule = rule(css, '.flashback-chapter');
     expect(chapterRule).toContain('position: static');
     expect(chapterRule).not.toContain('position: absolute');
-    // Mobile wrapper keeps the badge+label narrow without touching bottom subtitles.
-    const mobileRuleIdx = css.lastIndexOf('.flashback-top-left {');
-    const mediaBefore = css.lastIndexOf('@media (max-width: 900px), (max-height: 560px)', mobileRuleIdx);
-    expect(mediaBefore).toBeGreaterThan(-1);
-    expect(css.slice(mobileRuleIdx)).toContain('max-width: 42vw');
+    expect(rule(css, '.campaign-frame .flashback-top-left')).toContain('max-width: none');
+    expect(rule(css, '.campaign-frame .cutscene-topbar')).toContain('grid-row: 1');
 
     const root = makeRoot();
     const screens = new AppScreens(root, makeCallbacks());
@@ -171,8 +185,8 @@ describe('Wave 21 #2: flashback badge + chapter label restack', () => {
     expect(fb.querySelectorAll('[data-role="fb-chapter"]')).toHaveLength(1);
     // Bottom subtitle container and caption remain in the safe bottom zone.
     expect(fb.querySelector('.cutscene-bottom [data-role="fb-caption"]')).not.toBeNull();
-    expect(rule(css, '.screen--flashback .cutscene-stamp')).toContain('116px');
-    expect(rule(css, '\n.cutscene-stamp')).toContain('bottom: max(108px, calc(env(safe-area-inset-bottom) + 96px))');
+    expect(rule(css, '\n.cutscene-stamp')).toContain('bottom: var(--scene-strip)');
+    expect(css).toContain('--scene-strip: calc(var(--caption-bottom) + 4.05 * var(--caption-size)');
     // Slide change updates the stacked chapter label.
     fb.querySelector<HTMLButtonElement>('[data-role="fb-next"]')!.click();
     expect(chapterEl.textContent).toBe('A VIDA NUM INSTANTE · II');

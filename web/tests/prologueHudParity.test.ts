@@ -72,6 +72,39 @@ function cameraLookingAt(
 }
 
 describe('Wave 19C Prologue HUD parity (target, aim lock, bomb sight, waypoint)', () => {
+  it('pages the perimeter call without repeating its full announcement', () => {
+    const state = airState(0, 210, 220);
+    const combat = createPrologueCombatState();
+    const flow = createPrologueFlowState();
+    const camera = new THREE.PerspectiveCamera();
+    const root = document.createElement('div');
+    const shell = new HudShell(root);
+    const line = PROLOGUE_RADIO_LINES.pro_flak;
+    flow.radio = { ...line, remainingSec: line.durationSec };
+    const update = () => shell.update(buildWorldRenderState(state, 1),
+      buildPrologueHudOverlay(state, combat, flow, camera, 640, 320, 0, false));
+
+    update();
+    const radio = root.querySelector<HTMLElement>('.hud-radio')!;
+    const text = radio.querySelector('.hud-radio-text')!;
+    const announcement = radio.querySelector('.hud-radio-announcement')!;
+    const firstPage = text.textContent;
+    const announcementNode = announcement.firstChild;
+    expect(firstPage).toBe(line.captionPages![0]);
+    expect(text.getAttribute('aria-hidden')).toBe('true');
+    expect(announcement.textContent).toBe(`[${line.speaker}] ${line.text}`);
+
+    flow.radio.remainingSec = line.durationSec * 0.44;
+    update();
+    expect(text.textContent).toBe(line.captionPages![1]);
+    expect(`${firstPage} ${text.textContent}`).toBe(line.text);
+    expect(announcement.firstChild).toBe(announcementNode);
+
+    flow.radio = null;
+    update();
+    expect(radio.classList.contains('is-visible')).toBe(false);
+  });
+
   it('shows the approach waypoint and no target marker during APPROACH', () => {
     const state = airState(0, 210, 220);
     state.mission.stateLabel = 'Aproximação';

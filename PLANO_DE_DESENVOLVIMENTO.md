@@ -469,3 +469,8 @@ A direção de arte do projeto segue o estilo **low-poly de alto contraste**:
 > - [x] Reproduzir falas de briefing e fechamento pelo WebAudio desbloqueado com pré-carregamento de `ramos-return.mp3` em `RETURN_TO_BASE`, retenção limitada aos buffers ativo e próximo, pré-carregamento único e retomada síncrona no toque após falha ou bloqueio.
 > - [x] Verificar na versão candidata sobre `78ba0e37`: análise de tipos sem erros, 1.325 testes em 106 arquivos, builds de produção e QA sem vazamentos, áudio audível nas duas frases em Chromium e WebKit com toque simulado, controles de pausa, mudo e pulo, além de repetição na mesma sessão.
 > - [ ] Testar a reprodução pelos alto-falantes e o uso de memória em iPhone físico, no Safari do iOS e no PWA instalado.
+
+> **Web staging · Campanha · 31/12/2026**
+>
+> - [x] Unificar legendas, leitura, pausa e repetição nas cenas e nos briefings dos quatro capítulos. Atualizar as falas e o diário de Ramos.
+> - [x] Reservar a abertura do Piave com Ramos para a campanha. A seleção de missão começa nas ordens do comandante.

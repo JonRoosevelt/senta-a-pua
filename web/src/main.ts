@@ -598,8 +598,8 @@ async function boot(): Promise<void> {
       piaveReturn,
       prologueMiss: chapter === 'prologue' ? session.prologue.combat.missReason : undefined,
       flashbackActive: flashback,
-      blastCue: session.prologue.isBlastPhase() && !radio?.waitSec
-        ? (radio ? 'hit' : 'metal') : undefined,
+      blastCue: session.prologue.isBlastPhase()
+        ? (radio?.waitSec ? 'pending' : radio ? 'hit' : 'metal') : undefined,
       suffolkDebrief: session.getSuffolkDebrief(),
       segundaDebrief: session.segundaDebrief,
       segundaMemoryReplay: chapter === 'segunda' && memory.ready && state.mission.checkpointId !== 'segunda_takeoff',
@@ -782,6 +782,7 @@ async function boot(): Promise<void> {
       const pending = state.mission.pendingCheckpointId;
       session.launchMission();
       resetInputs();
+      session.suppressHeldInput();
       keyboard.waitForNeutralGamepad();
       gamepadUi.requireRelease();
       if (session.isSuffolkChapter()) resetSuffolkWorldState();
@@ -857,7 +858,7 @@ async function boot(): Promise<void> {
     },
     onToggleSound: () => {
       sound.unlock();
-      sound.toggleMute();
+      sound.toggleMute(!!screens.campaignFrame);
       syncScreens();
     },
     onToggleInvertPitch: () => {
@@ -980,6 +981,16 @@ async function boot(): Promise<void> {
       snapView();
     },
     onPiaveReturnEnd: () => syncScreens(),
+    onVoiceCue: () => sound.syncVoiceCue(),
+    onReplayBlast: () => {
+      if (!session.prologue.replayBlast(state.player)) return;
+      canopyOil.reset();
+      sound.setBlastMuffle(false);
+      world.resetPrologueBlast();
+      cameraController.snapToPlayer(state.player);
+      handlePrologueBlastCues();
+      syncScreens();
+    },
     onPauseBriefing: paused => sound.setPaused(paused || state.mission.paused),
     onPreloadBriefingAudio: url => sound.preloadVoiceover(url),
     onPlayBriefingAudio: (url, onEnded, onBlocked, onPlaying) => {
@@ -1064,8 +1075,8 @@ async function boot(): Promise<void> {
       resetInputs();
       touch?.syncThrottle();
       keyboard.waitForNeutralGamepad();
-      screens.piave.suspend(open || document.hidden || contextLost);
-      sound.setPaused(open || state.mission.paused || memory.paused || screens.piave.paused);
+      screens.suspendCampaign(open || document.hidden || contextLost);
+      sound.setPaused(open || state.mission.paused || memory.paused || screens.campaignPaused);
     },
     snap: () => {
       memory.cancel();
@@ -1168,12 +1179,16 @@ async function boot(): Promise<void> {
       }
       const events = session.takeEvents();
       if (events.length > 0) sound.handleEvents(events);
+      if (events.some(event => event.type === 'mission_complete' && event.chapter === 'suffolk')) {
+        syncScreens();
+        screens.show('flashback');
+      }
       if (events.some(event => event.type === 'mission_complete' && event.chapter === 'piave')) {
         syncScreens(true);
       }
       if (events.some((event) => event.type === 'mission_complete' && event.chapter === 'segunda')) {
         syncScreens();
-        screens.playSegundaDiary();
+        screens.playSegundaDiary(state.mission.campaignStarted && !session.isReplay);
       }
     },
     onJumpToCheckpoint: (id: string) => {
@@ -1283,7 +1298,7 @@ async function boot(): Promise<void> {
       return;
     }
     if (ui.pause) {
-      if (screens.piave.scene !== null) screens.piave.togglePause();
+      if (screens.campaignFrame) screens.toggleCampaignPause();
       else if (screens.isSettingsOpen()) screens.handleGamepadCancel();
       else if (state.mission.screen === 'mission') {
         sound.unlock();
@@ -1291,7 +1306,7 @@ async function boot(): Promise<void> {
       }
       return;
     }
-    if (state.mission.screen === 'mission' && !state.mission.paused && !session.isFlashbackActive()) return;
+    if (state.mission.screen === 'mission' && !state.mission.paused && !screens.campaignFrame) return;
     if (ui.navY !== 0 || (ui.navX ?? 0) !== 0) screens.handleGamepadNav(ui.navY, ui.navX ?? 0);
     if (ui.confirm) {
       sound.unlock();
@@ -1310,7 +1325,7 @@ async function boot(): Promise<void> {
   });
   document.addEventListener('visibilitychange', () => {
     memory.suspend(document.hidden || contextLost || !!gym?.choosing);
-    screens.piave.suspend(document.hidden || contextLost || !!gym?.choosing);
+    screens.suspendCampaign(document.hidden || contextLost || !!gym?.choosing);
     if (document.visibilityState === 'hidden') {
       sound.syncMusic(null);
       resetInputs();
@@ -1405,9 +1420,9 @@ async function boot(): Promise<void> {
       }
       return;
     }
-    if (screens.piave.scene !== null && event.code === 'KeyP') {
+    if (screens.campaignFrame && (event.code === 'KeyP' || (session.prologue.isBlastPhase() && event.code === 'Escape'))) {
       event.preventDefault();
-      if (!event.repeat) screens.piave.togglePause();
+      if (!event.repeat) screens.toggleCampaignPause();
       return;
     }
     if (event.repeat && (event.key === 'Enter' || event.code === 'Space') &&
@@ -1451,7 +1466,7 @@ async function boot(): Promise<void> {
       return;
     }
     if (event.code === 'KeyM' && !event.repeat) {
-      sound.toggleMute();
+      sound.toggleMute(!!screens.campaignFrame);
       syncScreens();
     }
   });
@@ -1509,14 +1524,14 @@ async function boot(): Promise<void> {
     if (entry?.phase === 'rendered') entry.phase = 'draw';
     sound.syncMusic(null);
     memory.suspend(true);
-    screens.piave.suspend(true);
+    screens.suspendCampaign(true);
     sound.clearSegundaEffects();
     session.segunda.clearLook();
   });
   canvas.addEventListener('webglcontextrestored', () => {
     contextLost = false;
     memory.suspend(document.hidden);
-    screens.piave.suspend(document.hidden || !!gym?.choosing);
+    screens.suspendCampaign(document.hidden || !!gym?.choosing);
     handleViewportChange(true);
   });
 
@@ -1616,6 +1631,7 @@ async function boot(): Promise<void> {
     }
 
     const paused = gym?.choosing ||
+      (session.prologue.isBlastPhase() && screens.campaignPaused) ||
       (state.mission.screen === 'mission' && state.mission.paused) ||
       state.mission.screen === 'out_of_ordnance';
     let alpha = 1;

@@ -3,7 +3,7 @@ import type { MemoryPhase } from '../mission/segundaMemoryFlight.ts';
 
 export type MusicTrack = 'menu-choro' | 'menu' | 'briefing' | 'flight' | 'combat' | 'brazil';
 
-const brazilSlides = new Set(['flashback_02_roots_inah', 'flashback_03_realengo', 'flashback_04_fab_career']);
+const brazilSlides = new Set(['flashback_02_roots_inah', 'flashback_03_realengo', 'wedding', 'flashback_04_fab_career']);
 
 const combat = new Set<MissionState>([
   'PROLOGUE_SUPPRESS_FLAK', 'PROLOGUE_DISABLE_SUPPORT', 'PROLOGUE_HANGAR_ATTACK',

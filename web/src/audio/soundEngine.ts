@@ -289,15 +289,17 @@ export class SoundEngine {
     this.applySpatial(0.05);
   }
 
-  toggleMute(): boolean {
+  syncVoiceCue(): void {
+    if (this.voiceEl) this.voiceEl.muted = this.muted;
+  }
+
+  toggleMute(deferVoice = false): boolean {
     this.muted = !this.muted;
     if (this.master && this.ctx) {
       (this.output ?? this.master).gain.setTargetAtTime(this.muted ? 0 : MASTER_GAIN, this.ctx.currentTime, 0.03);
     }
-    if (this.voiceEl) {
-      this.voiceEl.muted = this.muted;
-    }
-    if (!this.muted && this.voiceBlocked) this.retryVoiceover();
+    if (this.muted || !deferVoice) this.syncVoiceCue();
+    if (!deferVoice && !this.muted && this.voiceBlocked) this.retryVoiceover();
     this.syncSpeechDuck();
     return this.muted;
   }
@@ -496,7 +498,7 @@ export class SoundEngine {
 
   private get wakeDue(): boolean {
     const frame = this.memoryPlayback;
-    return frame?.phase === 'deck' || (frame?.phase === 'approach' && frame.cue === 'field' && frame.seconds >= 3.65);
+    return frame?.phase === 'deck' || (frame?.phase === 'approach' && frame.cue === 'wing' && frame.seconds >= SEGUNDA_MEMORY_MASTERS.wing.durationSec - 1.45);
   }
 
   private startMemoryWake(fadeSeconds: number): void {

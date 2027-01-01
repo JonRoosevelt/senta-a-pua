@@ -73,7 +73,8 @@ describe('Sprint 2 UI: chapter briefings (briefingScript -> AppScreens DOM)', ()
     const prefix = flashback ? 'fb' : 'cutscene';
     const prompt = root.querySelector<HTMLButtonElement>(`[data-role="${prefix}-audio-prompt"]`)!;
     const caption = root.querySelector(`[data-role="${prefix}-caption"]`)!;
-    const first = caption.textContent;
+    const first = (flashback ? FLASHBACK_SLIDES : PROLOGUE_BRIEFING_SLIDES)[0]!.captions[0]!.text;
+    expect(caption.textContent).toBe('');
     screens.tickBriefing(12);
     expect(played).toHaveLength(1);
     expect(caption.textContent).toBe('');
@@ -272,7 +273,7 @@ describe('Sprint 2 UI: chapter briefings (briefingScript -> AppScreens DOM)', ()
       screens.tickBriefing(slide.durationSec - local);
       elapsed += slide.durationSec;
     }
-    expect(elapsed).toBeCloseTo(14.65);
+    expect(elapsed).toBeCloseTo(9.22);
     expect(briefingEl.querySelector('[data-role="cutscene-caption"]')!.textContent).toBe('');
     screens.tickBriefing(CUTSCENE_TAIL_SEC);
     const map = activePlate();
@@ -462,7 +463,7 @@ describe('Sprint 2 UI: chapter briefings (briefingScript -> AppScreens DOM)', ()
     setChapter(state, 'piave');
     screens.sync(state, null, false, null, null);
     expect(briefingEl.querySelector('[data-role="cutscene-eyebrow"]')!.textContent).toBe(
-      'MISSÃO 01 · PONTE DO PIAVE',
+      'PONTE DO PIAVE · MISSÃO FICTÍCIA',
     );
     expect(briefingEl.querySelectorAll('.cutscene-dot')).toHaveLength(4);
     expect(screens.piave.scene).toBe(0);
@@ -474,8 +475,8 @@ describe('Sprint 2 UI: chapter briefings (briefingScript -> AppScreens DOM)', ()
     expect(played[played.length - 1]).toMatch(/\/audio\/briefing\/slide_01\.mp3$/);
     // Skipping Piave restores the original ORDEM DE OPERAÇÃO card copy (not the prologue card).
     briefingEl.querySelector<HTMLButtonElement>('[data-action="cutscene-skip"]')!.click();
-    expect(root.querySelector('[data-role="card-title"]')!.textContent).toBe('Missão 1: Batismo de Fogo');
-    expect(root.querySelector('[data-role="card-eyebrow"]')!.textContent).toBe('ORDEM DE OPERAÇÃO · MISSÃO 01');
+    expect(root.querySelector('[data-role="card-title"]')!.textContent).toBe('Ponte do Piave');
+    expect(root.querySelector('[data-role="card-eyebrow"]')!.textContent).toBe('ORDEM DE OPERAÇÃO · MISSÃO FICTÍCIA');
     expect(root.querySelector('[data-role="card-lead"]')!.textContent).toContain('Vale do Pó');
     expect(root.querySelector('[data-role="card-chips"]')!.textContent).toContain('pilares da ponte');
     root.remove();
@@ -495,7 +496,7 @@ describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', ()
       next.click();
       return track;
     });
-    expect(tracks).toEqual(['briefing', 'brazil', 'brazil', 'brazil', 'briefing', 'briefing']);
+    expect(tracks).toEqual(['briefing', 'brazil', 'brazil', 'brazil', 'brazil', 'briefing']);
     expect(screens.flashbackSlideId).toBeUndefined();
   });
 
@@ -540,12 +541,19 @@ describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', ()
 
     nextBtn.click();
     expect(emblem()).toMatch(/\/emblems\/emblem_fab_roundel\.png$/);
+    expect(label()).toBe('MARIA INAH');
+    expect(played.at(-1)).toContain('/piave/ramos-inah.mp3');
+    nextBtn.click();
     expect(label()).toBe('FORÇA AÉREA BRASILEIRA');
 
     nextBtn.click();
     expect(fb.querySelector<HTMLImageElement>('[data-role="fb-flag2"]')!.hidden).toBe(false);
 
-    nextBtn.click();
+    screens.tickBriefing(5.504);
+    expect(fb.querySelector<HTMLImageElement>('.cutscene-plate.is-active')!.src).toContain('flashback_05');
+    screens.tickBriefing(0.001);
+    expect(fb.querySelector('[data-role="fb-chapter"]')!.textContent).toBe('Perdigão, Waldyr e Eustórgio');
+    expect(played.at(-1)).toContain('flashback_05.mp3');
     expect(fb.querySelector<HTMLImageElement>('.cutscene-plate.is-active')!.src).toMatch(
       /flashback_06_suffolk\.webp$/,
     );
@@ -575,13 +583,13 @@ describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', ()
     const sync = (blastCue: 'hit' | 'metal') => screens.sync(state, null, true, null, null, { blastCue });
     const overlay = root.querySelector<HTMLElement>('.blast-caption')!;
     sync('hit');
-    expect(overlay.textContent).toBe('Líder: Impacto direto!');
+    expect(overlay.querySelector('.cue-announcement')?.textContent).toBe('Líder: Impacto direto!');
     state.mission.paused = true;
     sync('hit');
     expect(overlay.hidden).toBe(true);
     state.mission.paused = false;
     sync('metal');
-    expect(overlay.textContent).toBe('[Estalo de metal]');
+    expect(overlay.querySelector('.cue-announcement')?.textContent).toBe('[Estalo de metal]');
     expect(played).toHaveLength(0);
     state.mission.state = 'FLASHBACK_LIFE';
     screens.sync(state, null, true, null, null, { flashbackActive: true });
@@ -592,11 +600,12 @@ describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', ()
     screens.tickBriefing(4.451);
     expect(plate.src).toContain('05-horizon.webp');
     expect(caption.textContent).toBe('Saí do outro lado.');
-    screens.tickBriefing(14);
-    expect(caption.textContent).toBe('Depois do pouso, contaram 53 furos e rasgos.');
+    screens.tickBriefing(13.7);
+    expect(caption.textContent).toBe('Foi difícil, mas voltei.');
     screens.advanceFlashback();
-    screens.tickBriefing(6.066);
-    expect(root.querySelector('[data-role="fb-stamp"]')!.textContent).toBe('Maria Inah · 12 de janeiro de 1941');
+    screens.advanceFlashback();
+    screens.advanceFlashback();
+    expect(root.querySelector('[data-role="fb-stamp"]')!.textContent).toBe('Casamento · 12 de janeiro de 1941');
     root.remove();
   });
 
@@ -615,7 +624,7 @@ describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', ()
     screens.sync(state, null, false, null, null);
     screens.sync(state, null, false, null, null, { flashbackActive: true, replay: true });
     expect(played.at(-1)).toContain('flashback_01.mp3');
-    expect(root.querySelectorAll('[data-role="fb-dots"] .cutscene-dot')).toHaveLength(5);
+    expect(root.querySelectorAll('[data-role="fb-dots"] .cutscene-dot')).toHaveLength(FLASHBACK_SLIDES.length);
     root.remove();
   });
 
@@ -741,10 +750,12 @@ describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', ()
     }
     expect(fb.querySelector('[data-role="flashback-cutscene"]')!.getAttribute('data-slide')).toBe('5');
     expect(callbacks.onFlashbackComplete).not.toHaveBeenCalled();
-    screens.tickBriefing(FLASHBACK_SLIDES[5]!.durationSec);
+    screens.tickBriefing(FLASHBACK_SLIDES.at(-1)!.durationSec);
     expect(fb.querySelector('[data-role="fb-caption"]')!.textContent).toBe('');
     expect(callbacks.onFlashbackComplete).not.toHaveBeenCalled();
-    screens.tickBriefing(CUTSCENE_TAIL_SEC);
+    screens.tickBriefing(0.149);
+    expect(callbacks.onFlashbackComplete).not.toHaveBeenCalled();
+    screens.tickBriefing(0.002);
     expect(callbacks.onFlashbackComplete).toHaveBeenCalledTimes(1);
     root.remove();
   });

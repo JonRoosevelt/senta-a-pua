@@ -5,7 +5,7 @@ import { MEMORY_LINES, SEGUNDA_DIARY, SEGUNDA_RADIO } from '../src/audio/segunda
 import { RADIO_LINES } from '../src/mission/missionFlow.ts';
 import { PROLOGUE_RADIO_LINES } from '../src/mission/prologueConfig.ts';
 import { SUFFOLK_RADIO_LINES } from '../src/mission/suffolkConfig.ts';
-import { FLASHBACK_SLIDES, getBriefingSlides } from '../src/ui/briefingScript.ts';
+import { FLASHBACK_SLIDES, SUFFOLK_REFLECTION, getBriefingSlides } from '../src/ui/briefingScript.ts';
 
 it('keeps one local voice reference per speaker across all four chapters', () => {
   expect(CAST.ramos.voiceReference).toBe('/audio/suzzara/intro_01.mp3');
@@ -36,13 +36,13 @@ it('keeps Ramos, commander briefings and cadet dialogue distinct', () => {
   const prologue = getBriefingSlides('prologue');
   expect(prologue.slice(0, 2).map(s => s.speaker)).toEqual([ramos, ramos]);
   for (const order of prologue.slice(2)) expect(order.speaker).toBe(commander);
-  expect(FLASHBACK_SLIDES.map(s => s.speaker)).toEqual(Array(6).fill(ramos));
+  expect([...FLASHBACK_SLIDES, SUFFOLK_REFLECTION].map(s => s.speaker)).toEqual(Array(7).fill(ramos));
   expect(getBriefingSlides('suffolk').map(s => s.speaker)).toEqual(Array(3).fill(commander));
   expect(getBriefingSlides('piave').map(s => s.speaker)).toEqual(Array(4).fill(commander));
   expect(getBriefingSlides('segunda').map(s => s.speaker)).toEqual([ramos, commander]);
   expect(SEGUNDA_DIARY.speaker).toBe(ramos);
   expect(Object.entries(MEMORY_LINES).filter(([, [text]]) => text.startsWith(`${ramos}:`)).map(([id]) => id))
-    .toEqual(['wing', 'field', 'boarding', 'friendship', 'lead', 'italy']);
+    .toEqual(['wing', 'boarding', 'friendship', 'lead', 'italy']);
   expect(MEMORY_LINES.join[0]).toMatch(/^Peixoto:/);
   expect(MEMORY_LINES.reply[0]).toMatch(/^Peixoto:/);
   expect(MEMORY_LINES.joel[0]).toMatch(/^Joel:/);

@@ -248,6 +248,29 @@ describe('Prologue chapter runtime via MissionSession', () => {
     expect(events.some((e) => e.type === 'radio' && e.id === 'pro_contact')).toBe(false);
   });
 
+  it('replays the scripted impact without repeating combat or saving', () => {
+    const { state, session } = advanceToBlast();
+    const prologue = session.prologue;
+    const writes = state.save.writeCount;
+    const objectives = structuredClone(state.mission.objectives);
+    prologue.consumeBlastStart();
+    stepUntil(state, session, () => prologue.consumeOilStrike(), 3);
+    expect(prologue.replayBlast(state.player)).toBe(true);
+    expect(prologue.consumeBlastStart()).toBe(true);
+    expect(prologue.getBlastElapsedSec()).toBe(0);
+    expect(prologue.flow.radio?.id).toBe('pro_hit_blind');
+    const start = structuredClone(state.player.pos);
+    stepHold(state, session, 0.2);
+    expect(prologue.replayBlast(state.player)).toBe(true);
+    expect(state.player.pos).toEqual(start);
+    expect(stepUntil(state, session, () => prologue.consumeOilStrike(), 3)).toBeGreaterThan(0);
+    stepUntil(state, session, () => prologue.isFlashbackActive(), 3);
+    expect(prologue.isFlashbackActive()).toBe(true);
+    expect(prologue.replayBlast(state.player)).toBe(false);
+    expect(state.mission.objectives).toEqual(objectives);
+    expect(state.save.writeCount).toBe(writes);
+  });
+
   it('runs objectives in order, freezes combat at BLAST, exposes canopy cues, then enters flashback', () => {
     const { state, session } = advanceToBlast();
     const events = session.takeEvents();

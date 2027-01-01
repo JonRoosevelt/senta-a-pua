@@ -130,10 +130,10 @@ export const MISSIONS: ReadonlyArray<MissionDef> = [
   },
   {
     id: MISSION_ID_PIAVE,
-    title: 'Missão 1: Batismo de Fogo',
-    subtitle: 'Novembro de 1944 — Rio Piave, Vêneto',
+    title: 'Ponte do Piave',
+    subtitle: 'Piave, novembro de 1944 · Missão fictícia',
     briefing:
-      'Recém-chegados à Itália, o 1º GAvCa recebe sua primeira missão de combate real. Uma ponte ferroviária vital sobre o Rio Piave está sendo usada pelos alemães para mover suprimentos à Linha Gótica. O comando aliado ordena sua destruição imediata.\n\nA ponte é defendida por artilharia antiaérea e caças inimigos patrulham a área. A neblina matinal do outono italiano pode dificultar a visibilidade — use-a a seu favor.\n\nLembre-se: esta é a primeira impressão do Brasil na guerra aérea. Senta a Pua!',
+      'Uma ponte ferroviária vital sobre o Rio Piave está sendo usada pelos alemães para mover suprimentos à Linha Gótica. O comando aliado ordena sua destruição imediata.\n\nA ponte é defendida por artilharia antiaérea e caças inimigos patrulham a área. A neblina matinal do outono italiano pode dificultar a visibilidade — use-a a seu favor.\n\nSenta a Pua!',
     objectives: [
       {
         id: PIAVE_BRIDGE_OBJECTIVE,

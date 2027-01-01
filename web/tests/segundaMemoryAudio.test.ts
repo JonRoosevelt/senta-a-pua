@@ -101,9 +101,9 @@ it.each([0.45, 0.12])('crossfades both deck edges over %s seconds with one sourc
   await loading;
   expect(sources).toHaveLength(0);
 
-  publish('approach', fade, false, 'field', 3.5);
+  publish('approach', fade, false, 'wing', 4.7);
   expect(sources).toHaveLength(0);
-  publish('approach', fade, false, 'field', 3.8);
+  publish('approach', fade, false, 'wing', 5);
   expect(sources).toHaveLength(1);
   publish('deck', fade, false, 'boarding');
   expect(sources).toHaveLength(1);
@@ -192,7 +192,7 @@ it.each(Object.keys(MEMORY_LINES) as MemoryCue[])('plays production %s from the 
   const masterClip = SEGUNDA_MEMORY_MASTERS[cue];
   const { sound, publish, decode, sources, radioDuck, wakeDuck, master, fetchWake } = fixture(SEGUNDA_MEMORY_MASTERS);
   const deck = cue === 'boarding' || cue === 'friendship';
-  const phase = deck ? 'deck' : cue === 'italy' || cue === 'joel' ? 'italy' : cue === 'wing' || cue === 'field' ? 'approach' : 'join';
+  const phase = deck ? 'deck' : cue === 'italy' || cue === 'joel' ? 'italy' : cue === 'wing' ? 'approach' : 'join';
   publish('approach');
   decode(buffer);
   await sound.prepareMemoryWake();
@@ -343,8 +343,7 @@ it.each([
   [SEGUNDA_DIARY, 260400, '9934d2f93c4de14944a9787ab964dea575edd6f6da3c46eb1589250ad0acbdc2', 24000, '/audio/segunda/ramos/05-ramos-diary-dry.mp3'],
   [{ url: pisa.audio, durationSec: pisa.durationSec }, 304800, '25fe2e74d4f45ccfa8b1eaa7e44e18118b6e257446e39cfde86b85e94be8ea18', 24000, '/audio/segunda/ramos/02-pisa-memory-dry.mp3'],
   [SEGUNDA_MEMORY_MASTERS.wing, 151200, 'db200bc05a61e241a3e964b33f81a46439fe98c17dc30643f35a3c9095dbfa89', 24000, '/audio/segunda/ramos/ramos-wing.mp3'],
-  [SEGUNDA_MEMORY_MASTERS.field, 122400, 'f2460ff926ac518af8dd3e03715756784a3e7121d53cd596bf317684959f41ce', 24000, '/audio/segunda/ramos/ramos-field.mp3'],
-  [SEGUNDA_MEMORY_MASTERS.boarding, 194400, '22246436d3bc37ee8136807e5d3481de7099ead6c7db4d4a24d8c58b2f50b127', 24000, '/audio/segunda/ramos/ramos-boarding.mp3'],
+  [SEGUNDA_MEMORY_MASTERS.boarding, 74400, '9442653b943e82645651ac19a3958d7d18bbf680ef293a6482c8254d99ea8b3c', 24000, '/audio/segunda/ramos/ramos-boarding.mp3'],
   [SEGUNDA_MEMORY_MASTERS.friendship, 67200, 'bc873712712705630efd1bb8e24c49151779ece8ca1843768968ba3c94adbaa7', 24000, '/audio/segunda/ramos/ramos-friendship.mp3'],
   [SEGUNDA_MEMORY_MASTERS.join, 106560, '661c5df0a83bb402094f7c27c2157daf3b0a463013a0ddec4fb431bf98f188d4', 48000, '/audio/memory/segunda/peixoto-seat.mp3'],
   [SEGUNDA_MEMORY_MASTERS.lead, 76800, '8f6f912469b6ca09653dc53c0856451849905959b6870817c011e8b8ddf058b2', 24000, '/audio/segunda/ramos/ramos-side.mp3'],

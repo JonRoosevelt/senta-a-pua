@@ -6,6 +6,8 @@ import {
   FLASHBACK_SLIDES,
   PROLOGUE_BRIEFING_SLIDES,
   SUFFOLK_BRIEFING_SLIDES,
+  SUFFOLK_REFLECTION,
+  SUFFOLK_JOIN_SEC,
   getCaptionAtTime,
   totalDurationSec,
 } from '../src/ui/briefingScript.ts';
@@ -13,23 +15,24 @@ import {
 it.each([
   {
     slide: SUFFOLK_BRIEFING_SLIDES[0]!,
-    boundaries: [0, 4.778, 8.238, 12.958],
-    audioBytes: 208_605,
+    boundaries: [0, 4.768141],
+    audioBytes: 96_698,
   },
   { slide: PROLOGUE_BRIEFING_SLIDES[0]!, boundaries: [0, 2.42], audioBytes: 59_373 },
-  { slide: PROLOGUE_BRIEFING_SLIDES[1]!, boundaries: [0, 3.068, 5.088, 7.78, 12.23], audioBytes: 294_957 },
+  { slide: PROLOGUE_BRIEFING_SLIDES[1]!, boundaries: [0, 4.229, 6.8], audioBytes: 96_813 },
   {
     slide: FLASHBACK_SLIDES[0]!,
-    boundaries: [0, 2.502, 4.451, 6.294, 8.415, 12.643, 15.611, 18.443, 25.5],
-    audioBytes: 395_541,
+    boundaries: [0, 2.502, 4.451, 6.294, 8.415, 10.136, 12.643, 15.611, 18.16],
+    audioBytes: 297_621,
   },
   { slide: PROLOGUE_BRIEFING_SLIDES[2]!, boundaries: [0, 3.867, 6.12, 9.103], audioBytes: 110_072 },
   { slide: PROLOGUE_BRIEFING_SLIDES[3]!, boundaries: [0, 2.457, 3.703, 4.8], audioBytes: 58_509 },
-  { slide: FLASHBACK_SLIDES[1]!, boundaries: [0, 2.072, 6.066, 10.8], audioBytes: 168_381 },
-  { slide: FLASHBACK_SLIDES[2]!, boundaries: [0, 6.228, 9.63, 14.2], audioBytes: 228_621 },
-  { slide: FLASHBACK_SLIDES[3]!, boundaries: [0, 3.048, 6.04, 10.7], audioBytes: 166_941 },
-  { slide: FLASHBACK_SLIDES[4]!, boundaries: [0, 3.472, 6.645, 8.7, 11.261, 15.4], audioBytes: 243_549 },
-  { slide: FLASHBACK_SLIDES[5]!, boundaries: [0, 1.951, 6.25, 8.938, 11.55], audioBytes: 278_829 },
+  { slide: FLASHBACK_SLIDES[1]!, boundaries: [0, 2.072, 5.9], audioBytes: 95_037 },
+  { slide: FLASHBACK_SLIDES[2]!, boundaries: [0, 2.688, 5.79], audioBytes: 97_101 },
+  { slide: FLASHBACK_SLIDES[3]!, boundaries: [0, 4.9], audioBytes: 76_677 },
+  { slide: FLASHBACK_SLIDES[4]!, boundaries: [0, 3.048, 6.04, 10.7], audioBytes: 166_941 },
+  { slide: FLASHBACK_SLIDES[5]!, boundaries: [0, 5.505, 8.48], audioBytes: 137_421 },
+  { slide: SUFFOLK_REFLECTION, boundaries: [0, 1.951, 6.25, 8.938, 11.55], audioBytes: 278_829 },
 ])('uses the approved narration and caption windows for $slide.id', async ({ slide, boundaries, audioBytes }) => {
   const fsSpec = 'node:fs';
   const fs = (await import(/* @vite-ignore */ fsSpec)) as NodeFsSubset;
@@ -38,13 +41,17 @@ it.each([
   expect(slide.captions.map(({ startSec, endSec }) => [startSec, endSec])).toEqual(
     boundaries.slice(0, -1).map((start, i) => [start, boundaries[i + 1]]),
   );
-  expect(slide.captions.map(({ text }) => text).join(' ')).toBe(slide.ttsText);
+  const caption = slide.captions.map(({ text }) => text).join(' ');
+  if (slide === SUFFOLK_BRIEFING_SLIDES[0]) {
+    expect(caption).toBe('Hoje você assume os comandos do Republic P-47 Thunderbolt.');
+    expect(slide.ttsText).toBe(caption.replace('P-47', 'Pê quarenta e sete'));
+  } else expect(caption).toBe(slide.ttsText);
   for (const [i, start] of boundaries.slice(1, -1).entries()) {
     expect(getCaptionAtTime(slide, start - 0.001)).toBe(slide.captions[i]!.text);
     expect(getCaptionAtTime(slide, start + 0.001)).toBe(slide.captions[i + 1]!.text);
   }
   expect(CUTSCENE_TAIL_SEC).toBe(0.5);
-  const closing = slide === PROLOGUE_BRIEFING_SLIDES[1] || slide === FLASHBACK_SLIDES[5];
+  const closing = slide === PROLOGUE_BRIEFING_SLIDES[1] || !PROLOGUE_BRIEFING_SLIDES.includes(slide);
   expect(getCaptionAtTime(slide, slide.durationSec)).toBe(closing ? '' : slide.captions.at(-1)!.text);
 });
 
@@ -63,11 +70,11 @@ interface NodeFsSubset {
 }
 
 describe('Briefing cutscene script (Wave 8 spoiler-free re-cut / pm_santa audio)', () => {
-  it('has the four ordered slides matching final ffprobe-measured durations (43.91 s total)', () => {
+  it('has the four ordered slides matching decoded durations', () => {
     expect(BRIEFING_SLIDES).toHaveLength(4);
     expect(BRIEFING_SLIDES.map((s) => s.id)).toEqual([...BRIEFING_SLIDE_IDS]);
-    expect(BRIEFING_SLIDES.map((s) => s.durationSec)).toEqual([11.11, 9.88, 12.54, 10.38]);
-    expect(totalDurationSec).toBeCloseTo(43.91, 6);
+    expect(BRIEFING_SLIDES.map((s) => s.durationSec)).toEqual([11.11, 9.88, 12.54, 7.10322]);
+    expect(totalDurationSec).toBeCloseTo(40.63322, 6);
     expect(totalDurationSec).toBeGreaterThanOrEqual(35);
     expect(totalDurationSec).toBeLessThanOrEqual(45);
     expect(BRIEFING_SLIDES.map((s) => s.captions.map((c) => [c.startSec, c.endSec]))).toEqual([
@@ -88,10 +95,9 @@ describe('Briefing cutscene script (Wave 8 spoiler-free re-cut / pm_santa audio)
         [10.57, 12.54],
       ],
       [
-        [0, 3.1],
-        [3.34, 5.43],
-        [5.67, 8.5],
-        [8.92, 10.38],
+        [0, 2.15],
+        [2.39, 5.22],
+        [5.64, 7.10322],
       ],
     ]);
   });
@@ -108,7 +114,7 @@ describe('Briefing cutscene script (Wave 8 spoiler-free re-cut / pm_santa audio)
       expect(bytes).toBeGreaterThan(100_000);
       totalAudioBytes += bytes;
     }
-    expect(totalAudioBytes).toBe(530_254);
+    expect(totalAudioBytes).toBe(548_018);
   });
 
   it('points every slide at existing room, chart and MP3 assets under web/public/ within 2.5 MB budget', async () => {
@@ -177,7 +183,7 @@ describe('Briefing cutscene script (Wave 8 spoiler-free re-cut / pm_santa audio)
       'Pilotos do Primeiro Grupo de Aviação de Caça. A inteligência confirmou: os alemães movem homens e suprimentos pela ferrovia do Rio Piave. Uma única ponte. E ela vai cair.',
     );
     expect(s1!.stamp).toBe(
-      'MISSÃO 1 · BATISMO DE FOGO — PONTE DO PIAVE · NOVEMBRO DE 1944',
+      'Piave, novembro de 1944 · Missão fictícia',
     );
 
     expect(s2!.captions.map((c) => c.text)).toEqual([
@@ -200,13 +206,12 @@ describe('Briefing cutscene script (Wave 8 spoiler-free re-cut / pm_santa audio)
     );
 
     expect(s4!.captions.map((c) => c.text)).toEqual([
-      'Três quedas custam um piloto. Vocês têm seis.',
       'Munição é pouca: não desperdice.',
       'Derrube a ponte, rompa contato, volte para casa.',
       'Senta a Pua!',
     ]);
     expect(s4!.ttsText).toBe(
-      'Três quedas custam um piloto. Vocês têm seis. Munição é pouca: não desperdice. Derrube a ponte, rompa contato, volte para casa. Senta a Pua!',
+      'Munição é pouca: não desperdice. Derrube a ponte, rompa contato, volte para casa. Senta a Pua!',
     );
     expect(s4!.stamp).toBe('SENTA A PUA!');
 
@@ -255,4 +260,13 @@ describe('Briefing cutscene script (Wave 8 spoiler-free re-cut / pm_santa audio)
     expect(s2!.stamp).toBeNull();
     expect(s3!.stamp).toBeNull();
   });
+});
+
+it('keeps eight joins between the horizon and the final Suffolk order', () => {
+  const sequence = [...FLASHBACK_SLIDES, ...SUFFOLK_BRIEFING_SLIDES];
+  const horizon = sequence[0]!.captions[2]!.startSec;
+  expect(sequence).toHaveLength(9);
+  expect(sequence).not.toContain(SUFFOLK_REFLECTION);
+  expect(sequence.reduce((sum, slide) => sum + slide.durationSec, 0) - horizon + 8 * SUFFOLK_JOIN_SEC)
+    .toBeCloseTo(72.732141, 6);
 });

@@ -1,3 +1,4 @@
+import { updateTacticalKey, syncTacticalKey, campaignFrame, captionStrip, frameControls, prepareFrame, preparePlate, prepareVideo, renderCaption, syncPicture } from './campaignFrame.ts';
 import { CAST } from '../audio/characters.ts';
 import { getTimedCaption, SEGUNDA_DIARY } from '../audio/segundaAudio.ts';
 import type { OrdnanceStatus } from '../combat/ordnance.ts';
@@ -18,7 +19,7 @@ import { DEBUG_GATE, LAB_PREVIEW, LAB_URL } from '../debug/gate.ts';
 import { CAMPAIGN_ORDER, getMissionDefById, isChapterId, type ChapterId } from '../mission/catalog.ts';
 import { saveRecoveryText } from '../mission/campaign.ts';
 import { getChapter } from '../mission/chapter.ts';
-import { PROLOGUE_RADIO_LINES } from '../mission/prologueConfig.ts';
+import { PROLOGUE_CONFIG, PROLOGUE_RADIO_LINES } from '../mission/prologueConfig.ts';
 import { MISSION_RULES } from '../mission/rules.ts';
 import { SUFFOLK_CONFIG } from '../mission/suffolkConfig.ts';
 import type { DebriefSummary, PiaveBriefing, SegundaDebriefView, SegundaLaunchStatus } from '../mission/session.ts';
@@ -26,15 +27,22 @@ import { SEGUNDA_COPY, type SegundaLossCause } from '../mission/segundaSession.t
 import type { SuffolkDebriefView } from '../mission/suffolkSession.ts';
 import {
   BRIEFING_SLIDES,
+  SUFFOLK_RETURN,
+  SUFFOLK_PANELS,
+  SUFFOLK_GATES,
   CUTSCENE_TAIL_SEC,
   EMBLEM_ASSETS,
   FLASHBACK_SLIDES,
+  MARCH_EPILOGUE,
+  SUFFOLK_JOIN_SEC,
+  SUFFOLK_REFLECTION,
   SEGUNDA_MAP,
   SUZZARA_MAP,
   SUZZARA_ORDERS,
   SUZZARA_HORIZON,
   getBriefingSlides,
   getCaptionAtTime,
+  type CampaignPassage,
   type BriefingSlide,
   type FlashbackSlide,
 } from './briefingScript.ts';
@@ -43,6 +51,12 @@ import { PiavePresentation, type PiaveScene } from './piavePresentation.ts';
 import './screens.css';
 
 const blast = PROLOGUE_RADIO_LINES.pro_hit_blind;
+export const BLAST_PASSAGES = {
+  hit: { template: 'cutscene', speaker: blast.speaker, durationSec: blast.durationSec,
+    captions: [{ startSec: 0, endSec: blast.durationSec, text: blast.text }] },
+  metal: { template: 'cutscene', speaker: null, durationSec: PROLOGUE_CONFIG.blastDurationSec - blast.durationSec,
+    captions: [{ startSec: 0, endSec: PROLOGUE_CONFIG.blastDurationSec - blast.durationSec, text: '[Estalo de metal]' }] },
+} as const satisfies Record<string, CampaignPassage>;
 const suzzaraRings = `
     <g class="guns"><circle cx="656" cy="576" r="58"/><circle cx="1052" cy="576" r="58"/></g>
     <g class="trucks">
@@ -91,6 +105,8 @@ export interface ScreenCallbacks {
     onBlocked: () => void,
     onPlaying: () => void,
   ) => void;
+  onVoiceCue?: () => void;
+  onReplayBlast?: () => void;
   onPauseBriefing?: (paused: boolean) => void;
   onPiaveReturnEnd?: () => void;
   onStopBriefingAudio?: (keepPreloadUrl?: string) => void;
@@ -110,7 +126,7 @@ export interface ScreenSyncExtras {
   prologueMiss?: string;
   pauseDetails?: PauseDetails;
   flashbackActive?: boolean;
-  blastCue?: 'hit' | 'metal';
+  blastCue?: 'pending' | 'hit' | 'metal';
   suffolkDebrief?: SuffolkDebriefView | null;
   segundaDebrief?: SegundaDebriefView | null;
   worldPreparation?: 'loading' | 'failed';
@@ -175,23 +191,20 @@ const CHAPTER_PAINTING = {
 const CHAPTER_EYEBROW: Record<ChapterId, string> = {
   prologue: 'PRÓLOGO · O DEPÓSITO DE SUZZARA',
   suffolk: 'TREINAMENTO · SUFFOLK FIELD',
-  piave: 'MISSÃO 01 · PONTE DO PIAVE',
+  piave: 'PONTE DO PIAVE · MISSÃO FICTÍCIA',
   segunda: 'MISSÃO 02 · A SEGUNDA PASSAGEM',
 };
 
 const SUFFOLK_RECOVERY_INSTRUCTION =
   `Ao soltar a bomba, puxe para cima. Alcance pelo menos ${SUFFOLK_CONFIG.diveRecoverMinAltitudeAgl} m do solo.`;
-const SUFFOLK_GATES = `Passe pelos ${SUFFOLK_CONFIG.ringsRequired} portões em ordem.`;
-const SUFFOLK_PANELS = `Destrua ${SUFFOLK_CONFIG.gunneryRequired} dos ${SUFFOLK_CONFIG.gunneryTargets.length} painéis com rajadas curtas.`;
 const SUFFOLK_BOMB = `Mire no círculo quadriculado. ${SUFFOLK_RECOVERY_INSTRUCTION}`;
-const SUFFOLK_RETURN = 'Último portão → final direta. Pouse e pare na pista.';
 
 const CHAPTER_CARD: Record<
   ChapterId,
   { eyebrow: string; lead: string; chips: Array<{ label: string; value: string; tone?: 'warn' | 'gold' }>; rules: string[] }
 > = {
   piave: {
-    eyebrow: 'ORDEM DE OPERAÇÃO · MISSÃO 01',
+    eyebrow: 'ORDEM DE OPERAÇÃO · MISSÃO FICTÍCIA',
     lead: 'Decole, atravesse o Vale do Pó em reconhecimento armado, destrua a ponte ferroviária do Rio Piave, rompa contato e volte à base.',
     chips: [],
     rules: [],
@@ -247,41 +260,6 @@ function q<T extends HTMLElement>(root: HTMLElement, selector: string): T {
   const node = root.querySelector(selector);
   if (!node) throw new Error(`Missing screen node: ${selector}`);
   return node as T;
-}
-
-const TACTICAL_KEYS: Partial<Record<string, readonly [string, ...string[]]>> = {
-  prologue_brief_02: ['Suzzara · Depósitos de munição', '2 canhões na entrada do pátio', '2 dos 3 caminhões'],
-  prologue_brief_03: ['Suzzara · Depósitos de munição', '2 canhões na entrada do pátio', '2 dos 3 caminhões', 'Mire no centro do telhado, acima da entrada escura.'],
-  suffolk_brief_03: [
-    'Rota de Suffolk', SUFFOLK_GATES, SUFFOLK_PANELS,
-    `Solte a bomba no quadriculado. Suba já a ${SUFFOLK_CONFIG.diveRecoverMinAltitudeAgl} m do solo.`,
-    SUFFOLK_RETURN,
-  ],
-  flashback_05_northbound: [
-    'Rumo ao norte',
-    'Natal · partida em 2 de agosto de 1944',
-    'Miami → Nova Iorque → Suffolk Field',
-  ],
-};
-
-function updateTacticalKey(cutscene: HTMLElement, slideId: string): void {
-  const key = TACTICAL_KEYS[slideId];
-  const legend = q<HTMLElement>(cutscene, '.cutscene-tactical-key');
-  cutscene.classList.toggle('is-tactical-plate', key !== undefined);
-  legend.hidden = key === undefined;
-  legend.replaceChildren();
-  if (!key) return;
-
-  const [title, ...lines] = key;
-  const heading = document.createElement('h2');
-  heading.textContent = title;
-  const list = document.createElement('ul');
-  for (const line of lines) {
-    const item = document.createElement('li');
-    item.textContent = line;
-    list.append(item);
-  }
-  legend.append(heading, list);
 }
 
 function name_farewell(farewellActive: boolean, screen: GameState['mission']['screen']): boolean {
@@ -440,6 +418,7 @@ export class AppScreens {
   private fbDots: HTMLSpanElement[] = [];
   private flashbackSlides = FLASHBACK_SLIDES;
   private replay = false;
+  private epilogue = false;
   private diaryElapsedSec: number | null = null;
 
   constructor(root: HTMLElement, callbacks: ScreenCallbacks, buildId = 'indisponível') {
@@ -448,6 +427,11 @@ export class AppScreens {
     root.classList.add('screens-root');
     root.innerHTML = '';
     this.blastCaptionEl.className = 'blast-caption';
+    this.blastCaptionEl.dataset.template = BLAST_PASSAGES.hit.template;
+    this.blastCaptionEl.innerHTML = `<div class="cutscene-controls">${frameControls()}</div>
+      <div class="campaign-reading" tabindex="0" hidden></div>
+      ${captionStrip('blast-text')}`;
+    prepareFrame(this.blastCaptionEl, BLAST_PASSAGES.hit, Object.values(BLAST_PASSAGES));
     this.blastCaptionEl.hidden = true;
     root.append(this.blastCaptionEl);
     root.addEventListener('focusin', (event) => {
@@ -572,54 +556,16 @@ export class AppScreens {
     briefing.className = 'screen screen--briefing';
     briefing.dataset.screen = 'briefing';
     briefing.innerHTML = `
-      <div class="briefing-cutscene" data-role="briefing-cutscene">
-        <div class="briefing-save-warning" role="alert" hidden></div>
-        <div class="cutscene-stage">
-          <div class="chapter-loading" role="status" hidden>
+      ${campaignFrame('briefing', `<div class="cutscene-eyebrow cutscene-eyebrow--emblems"><img class="cutscene-mini-emblem" src="${EMBLEM_ASSETS.fabRoundel}" alt="" aria-hidden="true" /><img class="cutscene-mini-flag" src="${EMBLEM_ASSETS.flagBrazil}" alt="" aria-hidden="true" /><span data-role="cutscene-eyebrow">PONTE DO PIAVE · MISSÃO FICTÍCIA</span></div>`, suzzaraHighlights, `<div class="chapter-loading" role="status" hidden>
             <img src="${EMBLEM_ASSETS.sentaAPua}" alt="" />
             <strong></strong>
             <span>Carregando missão…</span>
-          </div>
-          <div class="cutscene-art">
-            <img class="cutscene-plate cutscene-plate--a" data-role="plate-a" alt="" decoding="async" aria-hidden="true" />
-            <img class="cutscene-plate cutscene-plate--b" data-role="plate-b" alt="" decoding="async" aria-hidden="true" />
-            ${suzzaraHighlights}
-            <div class="cutscene-vignette"></div>
-          </div>
-          <aside class="cutscene-tactical-key" aria-label="Legenda do diagrama" tabindex="0" hidden></aside>
-        </div>
-        <div class="cutscene-topbar">
-          <div class="cutscene-eyebrow cutscene-eyebrow--emblems"><img class="cutscene-mini-emblem" src="${EMBLEM_ASSETS.fabRoundel}" alt="" aria-hidden="true" /><img class="cutscene-mini-flag" src="${EMBLEM_ASSETS.flagBrazil}" alt="" aria-hidden="true" /><span data-role="cutscene-eyebrow">MISSÃO 01 · PONTE DO PIAVE</span></div>
-          <div class="cutscene-dots" data-role="cutscene-dots" aria-label="Progresso do briefing">
-            <span class="cutscene-dot"></span>
-            <span class="cutscene-dot"></span>
-            <span class="cutscene-dot"></span>
-            <span class="cutscene-dot"></span>
-          </div>
-          <div class="cutscene-controls" data-nav-layout="row">
-            <button type="button" class="cutscene-ctrl-btn cutscene-ctrl-btn--audio" data-action="cutscene-retry-audio" data-role="cutscene-audio-prompt" hidden>TOQUE PARA OUVIR</button>
-            <button type="button" class="cutscene-ctrl-btn" data-action="piave-pause" hidden>PAUSAR</button>
-            <button type="button" class="cutscene-ctrl-btn" data-action="toggle-sound" data-role="cutscene-sound">SOM: LIGADO</button>
-            <button type="button" class="cutscene-ctrl-btn cutscene-ctrl-btn--skip" data-action="cutscene-skip">PULAR</button>
-            <button type="button" class="cutscene-ctrl-btn mission-replay-back" data-action="back" data-role="mission-replay-back" hidden>MENU</button>
-          </div>
-        </div>
-        <div class="cutscene-stamp" data-role="cutscene-stamp" hidden></div>
-        <div class="cutscene-bottom">
-          <div class="cutscene-caption" data-role="cutscene-caption" aria-live="polite"></div>
-          <div class="cutscene-bottom-actions cutscene-briefing-actions" data-nav-layout="row">
-            <p class="cutscene-pause-hint" data-role="cutscene-pause-hint" hidden></p>
-            <button type="button" class="screen-btn cutscene-next-btn" data-action="cutscene-next" data-role="cutscene-next">PRÓXIMO</button>
-            <button type="button" class="screen-btn screen-btn--primary cutscene-launch-btn" data-action="launch" data-role="cutscene-launch" hidden>DECOLAR</button>
-          </div>
-          <div class="screen-prompt-bar cutscene-prompt-bar" data-role="cutscene-prompt" aria-live="polite"></div>
-        </div>
-      </div>
+          </div>`)}
       <div class="screen-card briefing-card briefing-card--compact" data-role="briefing-card" hidden>
         <div class="briefing-column">
           <div class="illustrated-card-copy">
             <img class="briefing-card-emblem" src="${EMBLEM_ASSETS.sentaAPua}" alt="" aria-hidden="true" />
-            <div class="screen-eyebrow" data-role="card-eyebrow">ORDEM DE OPERAÇÃO · MISSÃO 01</div>
+            <div class="screen-eyebrow" data-role="card-eyebrow">ORDEM DE OPERAÇÃO · MISSÃO FICTÍCIA</div>
             <div class="briefing-header-row">
               <h1 class="screen-title" data-role="card-title">${mission.title}</h1>
               <div class="screen-subtitle" data-role="card-subtitle">${mission.subtitle}</div>
@@ -683,7 +629,7 @@ export class AppScreens {
               <div class="debrief-heading-row">
                 <img class="debrief-emblem" data-role="debrief-emblem" src="${EMBLEM_ASSETS.sentaAPua}" alt="" aria-hidden="true" />
                 <div>
-                  <div class="screen-eyebrow" data-role="debrief-eyebrow">DEBRIEFING OPERACIONAL · MISSÃO 01</div>
+                  <div class="screen-eyebrow" data-role="debrief-eyebrow">DEBRIEFING OPERACIONAL · PIAVE</div>
                   <h1 class="screen-title debrief-heading" data-role="debrief-title">MISSÃO CUMPRIDA!</h1>
                 </div>
               </div>
@@ -703,10 +649,12 @@ export class AppScreens {
           <div class="screen-btn-row" data-role="debrief-actions" data-nav-layout="row"></div>
           <div class="screen-prompt-bar" data-role="debrief-prompt" aria-live="polite"></div>
         </div>
-        <div class="segunda-diary-panel" hidden>
+        <div class="segunda-diary-panel" data-template="${SEGUNDA_DIARY.template}" hidden>
+          <div class="cutscene-controls" hidden>${frameControls()}<button type="button" class="cutscene-ctrl-btn" data-action="toggle-sound">SOM</button><button type="button" class="cutscene-ctrl-btn" data-action="diary-skip">PULAR</button></div>
+          <div class="campaign-reading" tabindex="0" hidden></div>
           <img class="illustrated-card-art" data-role="segunda-diary" alt="Diário de Roberto Pessoa Ramos, 12ª missão, 10 de dezembro de 1944. Asa direita atingida." decoding="async" hidden />
+          ${captionStrip('segunda-diary-caption')}
           <button type="button" class="cutscene-ctrl-btn cutscene-ctrl-btn--audio" data-action="diary-retry-audio" hidden>OUVIR DIÁRIO</button>
-          <div class="segunda-diary-caption" data-role="segunda-diary-caption" aria-live="polite"></div>
         </div>
       </div>`;
 
@@ -740,7 +688,7 @@ export class AppScreens {
           </div>
         </div>
         <div class="briefing-save-warning" role="alert" hidden></div>
-        <div class="debrief-result" data-role="suffolk-debrief-next">Próxima etapa: briefing da Missão 1 — Ponte do Piave, Itália.</div>
+        <div class="debrief-result" data-role="suffolk-debrief-next">Próxima etapa: Ponte do Piave · Missão fictícia.</div>
         <div class="screen-btn-row" data-nav-layout="row">
           <button type="button" class="screen-btn screen-btn--primary" data-action="suffolk-continue" data-role="suffolk-continue">CONTINUAR PARA O PIAVE</button>
         </div>
@@ -815,7 +763,7 @@ export class AppScreens {
     pause.dataset.screen = 'pause';
     pause.innerHTML = `
       <div class="screen-card pause-card">
-        <div class="screen-eyebrow" data-role="pause-eyebrow">VOO SUSPENSO · MISSÃO 01</div>
+        <div class="screen-eyebrow" data-role="pause-eyebrow">VOO SUSPENSO · PIAVE</div>
         <h1 class="screen-title pause-title">PAUSADO</h1>
         <div class="screen-subtitle" data-role="pause-subtitle">${mission.title} · ${mission.subtitle}</div>
         <div class="pause-disconnect-notice" data-role="pause-disconnect-notice" role="alert" hidden>Controle desconectado</div>
@@ -850,22 +798,10 @@ export class AppScreens {
         <div class="screen-prompt-bar" data-role="pause-prompt" aria-live="polite"></div>
       </div>`;
 
-    // Flashback cutscene "A Vida Num Instante" (6 slides, distinct destination -> Suffolk briefing)
     const flashback = document.createElement('div');
     flashback.className = 'screen screen--flashback';
     flashback.dataset.screen = 'flashback';
-    flashback.innerHTML = `
-      <div class="briefing-cutscene flashback-cutscene" data-role="flashback-cutscene">
-        <div class="cutscene-stage">
-          <div class="cutscene-art">
-            <img class="cutscene-plate cutscene-plate--a" data-role="fb-plate-a" alt="" decoding="async" />
-            <img class="cutscene-plate cutscene-plate--b" data-role="fb-plate-b" alt="" decoding="async" />
-            <div class="cutscene-vignette"></div>
-          </div>
-          <aside class="cutscene-tactical-key" aria-label="Legenda do diagrama" tabindex="0" hidden></aside>
-        </div>
-        <div class="cutscene-topbar">
-          <div class="flashback-top-left">
+    flashback.innerHTML = campaignFrame('cutscene', `<div class="flashback-top-left">
             <div class="flashback-badge" data-role="fb-badge">
               <img class="flashback-badge-emblem" data-role="fb-emblem" alt="" aria-hidden="true" />
               <img class="flashback-badge-flag" data-role="fb-flag" alt="" aria-hidden="true" hidden />
@@ -874,24 +810,7 @@ export class AppScreens {
             </div>
             <div class="flashback-chapter" data-role="fb-chapter"></div>
             <div class="diary-credit">Narrativa inspirada no diário de Roberto Pessoa Ramos</div>
-          </div>
-          <div class="cutscene-dots" data-role="fb-dots" aria-label="Progresso do flashback"></div>
-          <div class="cutscene-controls" data-nav-layout="row">
-            <button type="button" class="cutscene-ctrl-btn cutscene-ctrl-btn--audio" data-action="cutscene-retry-audio" data-role="fb-audio-prompt" hidden>TOQUE PARA OUVIR</button>
-            <button type="button" class="cutscene-ctrl-btn" data-action="toggle-sound" data-role="fb-sound">SOM: LIGADO</button>
-            <button type="button" class="cutscene-ctrl-btn cutscene-ctrl-btn--skip" data-action="flashback-skip" data-role="fb-skip">PULAR</button>
-          </div>
-        </div>
-        <div class="cutscene-stamp" data-role="fb-stamp" hidden></div>
-        <div class="flashback-title-card" data-role="fb-titlecard" hidden></div>
-        <div class="cutscene-bottom">
-          <div class="cutscene-caption" data-role="fb-caption" aria-live="polite"></div>
-          <div class="cutscene-bottom-actions" data-nav-layout="row">
-            <button type="button" class="screen-btn cutscene-next-btn" data-action="flashback-next" data-role="fb-next">PRÓXIMO</button>
-          </div>
-          <div class="screen-prompt-bar cutscene-prompt-bar" data-role="flashback-prompt" aria-live="polite"></div>
-        </div>
-      </div>`;
+          </div>`);
 
     this.controlsView = new ControlsSettingsView({
       onApply: (next) => {
@@ -948,7 +867,7 @@ export class AppScreens {
     this.segundaDiaryEl = q<HTMLImageElement>(debrief, '[data-role="segunda-diary"]');
     this.diaryRetry = q<HTMLButtonElement>(debrief, '[data-action="diary-retry-audio"]');
     this.segundaDiaryCaptionEl = q<HTMLDivElement>(debrief, '[data-role="segunda-diary-caption"]');
-    this.segundaDiaryCaptionEl.setAttribute('aria-label', SEGUNDA_DIARY.speaker);
+    prepareFrame(this.segundaDiaryEl.parentElement!, SEGUNDA_DIARY, [SEGUNDA_DIARY]);
     this.cutscenePlates = [
       q<HTMLImageElement>(briefing, '[data-role="plate-a"]'),
       q<HTMLImageElement>(briefing, '[data-role="plate-b"]'),
@@ -1057,6 +976,12 @@ export class AppScreens {
         if (event.detail > 0 && pressedWhileDisabled) event.stopPropagation();
       });
     }
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(() => this.checkReadingSpace());
+      for (const element of root.querySelectorAll('.cutscene-stage, .piave-stage, .campaign-strip, .cutscene-topbar, .segunda-diary-panel')) {
+        observer.observe(element);
+      }
+    }
 
     this.briefingCardLaunchBtn.addEventListener('keydown', (event) => {
       if (this.chapter === 'segunda' && event.repeat && (event.code === 'Enter' || event.code === 'Space')) {
@@ -1065,6 +990,12 @@ export class AppScreens {
     });
 
     root.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && this.campaignFrame && !q(this.campaignFrame, '.campaign-reading').hidden) {
+        this.closeReading();
+        event.stopPropagation();
+        event.preventDefault();
+        return;
+      }
       const requirePress = this.active === 'menu' || (this.active === 'debrief' && this.chapter === 'piave');
       if (requirePress && event.repeat && (event.key === 'Enter' || event.code === 'Space')) {
         event.preventDefault();
@@ -1125,7 +1056,7 @@ export class AppScreens {
     });
     root.addEventListener('click', (event) => {
       const target = event.target as HTMLElement | null;
-      if (target?.closest('.cutscene-tactical-key')) return;
+      if (target?.closest('.cutscene-tactical-key, .campaign-reading')) return;
       const btn = target?.closest<HTMLElement>('[data-action]');
       if (btn) {
         event.preventDefault();
@@ -1147,6 +1078,100 @@ export class AppScreens {
     this.piaveChipsHtml = this.cardChipsEl.innerHTML;
     this.piaveRulesHtml = this.cardRulesBodyEl.innerHTML;
     this.applyInputModeUi(DEFAULT_INPUT_MODE_UI);
+  }
+
+  private suspended = false;
+  private manualPause = false;
+
+  get campaignFrame(): HTMLElement | null {
+    if (!this.blastCaptionEl.hidden) return this.blastCaptionEl;
+    if (this.diaryElapsedSec !== null) return this.segundaDiaryEl.parentElement;
+    if (!this.isCutsceneActive()) return null;
+    return this.active === 'flashback' ? this.flashbackCutsceneEl : this.briefingCutsceneEl;
+  }
+
+  get campaignPaused(): boolean { return this.suspended || this.manualPause; }
+
+  suspendCampaign(value: boolean): void {
+    this.suspended = value;
+    if (this.campaignFrame) this.syncCampaignPause();
+  }
+
+  private syncCampaignPause(): void {
+    const frame = this.campaignFrame;
+    if (!frame) return;
+    frame.classList.toggle('campaign-paused', this.campaignPaused);
+    q(frame, '[data-action="campaign-pause"]').textContent = this.manualPause ? 'RETOMAR' : 'PAUSAR';
+    q(frame, '[data-action="campaign-replay"]').hidden = !this.manualPause;
+    this.callbacks.onPauseBriefing?.(this.campaignPaused);
+  }
+
+  toggleCampaignPause(): void {
+    const frame = this.campaignFrame;
+    if (!frame || q(frame, '[data-action="campaign-pause"]').hidden) return;
+    if (this.manualPause) this.closeReading();
+    this.manualPause = !this.manualPause;
+    this.syncCampaignPause();
+  }
+
+  private closeReading(): void {
+    const frame = this.campaignFrame;
+    if (!frame) return;
+    const reading = q(frame, '.campaign-reading');
+    if (reading.hidden) return;
+    reading.hidden = true;
+    const button = q(frame, '[data-action="campaign-read"]');
+    button.setAttribute('aria-expanded', 'false');
+    button.textContent = 'LER';
+    button.focus({ preventScroll: true });
+  }
+
+  private resetPlayback(): void {
+    this.closeReading();
+    if (this.manualPause) {
+      this.manualPause = false;
+      this.syncCampaignPause();
+    }
+  }
+
+  private checkReadingSpace(): void {
+    const frame = this.campaignFrame;
+    if (this.slideAtDecision()) return;
+    if (!frame?.clientHeight || this.campaignPaused || !q(frame, '.campaign-reading').hidden) return;
+    const picture = frame.querySelector<HTMLElement>(this.piave.scene !== null ? '.piave-stage' : '.cutscene-stage');
+    const strip = q(frame, '.campaign-strip');
+    if ((picture && picture.clientHeight < 40) || strip.getBoundingClientRect().bottom > window.innerHeight ||
+        frame.scrollHeight > frame.clientHeight + 1) this.readCampaign();
+  }
+
+  private readCampaign(): void {
+    const frame = this.campaignFrame;
+    if (!frame) return;
+    const reading = q(frame, '.campaign-reading');
+    if (!reading.hidden) return this.closeReading();
+    if (!this.manualPause && !this.slideAtDecision()) this.toggleCampaignPause();
+    const button = q(frame, '[data-action="campaign-read"]');
+    button.setAttribute('aria-expanded', 'true');
+    button.textContent = 'FECHAR';
+    reading.hidden = false;
+    reading.focus({ preventScroll: true });
+  }
+
+  private slideAtDecision(): boolean {
+    return this.active === 'briefing' && this.slideRevealShown;
+  }
+
+  private replayPassage(): void {
+    this.resetPlayback();
+    if (!this.blastCaptionEl.hidden) {
+      this.callbacks.onReplayBlast?.();
+      return;
+    }
+    if (this.active === 'flashback') this.enterFlashbackSlide(this.fbSlideIndex);
+    else if (this.diaryElapsedSec !== null) {
+      this.diaryElapsedSec = null;
+      this.playSegundaDiary(this.epilogue);
+    } else this.enterCutsceneSlide(this.slideIndex, '', this.piave.scene ?? this.slideIndex);
   }
 
   private handleAction(action: string, button: HTMLElement): void {
@@ -1172,8 +1197,14 @@ export class AppScreens {
         run?.();
         break;
       }
-      case 'piave-pause':
-        this.piave.togglePause();
+      case 'campaign-pause':
+        this.toggleCampaignPause();
+        break;
+      case 'campaign-read':
+        this.readCampaign();
+        break;
+      case 'campaign-replay':
+        this.replayPassage();
         break;
       case 'start':
         if (!this.isOpening()) return;
@@ -1229,7 +1260,7 @@ export class AppScreens {
         break;
       case 'launch':
         if (this.active !== 'briefing' || button.matches(':disabled')) return;
-        if (button === this.cutsceneLaunchBtn && this.chapter === 'prologue' && !this.slideRevealShown) return;
+        if (button === this.cutsceneLaunchBtn && (!this.slideRevealShown || this.briefingCutsceneEl.dataset.template !== 'briefing')) return;
         this.callbacks.onStopBriefingAudio?.();
         this.callbacks.onLaunch();
         break;
@@ -1249,10 +1280,14 @@ export class AppScreens {
       case 'flashback-next':
         this.advanceCutscene(true);
         break;
+      case 'diary-skip':
+        this.finishSegundaDiary();
+        break;
       case 'diary-retry-audio':
         if (this.active === 'debrief' && !this.diaryRetry.hidden) {
+          this.resetPlayback();
           this.diaryElapsedSec = null;
-          this.playSegundaDiary();
+          this.playSegundaDiary(false);
         }
         break;
       case 'cutscene-retry-audio':
@@ -1495,6 +1530,7 @@ export class AppScreens {
   }
 
   skipCutscene(): boolean {
+    this.resetPlayback();
     if (this.active === 'flashback') {
       this.finishFlashback();
       return true;
@@ -1519,11 +1555,12 @@ export class AppScreens {
   }
 
   private showBriefingCard(mapFailed = false): void {
+    this.resetPlayback();
     this.callbacks.onStopBriefingAudio?.();
     this.piave.cancel();
     this.briefingMode = 'card';
     if (this.chapter === 'prologue') {
-      this.cutsceneCaptionEl.textContent = '';
+      renderCaption(this.cutsceneCaptionEl, null, '');
       this.briefingCutsceneEl.dataset.target = '';
       const plate = this.cutscenePlates[this.activePlateSlot];
       plate.onload = plate.onerror = null;
@@ -1563,6 +1600,7 @@ export class AppScreens {
   }
 
   advanceCutscene(allowLaunchOnLast = true): boolean {
+    if (this.campaignPaused || this.campaignFrame?.querySelector('.campaign-reading:not([hidden])')) return true;
     if (this.active === 'flashback') {
       this.advanceFlashback();
       return true;
@@ -1575,6 +1613,7 @@ export class AppScreens {
       this.enterCutsceneSlide(this.slideIndex + 1);
       return true;
     }
+    if (this.briefingCutsceneEl.dataset.template !== 'briefing') return this.skipCutscene();
     if (this.chapter === 'piave' && !this.slideRevealShown) return this.skipCutscene();
     if (this.chapter === 'segunda') {
       this.showBriefingCard();
@@ -1585,7 +1624,7 @@ export class AppScreens {
       this.revealFinalSlideCallout();
       return true;
     }
-    if (allowLaunchOnLast && !this.cutsceneLaunchBtn.disabled) {
+    if (allowLaunchOnLast && !this.cutsceneLaunchBtn.disabled && this.briefingCutsceneEl.dataset.template === 'briefing') {
       this.callbacks.onStopBriefingAudio?.();
       this.callbacks.onLaunch();
       return true;
@@ -1593,7 +1632,6 @@ export class AppScreens {
     return false;
   }
 
-  /** Flashback navigation: manual next or auto-advance; last slide exits to Suffolk briefing. */
   advanceFlashback(): void {
     if (this.active !== 'flashback' || this.fbCompleted) return;
     const lastIdx = this.flashbackSlides.length - 1;
@@ -1607,14 +1645,22 @@ export class AppScreens {
   private finishFlashback(): void {
     if (this.fbCompleted) return;
     this.fbCompleted = true;
-    this.flashbackCaptionEl.textContent = '';
+    renderCaption(this.flashbackCaptionEl, null, '');
     this.fbEndTailSec = null;
     this.callbacks.onStopBriefingAudio?.();
     this.clearGamepadFocusClass();
-    this.callbacks.onFlashbackComplete?.();
+    if (this.chapter === 'suffolk') {
+      this.show('suffolk_debrief');
+      this.lastKey = '';
+    } else if (this.epilogue) {
+      this.show('debrief');
+      this.lastKey = '';
+      this.diaryRetry.focus({ preventScroll: true });
+    } else this.callbacks.onFlashbackComplete?.();
   }
 
   tickBriefing(dtSec: number): void {
+    if (this.campaignPaused) return;
     if (this.piave.scene !== null) {
       if (!this.slideRevealShown && this.piave.tick(Math.max(0, dtSec))) {
         if (this.piave.scene === BRIEFING_SLIDES.length - 1) this.revealFinalSlideCallout();
@@ -1625,12 +1671,12 @@ export class AppScreens {
     if (this.diaryElapsedSec !== null) {
       const audioTime = this.callbacks.onGetBriefingAudioTime?.();
       if (audioTime === 'pending') {
-        this.segundaDiaryCaptionEl.textContent = '';
+        renderCaption(this.segundaDiaryCaptionEl, null, '');
         return;
       }
       this.diaryElapsedSec = audioTime ?? (this.diaryElapsedSec + Math.max(0, dtSec));
-      if (audioTime == null && this.diaryElapsedSec >= SEGUNDA_DIARY.durationSec && this.diaryRetry.hidden) {
-        this.stopSegundaDiary();
+      if (audioTime == null && this.diaryElapsedSec >= SEGUNDA_DIARY.durationSec && (this.epilogue || this.diaryRetry.hidden)) {
+        this.finishSegundaDiary();
       } else this.updateSegundaDiaryCaption();
       return;
     }
@@ -1642,6 +1688,14 @@ export class AppScreens {
     const slide = this.cutsceneSlides[this.slideIndex];
     if (!slide) return;
 
+    if (!this.waitingForPlate && slide.tacticalKey && this.slideElapsedSec >= 2) {
+      const loading = q(this.briefingCutsceneEl, '.chapter-loading');
+      if (!loading.hidden) {
+        loading.hidden = true;
+        this.cutscenePlates[this.activePlateSlot].onload = null;
+        this.briefingCutsceneEl.classList.add('chart-missing');
+      }
+    }
     if (this.waitingForPlate) {
       this.slideElapsedSec += Math.max(0, dtSec);
       if (this.slideElapsedSec >= 15) this.showBriefingCard(true);
@@ -1653,8 +1707,9 @@ export class AppScreens {
       this.briefingCutsceneEl.classList.remove('is-final-reveal');
       this.cutsceneLaunchBtn.hidden = this.cutscenePauseHintEl.hidden = true;
     }
+    this.briefingCutsceneEl.classList.toggle('media-pending', audioTime === 'pending');
     if (audioTime === 'pending') {
-      this.lastCaptionText = this.cutsceneCaptionEl.textContent = '';
+      this.lastCaptionText = renderCaption(this.cutsceneCaptionEl, null, '');
       return;
     }
     if (audioTime !== null) {
@@ -1663,16 +1718,19 @@ export class AppScreens {
       this.slideElapsedSec += Math.max(0, dtSec);
     }
 
-    if (slide.id === 'suffolk_brief_01' && !this.handCuePassed && this.slideElapsedSec >= slide.captions[2]!.startSec) {
+    if (slide.id === 'suffolk_brief_01' && !this.handCuePassed && this.slideElapsedSec >= slide.captions[0]!.startSec) {
       this.handCuePassed = true;
       const master = this.cutscenePlates[this.activePlateSlot];
       this.suffolkHand.hidden = !master.naturalWidth || !this.suffolkHand.complete || !this.suffolkHand.naturalWidth ||
         window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     }
+    syncPicture(this.cutscenePlates[this.activePlateSlot], slide, this.slideElapsedSec);
+    syncTacticalKey(this.briefingCutsceneEl, slide, this.slideElapsedSec);
     const caption = getCaptionAtTime(slide, this.slideElapsedSec);
     if (caption !== this.lastCaptionText) {
+      if (caption) this.callbacks.onVoiceCue?.();
       this.lastCaptionText = caption;
-      this.cutsceneCaptionEl.textContent = caption;
+      renderCaption(this.cutsceneCaptionEl, slide.speaker, caption);
     }
 
     if (slide.image === SUZZARA_MAP.image) {
@@ -1689,10 +1747,12 @@ export class AppScreens {
       return;
     }
 
-    const lastLaunchSlide = this.chapter !== 'segunda' && this.slideIndex === this.cutsceneSlides.length - 1;
+    const lastLaunchSlide = slide.template === 'briefing' && this.chapter !== 'segunda' && this.slideIndex === this.cutsceneSlides.length - 1;
     if (lastLaunchSlide && !this.slideRevealShown) {
       const lastCapStart = slide.captions[slide.captions.length - 1]?.startSec ?? slide.durationSec;
-      if (this.slideElapsedSec >= lastCapStart || this.slideAudioFinished) {
+      if (this.slideAudioFinished || (this.chapter === 'suffolk'
+        ? audioTime === null && this.slideElapsedSec >= slide.durationSec
+        : this.slideElapsedSec >= lastCapStart)) {
         this.revealFinalSlideCallout();
       }
     }
@@ -1708,13 +1768,18 @@ export class AppScreens {
       return;
     }
 
-    if (!this.slideAudioFinished && this.slideElapsedSec >= slide.durationSec + (slide.id === 'intro_01' ? 0 : CUTSCENE_TAIL_SEC)) {
+    if (!this.slideAudioFinished && audioTime === null && this.slideElapsedSec >= slide.durationSec + this.briefingTail(slide)) {
       if (!lastLaunchSlide) {
         this.advanceCutscene(false);
       } else if (!this.slideRevealShown) {
         this.revealFinalSlideCallout();
       }
     }
+  }
+
+  private briefingTail(slide: BriefingSlide): number {
+    if (this.chapter === 'suffolk') return SUFFOLK_JOIN_SEC;
+    return slide.id === 'intro_01' ? 0 : CUTSCENE_TAIL_SEC;
   }
 
   private preloadBriefingImages(): void {
@@ -1730,9 +1795,10 @@ export class AppScreens {
     if (this.fbCompleted) return;
     const slide = this.flashbackSlides[this.fbSlideIndex];
     if (!slide) return;
-    const audioTime = this.callbacks.onGetBriefingAudioTime?.() ?? null;
+    const audioTime = slide.audio ? this.callbacks.onGetBriefingAudioTime?.() ?? null : null;
+    this.flashbackCutsceneEl.classList.toggle('media-pending', audioTime === 'pending');
     if (audioTime === 'pending') {
-      this.fbLastCaption = this.flashbackCaptionEl.textContent = '';
+      this.fbLastCaption = renderCaption(this.flashbackCaptionEl, null, '');
       return;
     }
     if (audioTime !== null) {
@@ -1740,6 +1806,19 @@ export class AppScreens {
     } else {
       this.fbElapsedSec += Math.max(0, dtSec);
     }
+    syncPicture(this.flashbackPlates[this.fbActivePlateSlot], slide, this.fbElapsedSec);
+    if (slide.id === 'flashback_05_northbound') {
+      const arrived = this.fbElapsedSec >= slide.captions[1]!.startSec;
+      if (arrived === this.flashbackTitleCardEl.hidden) {
+        const plate = this.flashbackPlates[this.fbActivePlateSlot];
+        plate.src = resolvePublicUrl(arrived ? SUFFOLK_REFLECTION.image : slide.image);
+        plate.alt = arrived ? SUFFOLK_REFLECTION.titleCard! : slide.captions[0]!.text;
+        this.flashbackTitleCardEl.textContent = SUFFOLK_REFLECTION.titleCard;
+        this.flashbackTitleCardEl.hidden = !arrived;
+        updateTacticalKey(this.flashbackCutsceneEl, arrived ? undefined : slide.tacticalKey);
+      }
+    }
+    syncTacticalKey(this.flashbackCutsceneEl, slide, this.fbElapsedSec);
     const caption = getCaptionAtTime(slide, this.fbElapsedSec);
     if (caption !== this.fbLastCaption) {
       if (slide.id === 'flashback_01_blast') {
@@ -1751,14 +1830,13 @@ export class AppScreens {
           plate.src = src;
           plate.alt = horizon ? 'O horizonte reaparece além do arco da cabine.' : 'Clarão na cabine.';
         }
-        this.flashbackCutsceneEl.classList.toggle('is-inspection', this.fbElapsedSec >= slide.captions[7]!.startSec);
-      } else if (slide.id === 'flashback_02_roots_inah') {
-        const portrait = this.fbElapsedSec >= slide.captions[2]!.startSec;
-        this.flashbackStampEl.textContent = portrait ? 'Maria Inah · 12 de janeiro de 1941' : slide.stamp;
-        this.flashbackBadgeLabelEl.textContent = portrait ? 'MARIA INAH' : slide.emblem.label;
+      } else if (slide.id === 'flashback_03_realengo') {
+        this.flashbackStampEl.textContent = this.fbElapsedSec >= slide.captions[1]!.startSec
+          ? 'Escola Militar de Aviação · 1939–1940' : slide.stamp;
       }
+      if (caption) this.callbacks.onVoiceCue?.();
       this.fbLastCaption = caption;
-      this.flashbackCaptionEl.textContent = caption;
+      renderCaption(this.flashbackCaptionEl, slide.audio ? slide.speaker : null, caption);
     }
     const isLast = this.fbSlideIndex === this.flashbackSlides.length - 1;
     if (this.fbEndTailSec !== null) {
@@ -1770,7 +1848,8 @@ export class AppScreens {
       }
       return;
     }
-    if (!this.fbAudioFinished && this.fbElapsedSec >= slide.durationSec + CUTSCENE_TAIL_SEC) {
+    const tail = this.epilogue ? CUTSCENE_TAIL_SEC : slide === SUFFOLK_REFLECTION ? 0 : SUFFOLK_JOIN_SEC;
+    if (!this.fbAudioFinished && audioTime === null && this.fbElapsedSec >= slide.durationSec + tail) {
       if (!isLast) this.enterFlashbackSlide(this.fbSlideIndex + 1);
       else this.finishFlashback();
     }
@@ -1779,8 +1858,8 @@ export class AppScreens {
   private preloadFlashbackImages(): void {
     if (typeof Image === 'undefined') return;
     const images = this.flashbackSlides.map(slide => slide.image);
-    images.push(SUZZARA_HORIZON);
-    if (!this.replay) images.push(getBriefingSlides('suffolk')[0]!.image);
+    if (this.flashbackSlides === FLASHBACK_SLIDES) images.push(SUZZARA_HORIZON, SUFFOLK_REFLECTION.image);
+    if (this.flashbackSlides === FLASHBACK_SLIDES && !this.replay) images.push(getBriefingSlides('suffolk')[0]!.image);
     for (const image of images) {
       const img = new Image();
       img.src = resolvePublicUrl(image);
@@ -1791,7 +1870,7 @@ export class AppScreens {
     const slide: FlashbackSlide | undefined = this.flashbackSlides[index];
     if (!slide) return;
     if (index === 0) this.preloadFlashbackImages();
-    this.flashbackCutsceneEl.classList.remove('is-horizon', 'is-inspection');
+    this.flashbackCutsceneEl.classList.remove('is-horizon');
     this.fbSlideIndex = index;
     this.fbElapsedSec = 0;
     this.fbEndTailSec = null;
@@ -1799,10 +1878,13 @@ export class AppScreens {
     this.fbLastCaption = '';
     if (this.active !== 'flashback') return;
 
+    prepareFrame(this.flashbackCutsceneEl, slide, this.flashbackSlides);
+    prepareVideo(this.flashbackCutsceneEl, slide, resolvePublicUrl);
     this.flashbackCutsceneEl.dataset.slide = String(index);
-    this.flashbackCaptionEl.setAttribute('aria-label', slide.speaker);
-    q(this.flashbackCutsceneEl, '.diary-credit').hidden = index !== 0;
-    updateTacticalKey(this.flashbackCutsceneEl, slide.id);
+    this.flashbackCutsceneEl.dataset.slideId = slide.id;
+    this.flashbackCutsceneEl.classList.remove('media-pending');
+    q(this.flashbackCutsceneEl, '.diary-credit').hidden = slide !== FLASHBACK_SLIDES[0];
+    updateTacticalKey(this.flashbackCutsceneEl, slide.tacticalKey);
     this.flashbackAudioPromptBtn.hidden = true;
     this.clearGamepadFocusClass();
 
@@ -1810,16 +1892,9 @@ export class AppScreens {
     const prevImg = this.flashbackPlates[this.fbActivePlateSlot];
     const nextImg = this.flashbackPlates[nextSlot];
     this.fbActivePlateSlot = nextSlot;
-    const kb = slide.kenBurns;
-    nextImg.style.setProperty('--kb-from-scale', String(kb.from.scale));
-    nextImg.style.setProperty('--kb-from-x', `${kb.from.translateXPct}%`);
-    nextImg.style.setProperty('--kb-from-y', `${kb.from.translateYPct}%`);
-    nextImg.style.setProperty('--kb-to-scale', String(kb.to.scale));
-    nextImg.style.setProperty('--kb-to-x', `${kb.to.translateXPct}%`);
-    nextImg.style.setProperty('--kb-to-y', `${kb.to.translateYPct}%`);
-    nextImg.style.setProperty('--kb-dur', `${slide.durationSec.toFixed(2)}s`);
+    preparePlate(nextImg, slide);
     nextImg.src = resolvePublicUrl(slide.image);
-    nextImg.alt = slide.captions[0]?.text ?? '';
+    nextImg.alt = slide.imageAlt ?? '';
     nextImg.classList.remove('is-animating');
     void nextImg.offsetWidth;
     nextImg.classList.add('is-active', 'is-animating');
@@ -1865,9 +1940,14 @@ export class AppScreens {
     this.flashbackNextBtn.textContent = isLast ? 'CONTINUAR' : 'PRÓXIMO';
     this.focusElement(this.flashbackNextBtn);
 
-    const initialCaption = getCaptionAtTime(slide, 0);
-    this.fbLastCaption = initialCaption;
-    this.flashbackCaptionEl.textContent = initialCaption;
+    renderCaption(this.flashbackCaptionEl, null, '');
+    const nextAudio = this.flashbackSlides[index + 1]?.audio ?? (this.flashbackSlides === FLASHBACK_SLIDES && !this.replay ? getBriefingSlides('suffolk')[0]!.audio : '');
+    if (!slide.audio) {
+      this.callbacks.onStopBriefingAudio?.();
+      if (nextAudio) this.callbacks.onPreloadBriefingAudio?.(resolvePublicUrl(nextAudio));
+      this.fbLastCaption = renderCaption(this.flashbackCaptionEl, null, getCaptionAtTime(slide, 0));
+      return;
+    }
 
     this.callbacks.onPlayBriefingAudio?.(
       resolvePublicUrl(slide.audio),
@@ -1876,9 +1956,10 @@ export class AppScreens {
         this.fbAudioFinished = true;
         if (slide.clearCaptionOnEnd) {
           this.fbElapsedSec = slide.durationSec;
-          this.fbLastCaption = this.flashbackCaptionEl.textContent = '';
+          this.fbLastCaption = renderCaption(this.flashbackCaptionEl, null, '');
         }
-        this.fbEndTailSec = CUTSCENE_TAIL_SEC;
+        if (slide === SUFFOLK_REFLECTION) this.finishFlashback();
+        else this.fbEndTailSec = this.epilogue ? CUTSCENE_TAIL_SEC : SUFFOLK_JOIN_SEC;
       },
       () => {
         if (this.active !== 'flashback' || this.fbSlideIndex !== index) return;
@@ -1889,7 +1970,9 @@ export class AppScreens {
         this.flashbackAudioPromptBtn.hidden = true;
       },
     );
-    const nextAudio = this.flashbackSlides[index + 1]?.audio ?? (!this.replay ? getBriefingSlides('suffolk')[0]!.audio : '');
+    if (this.callbacks.onGetBriefingAudioTime?.() !== 'pending') {
+      this.fbLastCaption = renderCaption(this.flashbackCaptionEl, slide.speaker, getCaptionAtTime(slide, 0));
+    }
     if (nextAudio) this.callbacks.onPreloadBriefingAudio?.(resolvePublicUrl(nextAudio));
   }
 
@@ -1898,6 +1981,7 @@ export class AppScreens {
     if (!slide) return;
     if (this.chapter !== 'piave') this.preloadBriefingImages();
 
+    this.resetPlayback();
     this.briefingMode = 'cutscene';
     this.slideIndex = index;
     this.slideElapsedSec = 0;
@@ -1912,6 +1996,8 @@ export class AppScreens {
     this.briefingCutsceneEl.classList.remove('is-final-reveal');
     this.briefingCutsceneEl.dataset.slide = String(index);
     this.briefingCutsceneEl.dataset.slideId = slide.id;
+    this.briefingCutsceneEl.classList.remove('media-pending', 'chart-missing');
+    q(this.briefingCutsceneEl, '.cutscene-art .chart-fallback').textContent = slide.imageAlt ?? '';
     this.cutsceneEyebrowEl.textContent = slide.id.startsWith('intro_') ? 'PRÓLOGO · ROBERTO PESSOA RAMOS'
       : slide.image === SUZZARA_MAP.image ? 'SUZZARA · 54ª MISSÃO' : CHAPTER_EYEBROW[this.chapter];
     const target = slide.image === SUZZARA_MAP.image
@@ -1922,7 +2008,7 @@ export class AppScreens {
     if (slide.id === 'suffolk_brief_01' && !this.suffolkHand.src) {
       this.suffolkHand.src = resolvePublicUrl('/briefing/suffolk/briefing-release.webp');
     }
-    updateTacticalKey(this.briefingCutsceneEl, slide.id);
+    updateTacticalKey(this.briefingCutsceneEl, slide.tacticalKey);
     this.cutsceneAudioPromptBtn.hidden = true;
     this.clearGamepadFocusClass();
 
@@ -1941,7 +2027,11 @@ export class AppScreens {
     }
     const piave = this.chapter === 'piave';
     q(this.briefingCutsceneEl, '[data-role="mission-replay-back"]').hidden = !this.replay || scene === 'return';
-    q(this.briefingCutsceneEl, '[data-action="piave-pause"]').hidden = !piave;
+    if (!piave) {
+      prepareFrame(this.briefingCutsceneEl, slide, this.cutsceneSlides);
+      prepareVideo(this.briefingCutsceneEl, slide, resolvePublicUrl);
+    }
+    q(this.briefingCutsceneEl, '[data-action="campaign-pause"]').hidden = false;
     if (piave) {
       q(this.briefingCutsceneEl, '.chapter-loading').hidden = true;
       this.piave.start(scene, apron);
@@ -1954,18 +2044,12 @@ export class AppScreens {
       const nextImg = this.cutscenePlates[nextSlot];
       this.activePlateSlot = nextSlot;
 
-      const kb = slide.kenBurns;
-      nextImg.style.setProperty('--kb-from-scale', String(kb.from.scale));
-      nextImg.style.setProperty('--kb-from-x', `${kb.from.translateXPct}%`);
-      nextImg.style.setProperty('--kb-from-y', `${kb.from.translateYPct}%`);
-      nextImg.style.setProperty('--kb-to-scale', String(kb.to.scale));
-      nextImg.style.setProperty('--kb-to-x', `${kb.to.translateXPct}%`);
-      nextImg.style.setProperty('--kb-to-y', `${kb.to.translateYPct}%`);
-      nextImg.style.setProperty('--kb-dur', `${slide.durationSec.toFixed(2)}s`);
+      preparePlate(nextImg, slide);
       const loading = q(this.briefingCutsceneEl, '.chapter-loading');
       loading.style.background = apron ? `#0d1115 url("${apron}") center / cover` : '';
       loading.classList.toggle('is-apron', !!apron);
-      loading.hidden = index !== 0 && !target;
+      const chart = !!slide.tacticalKey;
+      loading.hidden = index !== 0 && !chart;
       delete nextImg.dataset.ready;
       this.waitingForPlate = opening || !!target;
       const settle = async (event: Event | string) => {
@@ -1977,7 +2061,10 @@ export class AppScreens {
             this.active !== 'briefing' || this.briefingMode !== 'cutscene' || this.cutsceneSlides[this.slideIndex] !== slide) return;
         nextImg.onload = nextImg.onerror = null;
         loading.hidden = true;
-        if (!this.waitingForPlate) return;
+        if (!this.waitingForPlate) {
+          if (failed && chart) this.briefingCutsceneEl.classList.add('chart-missing');
+          return;
+        }
         this.waitingForPlate = false;
         if (failed) {
           this.showBriefingCard(true);
@@ -1989,12 +2076,12 @@ export class AppScreens {
         this.briefingCutsceneEl.dataset.target = target;
         this.playCutsceneAudio(slide);
         if (this.callbacks.onGetBriefingAudioTime?.() !== 'pending') {
-          this.lastCaptionText = this.cutsceneCaptionEl.textContent = getCaptionAtTime(slide, 0);
+          this.lastCaptionText = renderCaption(this.cutsceneCaptionEl, slide.speaker, getCaptionAtTime(slide, 0));
         }
       };
       nextImg.onload = nextImg.onerror = settle;
       nextImg.src = resolvePublicUrl(slide.image);
-      nextImg.alt = slide.imageAlt ?? slide.captions[0]?.text ?? '';
+      nextImg.alt = slide.imageAlt ?? '';
       nextImg.removeAttribute('aria-hidden');
       prevImg.setAttribute('aria-hidden', 'true');
       nextImg.classList.remove('is-animating');
@@ -2012,9 +2099,13 @@ export class AppScreens {
 
     const isLast = index === this.cutsceneSlides.length - 1;
     const segunda = this.chapter === 'segunda';
-    const lastLaunchSlide = isLast && !segunda;
-    if (slide.stamp && !lastLaunchSlide) {
-      this.cutsceneStampEl.textContent = slide.stamp;
+    const lastLaunchSlide = slide.template === 'briefing' && isLast && !segunda;
+    const stamp = !piave ? slide.stamp
+      : scene === 'return' ? 'Lembrança inspirada no diário · Ponte perto de Mantova, 29 de novembro de 1944'
+      : typeof scene === 'number' ? 'Piave, novembro de 1944'
+      : 'Itália, 12 de novembro de 1944 · Reconhecimento armado · Diário de Ramos · adaptação';
+    if (stamp && (piave || !lastLaunchSlide)) {
+      this.cutsceneStampEl.textContent = stamp;
       this.cutsceneStampEl.classList.remove('cutscene-stamp--hero');
       this.cutsceneStampEl.hidden = false;
     } else {
@@ -2022,9 +2113,9 @@ export class AppScreens {
       this.cutsceneStampEl.classList.remove('cutscene-stamp--hero');
     }
 
-    this.cutsceneNextBtn.hidden = lastLaunchSlide || (piave && typeof scene !== 'number');
+    this.cutsceneNextBtn.hidden = lastLaunchSlide;
     this.cutsceneNextBtn.textContent = segunda && isLast ? 'CONTINUAR' : 'PRÓXIMO';
-    this.cutsceneLaunchBtn.hidden = !lastLaunchSlide || this.chapter === 'prologue' || piave;
+    this.cutsceneLaunchBtn.hidden = true;
     this.cutscenePauseHintEl.hidden = this.cutsceneLaunchBtn.hidden;
     const primarySlideBtn = !this.cutsceneNextBtn.hidden
       ? this.cutsceneNextBtn
@@ -2034,11 +2125,7 @@ export class AppScreens {
     this.focusElement(primarySlideBtn);
 
     if (piave) return;
-    const initialCaption = this.waitingForPlate ? '' : getCaptionAtTime(slide, 0);
-    this.lastCaptionText = initialCaption;
-    this.cutsceneCaptionEl.textContent = initialCaption;
-    if (slide.speaker) this.cutsceneCaptionEl.setAttribute('aria-label', slide.speaker);
-    else this.cutsceneCaptionEl.removeAttribute('aria-label');
+    renderCaption(this.cutsceneCaptionEl, null, '');
 
     if (index === 0 && !segunda) {
       this.callbacks.onBriefingSlideChime?.();
@@ -2048,11 +2135,14 @@ export class AppScreens {
       return;
     }
     this.playCutsceneAudio(slide);
+    if (this.callbacks.onGetBriefingAudioTime?.() !== 'pending') {
+      this.lastCaptionText = renderCaption(this.cutsceneCaptionEl, slide.speaker, getCaptionAtTime(slide, 0));
+    }
   }
 
   private playCutsceneAudio(slide: BriefingSlide): void {
     const index = this.slideIndex;
-    const lastLaunchSlide = index === this.cutsceneSlides.length - 1 && this.chapter !== 'segunda';
+    const lastLaunchSlide = slide.template === 'briefing' && index === this.cutsceneSlides.length - 1 && this.chapter !== 'segunda';
     if (!slide.audio) {
       this.callbacks.onStopBriefingAudio?.();
       return;
@@ -2064,12 +2154,12 @@ export class AppScreens {
         this.slideAudioFinished = true;
         if (slide.clearCaptionOnEnd || slide.image === SUZZARA_MAP.image) {
           this.slideElapsedSec = slide.durationSec;
-          this.lastCaptionText = this.cutsceneCaptionEl.textContent = getCaptionAtTime(slide, slide.durationSec);
+          this.lastCaptionText = renderCaption(this.cutsceneCaptionEl, slide.speaker, getCaptionAtTime(slide, slide.durationSec));
         }
         if (lastLaunchSlide) {
           this.revealFinalSlideCallout();
         } else if (slide.image !== SUZZARA_MAP.image) {
-          this.slideEndTailSec = slide.id === 'intro_01' ? 0 : CUTSCENE_TAIL_SEC;
+          this.slideEndTailSec = this.briefingTail(slide);
         }
       },
       () => {
@@ -2087,8 +2177,9 @@ export class AppScreens {
 
   private revealFinalSlideCallout(): void {
     const slide = this.cutsceneSlides[this.cutsceneSlides.length - 1]!;
+    if (this.briefingCutsceneEl.dataset.template !== 'briefing') return;
     this.slideRevealShown = true;
-    q(this.briefingCutsceneEl, '[data-action="piave-pause"]').hidden = true;
+    q(this.briefingCutsceneEl, '[data-action="campaign-pause"]').hidden = true;
     this.briefingCutsceneEl.classList.add('is-final-reveal');
     if (slide.stamp && this.chapter !== 'piave') {
       this.cutsceneStampEl.textContent = slide.stamp;
@@ -2122,7 +2213,7 @@ export class AppScreens {
     if (segunda) this.segundaMapEl.src = resolvePublicUrl(SEGUNDA_MAP.image);
     this.cutsceneEyebrowEl.textContent = CHAPTER_EYEBROW[chapter];
     q<HTMLElement>(this.screens.debrief, '[data-role="debrief-eyebrow"]').textContent =
-      chapter === 'segunda' ? CHAPTER_EYEBROW.segunda : 'DEBRIEFING OPERACIONAL · MISSÃO 01';
+      chapter === 'segunda' ? CHAPTER_EYEBROW.segunda : 'DEBRIEFING OPERACIONAL · PIAVE';
     this.cutsceneLaunchBtn.textContent =
       segunda || chapter === 'prologue' ? 'INICIAR VOO' : 'DECOLAR';
     q<HTMLButtonElement>(this.briefingCardEl, '[data-action="replay-briefing"]').hidden = this.cutsceneSlides.length === 0;
@@ -2273,6 +2364,7 @@ export class AppScreens {
       return !this.flashbackNextBtn.hidden ? this.flashbackNextBtn : q<HTMLElement>(this.flashbackCutsceneEl, '[data-action="flashback-skip"]');
     }
     if (this.active === 'debrief') {
+      if (this.diaryElapsedSec !== null) return q(this.segundaDiaryEl.parentElement!, '[data-action="campaign-pause"]');
       const piaveCont = this.debriefActionsEl.querySelector<HTMLElement>('[data-action="piave-continue"]:not(:disabled)');
       if (piaveCont && piaveCont.closest('[hidden]') === null) return piaveCont;
       const retry = this.debriefActionsEl.querySelector<HTMLElement>('[data-action="retry"]:not(:disabled)');
@@ -2297,6 +2389,7 @@ export class AppScreens {
   show(screen: ScreenName | null, piaveScene: PiaveScene = 0): void {
     if (this.active === screen) return;
     this.segundaWaitSince = null;
+    this.resetPlayback();
     const prev = this.active;
     const leavingSettings = prev === 'settings' && screen !== 'settings';
     if (this.isConfirmDialogOpen()) this.closeConfirmDialog(false);
@@ -2318,6 +2411,7 @@ export class AppScreens {
       this.screens.briefing.classList.remove('is-cutscene');
     }
     if (prev === 'flashback' && screen !== 'flashback') {
+      this.epilogue = false;
       this.callbacks.onStopBriefingAudio?.();
       this.fbEndTailSec = null;
     }
@@ -2346,7 +2440,7 @@ export class AppScreens {
         this.focusElement(q<HTMLButtonElement>(pause, '[data-action="resume"]'), false);
       }
     } else if (screen === 'briefing') {
-      const apron = prev === 'flashback' && this.flashbackSlides[this.fbSlideIndex]?.id === 'flashback_06_suffolk';
+      const apron = prev === 'flashback' && !this.flashbackTitleCardEl.hidden;
       if (this.cutsceneSlides.length) {
         const previous = prev === 'suffolk_debrief' ? q<HTMLImageElement>(this.screens.suffolk_debrief, '.suffolk-pencil').src
           : apron ? this.flashbackPlates[this.fbActivePlateSlot].src : '';
@@ -2355,8 +2449,8 @@ export class AppScreens {
         this.skipCutscene();
       }
     } else if (screen === 'flashback') {
-      this.flashbackSlides = this.replay && !this.callbacks.getSelectableChapters?.().includes('suffolk')
-        ? FLASHBACK_SLIDES.slice(0, -1) : FLASHBACK_SLIDES;
+      this.flashbackSlides = this.epilogue ? MARCH_EPILOGUE
+        : this.chapter === 'suffolk' ? [SUFFOLK_REFLECTION] : FLASHBACK_SLIDES;
       this.fbCompleted = false;
       this.fbSlideIndex = 0;
       const dotsWrap = this.flashbackDotsWrap;
@@ -2395,10 +2489,12 @@ export class AppScreens {
         (b) => b.closest('[hidden]') === null && !b.matches(':disabled'),
       );
     }
-    if (!this.active) return [];
-    const node = this.screens[this.active];
+    const node = this.active ? this.screens[this.active] : this.campaignFrame;
+    if (!node) return [];
+    const reading = this.campaignFrame?.querySelector('.campaign-reading:not([hidden])');
+    const scope = reading ? this.campaignFrame!.querySelector('.cutscene-controls')! : node;
     const selector = 'button[data-action], [data-pause-focus], summary, [data-usb-connect]';
-    const list = Array.from(node.querySelectorAll<HTMLElement>(selector));
+    const list = Array.from(scope.querySelectorAll<HTMLElement>(selector));
     return list.filter((item) => item.closest('[hidden]') === null && !item.matches(':disabled'));
   }
 
@@ -2461,6 +2557,11 @@ export class AppScreens {
       return;
     }
 
+    const reading = this.campaignFrame?.querySelector<HTMLElement>('.campaign-reading:not([hidden])');
+    if (reading && document.activeElement === reading) {
+      reading.scrollTop += deltaY * reading.clientHeight * 0.75;
+      return;
+    }
     if (this.isCutsceneActive()) {
       const container = this.active === 'flashback' ? this.flashbackCutsceneEl : this.briefingCutsceneEl;
       const retry = this.active === 'flashback' ? this.flashbackAudioPromptBtn : this.cutsceneAudioPromptBtn;
@@ -2639,6 +2740,14 @@ export class AppScreens {
       this.controlsView.discardAndClose();
       return true;
     }
+    if (this.campaignFrame && !q(this.campaignFrame, '.campaign-reading').hidden) {
+      this.closeReading();
+      return true;
+    }
+    if (this.diaryElapsedSec !== null) {
+      this.finishSegundaDiary();
+      return true;
+    }
     if (this.active === 'missions') {
       this.closeMissions();
       return true;
@@ -2789,13 +2898,18 @@ export class AppScreens {
       this.applyChapterView(chapter);
       this.chapterViewApplied = true;
     }
-    const flashback = extras.flashbackActive === true;
-    const caption = !flashback && screen === 'mission' && !state.mission.paused && extras.blastCue
-      ? extras.blastCue === 'hit' ? `${blast.speaker}: ${blast.text}` : '[Estalo de metal]'
-      : '';
-    if (this.blastCaptionEl.textContent !== caption) {
-      this.blastCaptionEl.textContent = caption;
-      this.blastCaptionEl.hidden = !caption;
+    const flashback = extras.flashbackActive === true ||
+      (this.active === 'flashback' && chapter === 'suffolk' && screen === 'debrief') ||
+      (this.epilogue && this.active === 'flashback' && chapter === 'segunda' && screen === 'debrief');
+    const cue = !flashback && screen === 'mission' && !state.mission.paused ? extras.blastCue : undefined;
+    if (cue || !this.blastCaptionEl.hidden) {
+      const impact = cue && cue !== 'pending' ? BLAST_PASSAGES[cue] : null;
+      if (!cue) {
+        this.resetPlayback();
+        this.clearGamepadFocusClass();
+      }
+      this.blastCaptionEl.hidden = !cue;
+      renderCaption(q(this.blastCaptionEl, '[data-role="blast-text"]'), impact?.speaker ?? null, impact?.captions[0].text ?? '');
     }
     const closing = chapter === 'piave' && screen === 'debrief' && summary?.outcome === 'debrief' &&
       !state.player.isDead && (extras.piaveReturn || this.piave.scene === 'return');
@@ -2894,6 +3008,11 @@ export class AppScreens {
           : baseKey;
     if (key === this.lastKey && this.active === name) return;
     this.lastKey = key;
+    if (name === 'debrief' && chapter === 'segunda') {
+      const sound = q(this.segundaDiaryEl.parentElement!, '[data-action="toggle-sound"]');
+      sound.textContent = muted ? 'SOM: MUDO' : 'SOM: LIGADO';
+      sound.setAttribute('aria-pressed', String(muted));
+    }
     if (name === 'menu') this.updateMenu(state, modeUi);
     else if (name === 'briefing') {
       this.updateBriefing(state, muted);
@@ -2914,7 +3033,10 @@ export class AppScreens {
         ? `${bindings.tokens.launchWeaponsHint}.`
         : '';
       const pauseHint = `Pausa para ver objetivos e controles (${pauseKey}).`;
-      const instruction = chapter === 'piave' ? 'Destrua 2 dos 3 pilares e volte à pista.' : '';
+      const { deathsPerPilot, pilotsTotal } = MISSION_RULES.failure;
+      const instruction = chapter === 'piave'
+        ? `Destrua 2 dos 3 pilares e volte à pista. Pilotos: ${state.mission.pilotsRemaining}/${pilotsTotal}. Quedas neste checkpoint: ${state.mission.deathsAtCheckpoint}/${deathsPerPilot}.`
+        : '';
       const baseCutsceneHint = instruction ? `${instruction} Pausa (${pauseKey}).` : pauseHint;
       this.briefingPauseHintEl.textContent = [weaponsHint, instruction, pauseHint].filter(Boolean).join(' ');
       this.cutscenePauseHintEl.textContent = [weaponsHint, baseCutsceneHint].filter(Boolean).join(' ');
@@ -3048,8 +3170,8 @@ export class AppScreens {
     const def = getMissionDefById(chapter);
     if (chapter === 'piave') {
       return {
-        eyebrow: 'VOO SUSPENSO · MISSÃO 01',
-        subtitle: def ? `${def.title} · ${def.subtitle}` : 'Missão 1 · Piave',
+        eyebrow: 'VOO SUSPENSO · PIAVE',
+        subtitle: def ? `${def.title} · ${def.subtitle}` : 'Ponte do Piave',
         rulesTitle: 'REGRAS DA MISSÃO',
         lines: [
           `<strong>Vitória:</strong> ${v.pillarsToDestroy} de ${v.pillarsTotal} pilares + volta à base`,
@@ -3302,29 +3424,47 @@ export class AppScreens {
     }
   }
 
-  playSegundaDiary(): void {
+  playSegundaDiary(endCampaign = false): void {
     if (this.active !== 'debrief' || this.segundaDiaryEl.hidden || this.diaryElapsedSec !== null) return;
+    this.epilogue = endCampaign && !this.replay;
     this.diaryRetry.hidden = true;
     this.segundaDiaryEl.src = resolvePublicUrl('/briefing/segunda/diary.svg');
     this.diaryElapsedSec = 0;
-    this.updateSegundaDiaryCaption();
+    this.debriefActionsEl.parentElement!.hidden = true;
+    q(this.segundaDiaryEl.parentElement!, '.cutscene-controls').hidden = false;
+    this.primaryFocusForActiveScreen()?.focus({ preventScroll: true });
     this.callbacks.onPlayBriefingAudio?.(
       resolvePublicUrl(SEGUNDA_DIARY.url),
-      () => this.stopSegundaDiary(),
+      () => this.finishSegundaDiary(),
       () => {
         if (this.active === 'debrief' && this.diaryElapsedSec !== null) this.diaryRetry.hidden = false;
       },
       () => {},
     );
+    if (this.callbacks.onGetBriefingAudioTime?.() !== 'pending') this.updateSegundaDiaryCaption();
   }
 
   private updateSegundaDiaryCaption(): void {
     const caption = getTimedCaption(SEGUNDA_DIARY, this.diaryElapsedSec ?? SEGUNDA_DIARY.durationSec);
-    if (this.segundaDiaryCaptionEl.textContent !== caption) this.segundaDiaryCaptionEl.textContent = caption;
+    if (caption && caption !== this.segundaDiaryCaptionEl.textContent) this.callbacks.onVoiceCue?.();
+    renderCaption(this.segundaDiaryCaptionEl, SEGUNDA_DIARY.speaker, caption);
   }
 
-  private stopSegundaDiary(): void {
+  private finishSegundaDiary(): void {
     if (this.diaryElapsedSec === null) return;
+    this.stopSegundaDiary(this.epilogue);
+    if (this.epilogue) {
+      this.show('flashback');
+      this.flashbackNextBtn.focus({ preventScroll: true });
+    } else this.diaryRetry.focus({ preventScroll: true });
+  }
+
+  private stopSegundaDiary(keepEpilogue = false): void {
+    if (this.diaryElapsedSec === null) return;
+    this.resetPlayback();
+    q(this.segundaDiaryEl.parentElement!, '.cutscene-controls').hidden = true;
+    this.debriefActionsEl.parentElement!.hidden = false;
+    this.epilogue = keepEpilogue;
     this.diaryElapsedSec = null;
     this.diaryRetry.hidden = false;
     this.segundaDiaryEl.src = resolvePublicUrl('/briefing/segunda/diary.svg') + '#summary';

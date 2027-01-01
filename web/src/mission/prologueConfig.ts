@@ -86,13 +86,17 @@ export interface PrologueRadioLine {
   text: string;
   durationSec: number;
   priority?: boolean;
+  captionPages?: readonly [string, string];
 }
+
+const perimeterCaption = ['Atenção, ala! Antiaérea no perímetro.', 'Vamos abrir caminho!'] as const;
 
 export const PROLOGUE_RADIO_LINES: Readonly<Record<PrologueRadioId, PrologueRadioLine>> = {
   pro_flak: {
     id: 'pro_flak',
     speaker: CAST.leader.name,
-    text: 'Atenção, ala! Antiaérea no perímetro. Vamos abrir caminho!',
+    text: perimeterCaption.join(' '),
+    captionPages: perimeterCaption,
     durationSec: 3.903,
   },
   pro_wing_flak: {
