@@ -125,6 +125,7 @@ interface WebAudioVoiceover {
 
 const MASTER_GAIN = 0.6;
 const VOICEOVER_GAIN = 0.96;
+const VOICE_CLOCK_START_MS = 500;
 const MEMORY_WAKE_PATH = '/audio/memory/segunda/open-water-wake.wav';
 const MEMORY_WAKE_GAIN = 0.62;
 const MEMORY_RESUME_FADE_SEC = 0.12;
@@ -828,11 +829,11 @@ export class SoundEngine {
             if (gen !== this.voiceGen || this.voiceBlocked || !this.voiceRequest || this.paused) return;
             if (this.voiceBuffer?.source !== src) return;
             if (ctx.currentTime <= checkAt) {
-              console.warn('Narration playback timed out', url);
+              console.warn('Narration clock did not advance', url);
               this.voiceBuffers.delete(url);
               this.blockVoiceover(gen, callbacks);
             }
-          }, SPEECH_WAIT_SEC * 1000);
+          }, VOICE_CLOCK_START_MS);
         } catch {
           this.voiceBuffers.delete(url);
           this.blockVoiceover(gen, callbacks);
