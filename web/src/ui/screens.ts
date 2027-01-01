@@ -1,5 +1,5 @@
 import { playRamosFilm } from './ramosFilm.ts';
-import { clearVideo, pauseVideo, updateTacticalKey, syncTacticalKey, campaignFrame, captionStrip, frameControls, prepareFrame, preparePlate, prepareVideo, renderCaption, syncPicture } from './campaignFrame.ts';
+import { clearVideo, failPicture, pauseVideo, updateTacticalKey, syncTacticalKey, campaignFrame, captionStrip, frameControls, prepareFrame, preparePlate, prepareVideo, renderCaption, syncPicture } from './campaignFrame.ts';
 import { CAST } from '../audio/characters.ts';
 import { getTimedCaption, SEGUNDA_DIARY } from '../audio/segundaAudio.ts';
 import type { OrdnanceStatus } from '../combat/ordnance.ts';
@@ -396,6 +396,9 @@ export class AppScreens {
   private slideIndex = 0;
   private waitingForPlate = false;
   private slideElapsedSec = 0;
+  private diaryVideoTime = 0;
+  private diaryStallSec = 0;
+  private animateDiary = false;
   private slideEndTailSec: number | null = null;
   private slideAudioFinished = false;
   private slideRevealShown = false;
@@ -1206,8 +1209,24 @@ export class AppScreens {
       case 'campaign-read':
         this.readCampaign();
         break;
+      case 'campaign-stills':
+        this.resetPlayback();
+        this.film?.stills();
+        this.focusElement(this.flashbackNextBtn);
+        break;
+      case 'campaign-animate':
+        if (this.film) {
+          this.film.animate();
+          this.focusElement(this.flashbackNextBtn);
+          break;
+        }
+        this.animateDiary = true;
+        this.replayPassage();
+        break;
+      case 'campaign-retry':
       case 'campaign-replay':
         this.replayPassage();
+        if (this.film) this.focusElement(this.flashbackNextBtn);
         break;
       case 'start':
         if (!this.isOpening()) return;
@@ -1296,11 +1315,6 @@ export class AppScreens {
         }
         break;
       case 'cutscene-retry-audio':
-        if (this.film) {
-          this.film.mute(false);
-          this.focusElement(this.flashbackNextBtn);
-          break;
-        }
         this.callbacks.onRetryBriefingAudio?.(() => {
           this.cutsceneAudioPromptBtn.hidden = true;
           this.flashbackAudioPromptBtn.hidden = true;
@@ -1740,6 +1754,14 @@ export class AppScreens {
       this.suffolkHand.hidden = !master.naturalWidth || !this.suffolkHand.complete || !this.suffolkHand.naturalWidth ||
         window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     }
+    if (slide.id === 'intro_05') {
+      const video = this.briefingCutsceneEl.querySelector('video');
+      if (video && !video.ended) {
+        this.diaryStallSec = video.currentTime === this.diaryVideoTime ? this.diaryStallSec + dtSec : 0;
+        this.diaryVideoTime = video.currentTime;
+        if (this.diaryStallSec >= 2) failPicture(video);
+      }
+    }
     syncPicture(this.cutscenePlates[this.activePlateSlot], slide, this.slideElapsedSec);
     syncTacticalKey(this.briefingCutsceneEl, slide, this.slideElapsedSec);
     const caption = getCaptionAtTime(slide, this.slideElapsedSec);
@@ -1772,6 +1794,9 @@ export class AppScreens {
         this.revealFinalSlideCallout();
       }
     }
+
+    if (slide.id === 'intro_05' && (!q(this.briefingCutsceneEl, '[data-action="campaign-retry"]').hidden ||
+        (!this.lastMuted && !this.cutsceneAudioPromptBtn.hidden))) return;
 
     if (this.slideEndTailSec !== null) {
       this.slideEndTailSec -= Math.max(0, dtSec);
@@ -2019,7 +2044,9 @@ export class AppScreens {
     q(this.briefingCutsceneEl, '[data-role="mission-replay-back"]').hidden = !this.replay || scene === 'return';
     if (!piave) {
       prepareFrame(this.briefingCutsceneEl, slide, this.cutsceneSlides);
-      prepareVideo(this.briefingCutsceneEl, slide, resolvePublicUrl);
+      if (slide.id !== 'intro_05') this.animateDiary = false;
+      this.diaryVideoTime = this.diaryStallSec = 0;
+      prepareVideo(this.briefingCutsceneEl, slide, resolvePublicUrl, this.animateDiary);
     }
     q(this.briefingCutsceneEl, '[data-action="campaign-pause"]').hidden = false;
     if (piave) {
@@ -2571,7 +2598,8 @@ export class AppScreens {
     if (this.isCutsceneActive()) {
       const container = this.active === 'flashback' ? this.flashbackCutsceneEl : this.briefingCutsceneEl;
       const retry = this.active === 'flashback' ? this.flashbackAudioPromptBtn : this.cutsceneAudioPromptBtn;
-      const topBtns = Array.from(container.querySelectorAll<HTMLElement>('.cutscene-controls button[data-action]'))
+      const recovery = container.querySelector<HTMLElement>('.campaign-recovery button:not([hidden])');
+      const topBtns = Array.from(container.querySelectorAll<HTMLElement>('.cutscene-controls button[data-action], .campaign-recovery button'))
         .filter((b) => b.closest('[hidden]') === null && !b.matches(':disabled'));
       const bottomBtns = Array.from(container.querySelectorAll<HTMLElement>('.cutscene-bottom-actions button[data-action]'))
         .filter((b) => b.closest('[hidden]') === null && !b.matches(':disabled'));
@@ -2582,7 +2610,7 @@ export class AppScreens {
 
       if (deltaY < 0) {
         if (inTop >= 0) return;
-        const target = !retry.hidden ? retry : topBtns[0] ?? null;
+        const target = !retry.hidden ? retry : recovery ?? topBtns[0] ?? null;
         if (target) this.focusElement(target);
         return;
       }

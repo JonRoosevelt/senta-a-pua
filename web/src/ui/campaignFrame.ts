@@ -54,6 +54,11 @@ export function campaignFrame(template: CampaignPassage['template'], heading: st
       </div>
       <aside class="cutscene-tactical-key" aria-label="Legenda do diagrama" tabindex="0" hidden></aside>
     </div>
+    <div class="campaign-recovery" role="group" aria-label="Reprodução">
+      <button type="button" class="cutscene-ctrl-btn" data-action="campaign-retry" hidden>TENTAR NOVAMENTE</button>
+      <button type="button" class="cutscene-ctrl-btn" data-action="campaign-animate" hidden>VER ANIMAÇÃO</button>
+      <button type="button" class="cutscene-ctrl-btn" data-action="campaign-stills" hidden>SEGUIR COM FOTOS</button>
+    </div>
     <div class="campaign-loading" role="status" hidden>Carregando…</div>
     <div class="campaign-reading" tabindex="0" hidden></div>
     <div class="cutscene-bottom">
@@ -103,9 +108,10 @@ export function syncTacticalKey(frame: HTMLElement, slide: BriefingSlide, elapse
 }
 
 export function clearVideo(frame: HTMLElement): void {
+  frame.querySelectorAll<HTMLButtonElement>('.campaign-recovery button').forEach(button => button.hidden = true);
   const video = frame.querySelector<HTMLVideoElement>('.campaign-video');
   if (!video) return;
-  video.onloadeddata = video.onerror = null;
+  video.onended = video.onloadedmetadata = video.onloadeddata = video.onerror = null;
   video.pause();
   video.removeAttribute('src');
   video.load?.();
@@ -159,8 +165,13 @@ function canSeekTo(video: HTMLVideoElement, target: number): boolean {
   return false;
 }
 
-export function prepareVideo(frame: HTMLElement, slide: BriefingSlide, url: (src: string) => string): void {
-  if (!slide.video || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+export function prepareVideo(frame: HTMLElement, slide: BriefingSlide, url: (src: string) => string, animate = false): void {
+  if (!slide.video) return;
+  const diary = slide.id === 'intro_05';
+  if (!animate && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    if (diary) frame.querySelector<HTMLButtonElement>('[data-action="campaign-animate"]')!.hidden = false;
+    return;
+  }
   const video = document.createElement('video');
   video.className = 'campaign-video';
   video.setAttribute('aria-hidden', 'true');
@@ -174,11 +185,27 @@ export function prepareVideo(frame: HTMLElement, slide: BriefingSlide, url: (src
   video.disableRemotePlayback = true;
   const reveal = () => { video.classList.add('is-ready'); };
   video.onloadeddata = reveal;
-  video.onerror = () => clearVideo(frame);
+  video.onerror = () => failPicture(video);
   video.src = url(slide.video);
   frame.querySelector('.cutscene-vignette')!.before(video);
   video.load?.();
+  if (diary) playPicture(video);
   if (video.readyState >= 2) reveal();
+}
+
+export function failPicture(video: HTMLVideoElement): void {
+  const frame = video.closest<HTMLElement>('.campaign-frame');
+  if (!frame) return;
+  clearVideo(frame);
+  if (frame.dataset.slideId === 'intro_05') {
+    frame.querySelector<HTMLButtonElement>('[data-action="campaign-retry"]')!.hidden = false;
+  }
+}
+
+function playPicture(video: HTMLVideoElement): void {
+  void video.play().catch(error => {
+    if (error.name !== 'AbortError') failPicture(video);
+  });
 }
 
 export function preparePlate(plate: HTMLImageElement, slide: BriefingSlide): void {
@@ -201,9 +228,7 @@ export function syncPicture(plate: HTMLImageElement, slide: BriefingSlide, elaps
     const target = Math.min(elapsed, slide.durationSec);
     // WebKit can stall indefinitely on a paused sub-frame seek.
     if (video.paused && !video.ended) {
-      void video.play().catch(error => {
-        if (error.name !== 'AbortError' && video.parentElement) clearVideo(video.parentElement);
-      });
+      playPicture(video);
     } else if (!video.ended && !video.seeking && canSeekTo(video, target) &&
       (Math.abs(video.currentTime - target) > VIDEO_DRIFT_TOLERANCE_SEC || elapsed >= slide.durationSec)) {
       video.currentTime = target;

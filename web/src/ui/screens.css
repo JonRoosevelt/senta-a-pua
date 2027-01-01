@@ -3682,6 +3682,7 @@ body.input-keyboard-nav .cutscene-ctrl-btn:focus-visible {
       max-width: 26%;
     }
 
+    .campaign-recovery { grid-area: 5 / 1; place-self: center start; }
     .cutscene-eyebrow { max-width: 47%; }
     .cutscene-bottom { display: contents; }
     .campaign-strip {
@@ -3829,6 +3830,23 @@ body.input-keyboard-nav .cutscene-ctrl-btn:focus-visible {
 .campaign-frame .campaign-reading:focus-visible { outline: 2px solid #ffda79; outline-offset: -2px; }
 .campaign-frame .cutscene-topbar:has([data-action="campaign-replay"]:not([hidden])) .cutscene-ctrl-btn--audio { display: none; }
 
+.campaign-recovery {
+  grid-area: 4 / 1 / 5 / -1;
+  place-self: start center;
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+.campaign-recovery .cutscene-ctrl-btn {
+  min-height: 44px;
+  background: #101820;
+  color: #ffda79;
+  border: 1px solid currentColor;
+}
+.campaign-frame:has(.campaign-reading:not([hidden])) .campaign-recovery { display: none; }
+
 .campaign-video {
   position: absolute;
   inset: 0;
@@ -3879,7 +3897,7 @@ dialog.historical-intro[open] {
 
 .campaign-frame.briefing-cutscene.ramos-film:not([hidden]) {
   grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-rows: auto 0 0 minmax(0, 1fr) 0;
+  grid-template-rows: auto 0 auto minmax(0, 1fr) 0;
   background: #0d1115;
   gap: 0;
 }
@@ -3889,6 +3907,7 @@ dialog.historical-intro[open] {
 .ramos-film .cutscene-topbar { grid-area: 1 / 1; align-self: center; }
 .campaign-frame.briefing-cutscene.ramos-film .cutscene-bottom { grid-area: 1 / 2; display: flex; }
 .ramos-film .cutscene-bottom .screen-btn { min-width: 0; padding-inline: 8px; }
+.ramos-film .campaign-recovery { grid-row: 3; }
 .ramos-film .campaign-reading { grid-column: 1 / -1; }
 .ramos-film:has(.campaign-reading:not([hidden])) :is(.ramos-stage, .cutscene-bottom) { visibility: hidden; }
 

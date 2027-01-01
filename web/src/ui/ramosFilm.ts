@@ -64,13 +64,15 @@ export function playRamosFilm(frame: HTMLElement, muted: boolean, done: () => vo
   const next = frame.querySelector<HTMLButtonElement>('[data-role="fb-next"]')!;
   const stage = document.createElement('div');
   stage.className = 'ramos-stage';
-  stage.innerHTML = '<div class="ramos-picture"><img alt=""><video class="campaign-video" playsinline disablepictureinpicture></video><img></div>';
+  stage.innerHTML = '<div class="ramos-picture"><img alt=""><img></div>';
   const picture = stage.firstElementChild!;
-  const video = picture.querySelector('video')!;
+  let video: HTMLVideoElement;
   const still = picture.querySelector('img')!;
   const title = picture.querySelectorAll('img')[1]!;
-  const prompt = frame.querySelector<HTMLElement>('[data-role="fb-audio-prompt"]')!;
-  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const retry = frame.querySelector<HTMLButtonElement>('[data-action="campaign-retry"]')!;
+  const animate = frame.querySelector<HTMLButtonElement>('[data-action="campaign-animate"]')!;
+  const photos = frame.querySelector<HTMLButtonElement>('[data-action="campaign-stills"]')!;
+  let reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   still.decoding = 'sync';
   if (!reduced) still.src = directory + 'blind.jpg';
   picture.append(strip);
@@ -120,47 +122,72 @@ export function playRamosFilm(frame: HTMLElement, muted: boolean, done: () => vo
     if (closed || fallback) return;
     fallback = true;
     if (!reduced) preloadStills();
-    prompt.hidden = true;
     frame.classList.remove('media-pending');
     clearVideo(frame);
+    retry.hidden = photos.hidden = false;
     draw();
   }
 
   function play() {
     if (closed || paused || fallback) return;
-    void video.play().catch(error => {
-      if (closed || paused || fallback || error.name === 'AbortError') return;
-      if (error.name === 'NotAllowedError' && !video.muted) {
-        video.muted = true;
-        prompt.hidden = false;
-        play();
-      } else fail();
+    const current = video;
+    void current.play().catch(error => {
+      if (current === video && !paused && error.name !== 'AbortError') fail();
     });
   }
 
   function seek(target: number) {
     time = target;
     stalled = 0;
-    if (!fallback) video.currentTime = target;
+    if (!fallback) {
+      video.currentTime = target;
+      if (!video.readyState) {
+        video.onloadedmetadata = () => {
+          if (video.currentTime < target) video.currentTime = target;
+        };
+      }
+    }
     draw();
   }
 
-  video.volume = VOICEOVER_GAIN;
-  video.muted = muted;
-  video.onerror = fail;
-  video.onended = () => { if (!fallback && !closed) done(); };
+  function start(target: number) {
+    fallback = revealed = false;
+    retry.hidden = photos.hidden = true;
+    animate.hidden = !reduced;
+    video = document.createElement('video');
+    video.className = 'campaign-video';
+    video.playsInline = true;
+    video.disablePictureInPicture = true;
+    video.volume = VOICEOVER_GAIN;
+    video.muted = muted;
+    video.onerror = fail;
+    video.onended = () => { if (!fallback && !closed) done(); };
+    title.before(video);
+    video.src = directory + 'film.mp4';
+    if (target) seek(target);
+    else draw();
+    stalled = 0;
+    play();
+  }
 
   if (reduced) preloadStills();
-  video.src = directory + 'film.mp4';
-  draw();
-  play();
+  start(0);
   return {
-    replay: () => seek(passages[index]!),
+    replay() {
+      if (fallback) start(passages[index]!);
+      else seek(passages[index]!);
+    },
+    animate() {
+      reduced = false;
+      animate.hidden = true;
+    },
+    stills() {
+      photos.hidden = true;
+    },
     next: () => index + 1 < passages.length ? seek(passages[index + 1]!) : done(),
     mute(value: boolean) {
-      if (fallback) return;
-      video.muted = value;
-      prompt.hidden = true;
+      muted = value;
+      if (!fallback) video.muted = value;
     },
     pause(value: boolean) {
       if (value === paused) return;
@@ -170,6 +197,7 @@ export function playRamosFilm(frame: HTMLElement, muted: boolean, done: () => vo
     },
     tick(dt: number) {
       if (closed || paused) return;
+      if (fallback && !photos.hidden) return;
       if (fallback) time += dt;
       else {
         stalled = time === video.currentTime ? stalled + dt : 0;
@@ -179,14 +207,13 @@ export function playRamosFilm(frame: HTMLElement, muted: boolean, done: () => vo
           revealed = true;
         }
         frame.classList.toggle('media-pending', stalled > 1);
-        if (stalled >= 10) fail();
+        if (stalled >= 10) return fail();
       }
       if (time >= duration) done();
       else draw();
     },
     close() {
       closed = true;
-      video.onended = null;
       clearVideo(frame);
       bottom.prepend(strip);
       stage.remove();

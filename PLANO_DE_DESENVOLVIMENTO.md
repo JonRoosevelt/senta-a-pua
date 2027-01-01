@@ -495,4 +495,7 @@ A direção de arte do projeto segue o estilo **low-poly de alto contraste**:
 > - [x] Hold the clear cockpit image from the live strike until the first video frame is ready during normal playback.
 > - [x] Keep the windshield opaque during both opening lines and the blind return when reduced motion is on or the film fails or stalls. Show the first clearing still at 41.121 s.
 > - [x] Preserve passage replay, reading, pause, skip and the single save at Suffolk orders. TypeScript, 1,374 tests, three builds and both release checks passed locally.
+> - [x] Let players retry Livorno and the Ramos film after a playback failure or enable motion for one scene. Offer captioned stills when the film fails.
+> - [x] Give the Ramos recovery buttons their own row above the picture. The row collapses during ordinary playback.
+> - [ ] Check Suzzara and Realengo at 844 × 390 in WebKit and Chrome. Verify that recovery controls clear the picture and paused controls.
 > - [ ] Check the full attack through Suffolk orders with audible playback, touch and controller input. Verify the deployed media on iPhone and in the installed PWA.
