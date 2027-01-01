@@ -128,3 +128,9 @@ The game uses four dry MP3s from `web/public/audio/piave/` and adds the propelle
 - `ala3-caca.mp3` uses samples 24380 through 53182 at 24 kHz from `radio/discover_fighter.mp3`, exported at 32 kHz. Ala 3 says "Caça inimigo em voo!" Wave 12 used Piper `pt_BR-cadu-medium` and radio effects listed as CC0 1.0 on Freesound, [154654](https://freesound.org/s/154654/), [447405](https://freesound.org/s/447405/) and [760245](https://freesound.org/s/760245/).
 
 The live engine uses the existing propeller loop by TheRandomSoundByte2637, [Freesound 607776](https://freesound.org/s/607776/), recorded in the project as CC0 1.0. Reference rights, aircraft markings, image and voice generation terms, model licenses and release rights remain unverified.
+
+## Historical opening and Suzzara formation, 1 January 2027
+
+Luz cut Google Flow footage into the 36.500 s v5c master for `web/public/briefing/historical-intro.mp4` (1280 × 720 H.264, stereo AAC). The v5c flyover replaces frames 22–147 with a take from the approved still `00b-flyover.png` using Omni 1.2 Flash Frames. The final brushstroke dissolves into the game's existing emblem. The v4 mix uses Kokoro ONNX v1.0, Brazilian Portuguese voice `pm_santa` at 1.08 speed, the first 36.5 seconds of `music/menu-choro.mp3`, `engine/prop_loop.mp3` and locally synthesized effects. Luz discarded Flow audio.
+
+The silent v5 cut supplies `web/public/briefing/suzzara/formation.mp4` (2.420 s). The matching WebP comes from `stills-v5/A-formation.png`. Both show pilots in the cockpits. Suzzara keeps the existing diary, Ramos recordings and captions. This review did not verify historical markings or release rights.

@@ -71,6 +71,17 @@ it.each([
   expect(gain.gain.setTargetAtTime.mock.calls.map(([level]) => level)).toEqual([normal, ducked, normal]);
 });
 
+it('cuts menu music immediately before a film with its own soundtrack', async () => {
+  const { sound, mission, source, gain, master, ctx } = setup();
+  Object.assign(sound, { ctx, master });
+  sound.syncMusic(mission);
+  await vi.waitFor(() => expect(source.start).toHaveBeenCalledOnce());
+  sound.stopMusic(0);
+  expect(source.stop).toHaveBeenCalledWith(ctx.currentTime);
+  expect(gain.disconnect).toHaveBeenCalledOnce();
+  expect(source.disconnect).toHaveBeenCalledOnce();
+});
+
 it('waits for activation, loops once through master, ducks speech and stops on exit', async () => {
   const { sound, mission, fetchAudio, source, gain, master, ctx } = setup();
   sound.syncMusic(mission);

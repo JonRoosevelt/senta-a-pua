@@ -124,7 +124,7 @@ interface WebAudioVoiceover {
 }
 
 const MASTER_GAIN = 0.6;
-const VOICEOVER_GAIN = 0.96;
+export const VOICEOVER_GAIN = 0.96;
 const VOICE_CLOCK_START_MS = 500;
 const MEMORY_WAKE_PATH = '/audio/memory/segunda/open-water-wake.wav';
 const MEMORY_WAKE_GAIN = 0.62;
@@ -305,29 +305,33 @@ export class SoundEngine {
     return this.muted;
   }
 
+  stopMusic(fadeSec = 0.06): void {
+    const { ctx } = this;
+    if (!ctx || !this.music) return;
+    const { request, source, gain } = this.music;
+    request.abort();
+    if (source && gain) {
+      const now = ctx.currentTime;
+      const fade = ctx.state === 'running' ? fadeSec : 0;
+      rampGain(gain.gain, 0, now, fade);
+      const disconnect = () => {
+        source.onended = null;
+        source.disconnect();
+        gain.disconnect();
+      };
+      if (fade) source.onended = disconnect;
+      source.stop(now + fade);
+      if (!fade) disconnect();
+    }
+    this.music = undefined;
+  }
+
   syncMusic(mission: MissionRuntimeState | null, railAttack = false, flashbackSlideId?: string): void {
     const { ctx, master } = this;
     if (!ctx || !master) return;
     const track = mission && campaignMusic(mission.screen, mission.state, railAttack, this.memoryPlayback?.phase, flashbackSlideId);
     const speech = this.voicePlaying || this.radioSource || this.memoryPlayback?.cue;
-    if (this.music && this.music.track !== track) {
-      const { request, source, gain } = this.music;
-      request.abort();
-      if (source && gain) {
-        const now = ctx.currentTime;
-        const fade = ctx.state === 'running' ? 0.06 : 0;
-        rampGain(gain.gain, 0, now, fade);
-        const disconnect = () => {
-          source.onended = null;
-          source.disconnect();
-          gain.disconnect();
-        };
-        if (fade) source.onended = disconnect;
-        source.stop(now + fade);
-        if (!fade) disconnect();
-      }
-      this.music = undefined;
-    }
+    if (this.music && this.music.track !== track) this.stopMusic();
     if (!track) return;
     const menuMusic = track === 'menu' || track === 'menu-choro';
     const level = speech

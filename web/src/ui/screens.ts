@@ -75,7 +75,7 @@ const suzzaraHighlights = `
 export interface ScreenCallbacks {
   onStart?: () => void;
   onContinue: () => void;
-  onNewGame: () => void;
+  onNewGame: (source?: 'menu') => void;
   getSelectableChapters?: () => readonly ChapterId[];
   onSelectChapter?: (chapter: ChapterId) => void;
   onQuit: () => void;
@@ -1225,10 +1225,10 @@ export class AppScreens {
             'Iniciar um novo jogo apaga a campanha salva atual.',
             'NOVO JOGO',
             button,
-            () => this.callbacks.onNewGame(),
+            () => this.callbacks.onNewGame('menu'),
           );
         } else {
-          this.callbacks.onNewGame();
+          this.callbacks.onNewGame('menu');
         }
         break;
       case 'open-missions':
