@@ -3630,8 +3630,9 @@ body.input-keyboard-nav .cutscene-ctrl-btn:focus-visible {
 
 .campaign-frame .cutscene-eyebrow { padding: 3px 6px; flex: 0 1 auto; }
 .campaign-frame :is(.cutscene-stamp, .flashback-title-card) { justify-self: start; }
-.campaign-frame[data-slide-id="intro_01"] :is(.cutscene-plate, .campaign-video) { object-position: 40% 58%; }
-.campaign-frame:is([data-slide-id="intro_05"], [data-slide-id="ring"]) :is(.cutscene-plate, .campaign-video) { object-position: 38% 58%; }
+.campaign-frame[data-slide-id="intro_01"] :is(.cutscene-plate, .campaign-video) { object-position: 50% 50%; }
+.campaign-frame[data-slide-id="intro_05"] :is(.cutscene-plate, .campaign-video) { object-position: 46% 28%; }
+.campaign-frame[data-slide-id="ring"] :is(.cutscene-plate, .campaign-video) { object-position: 38% 58%; }
 .campaign-frame[data-slide-id="flashback_02_roots_inah"] :is(.cutscene-plate, .campaign-video) { object-position: 72% 45%; }
 .campaign-frame[data-slide-id="flashback_03_realengo"] :is(.cutscene-plate, .campaign-video) { object-position: 38% 28%; }
 
@@ -3794,8 +3795,11 @@ body.input-keyboard-nav .cutscene-ctrl-btn:focus-visible {
   height: 100%;
   object-fit: cover;
   background: #0d1115;
+  opacity: 0;
   pointer-events: none;
 }
+
+.campaign-video.is-ready { opacity: 1; }
 
 @media (prefers-reduced-motion: no-preference) {
   .campaign-frame:not(.is-briefing-map, .is-tactical-plate, .is-horizon) .cutscene-plate.is-animating {

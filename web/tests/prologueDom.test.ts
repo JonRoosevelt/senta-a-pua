@@ -250,7 +250,7 @@ describe('Sprint 2 UI: chapter briefings (briefingScript -> AppScreens DOM)', ()
     );
     const activePlate = () =>
       briefingEl.querySelector<HTMLImageElement>('.cutscene-plate.is-active')!;
-    expect(activePlate().src).toMatch(/\/suzzara\/07-pisa\.webp$/);
+    expect(activePlate().src).toContain(PROLOGUE_BRIEFING_SLIDES[0]!.image);
     expect(played[played.length - 1]).toMatch(/\/audio\/suzzara\/intro_01\.mp3$/);
     expect(briefingEl.querySelector('[data-role="cutscene-caption"]')!.textContent?.length).toBeGreaterThan(0);
 

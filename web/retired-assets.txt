@@ -60,3 +60,4 @@ audio/suzzara/intro_02.mp3
 audio/suzzara/intro_05.mp3
 briefing/sprint2/suffolk_brief_01.webp
 briefing/sprint2/suffolk_brief_03.webp
+briefing/suzzara/07-pisa.webp
