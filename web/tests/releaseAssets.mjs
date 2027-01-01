@@ -11,7 +11,7 @@ assert(retired.has('briefing/suzzara/07-pisa.webp'));
 for (const file of ['formation.mp4', 'diary.mp4', 'formation.webp', 'diary.webp', '04-ruth.webp', '05-horizon.webp', 'suzzara-map.svg']) {
   assert(existsSync('dist/briefing/suzzara/' + file), 'dist/briefing/suzzara/' + file);
 }
-for (const clip of ['formation.mp4', 'diary.mp4']) {
+for (const clip of ['formation.mp4', 'diary.mp4', 'ramos-v6/film.mp4']) {
   const bytes = readFileSync('dist/briefing/suzzara/' + clip);
   const atoms = [];
   let offset = 0;
@@ -27,7 +27,7 @@ for (const clip of ['formation.mp4', 'diary.mp4']) {
   const moov = atoms.indexOf('moov');
   const mdat = atoms.indexOf('mdat');
   assert(moov > 0 && mdat > moov, clip + ' is not faststart');
-  assert(!bytes.includes(Buffer.from('soun', 'ascii')), clip + ' must not contain audio');
+  assert.equal(bytes.includes(Buffer.from('soun', 'ascii')), clip === 'ramos-v6/film.mp4', clip + ' unexpected audio tracks');
 }
 assert(retired.has('audio/briefing/intro_01.mp3'));
 assert(existsSync('dist/audio/suzzara/intro_01.mp3'));

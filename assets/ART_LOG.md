@@ -134,3 +134,9 @@ The live engine uses the existing propeller loop by TheRandomSoundByte2637, [Fre
 Luz cut Google Flow footage into the 36.500 s v5c master for `web/public/briefing/historical-intro.mp4` (1280 × 720 H.264, stereo AAC). The v5c flyover replaces frames 22–147 with a take from the approved still `00b-flyover.png` using Omni 1.2 Flash Frames. The final brushstroke dissolves into the game's existing emblem. The v4 mix uses Kokoro ONNX v1.0, Brazilian Portuguese voice `pm_santa` at 1.08 speed, the first 36.5 seconds of `music/menu-choro.mp3`, `engine/prop_loop.mp3` and locally synthesized effects. Luz discarded Flow audio.
 
 The silent v5 cut supplies `web/public/briefing/suzzara/formation.mp4` (2.420 s). The matching WebP comes from `stills-v5/A-formation.png`. Both show pilots in the cockpits. Suzzara keeps the existing diary, Ramos recordings and captions. This review did not verify historical markings or release rights.
+
+## Ramos in the Suzzara blast, 1 January 2027
+
+Luz assembled the approved v6 film from Google Flow footage and the corrected cockpit paintings. The clean master ships unchanged as `web/public/briefing/suzzara/ramos-v6/film.mp4` (54.830 s, 1280 × 720 H.264, stereo AAC). The mix uses the existing Ramos performances, including `ramos-inah.mp3`, the briefing and Brazil tracks, and aircraft effects. The game plays the radio call and metal strike before the film.
+
+The 16 JPEG stills come from the master. The ten transparent PNGs use Luz's review title artwork, including the route and Long Island inset. The player adds Dora's 18 timed lines separately. The March epilogue keeps its original art. Release rights and historical markings remain unverified.

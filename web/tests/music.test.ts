@@ -11,7 +11,7 @@ it('routes screens and combat across all four chapters', () => {
   expect(campaignMusic('debrief', 'ATTACK_TARGET', true)).toBe('briefing');
   expect(campaignMusic('out_of_ordnance', 'ATTACK_TARGET', true)).toBeNull();
   expect(campaignMusic('mission', 'PROLOGUE_BLAST', false)).toBeNull();
-  expect(campaignMusic('mission', 'FLASHBACK_LIFE', false)).toBe('briefing');
+  expect(campaignMusic('mission', 'FLASHBACK_LIFE', false)).toBeNull();
   for (const state of ['PROLOGUE_HANGAR_ATTACK', 'SUFFOLK_GUNNERY', 'GERMAN_RESPONSE'] as const) {
     expect(campaignMusic('mission', state, false)).toBe('combat');
   }
@@ -51,7 +51,6 @@ it.each([
   ['menu-choro', 'menu', 'TAKEOFF', 0.25, 0.045],
   ['menu', 'game_over', 'ATTACK_TARGET', 0.25, 0.045],
   ['menu', 'victory', 'EGRESS', 0.25, 0.045],
-  ['brazil', 'mission', 'FLASHBACK_LIFE', 0.13, 0.045],
   ['briefing', 'briefing', 'TAKEOFF', 0.23, 0.11],
   ['flight', 'mission', 'EGRESS', 0.23, 0.11],
   ['combat', 'mission', 'ATTACK_TARGET', 0.23, 0.11],
@@ -60,7 +59,7 @@ it.each([
   Object.assign(sound, { ctx, master });
   mission.screen = screen;
   mission.state = state;
-  const sync = () => sound.syncMusic(mission, false, 'flashback_02_roots_inah');
+  const sync = () => sound.syncMusic(mission, false);
   sync();
   await vi.waitFor(() => expect(source.start).toHaveBeenCalledOnce());
   expect(fetchAudio.mock.calls[0]![0]).toBe(`/audio/music/${track}.mp3`);

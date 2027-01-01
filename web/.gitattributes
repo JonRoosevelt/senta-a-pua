@@ -12,3 +12,4 @@ public/assets/dust.png -filter -diff -merge binary
 public/assets/timber.png -filter -diff -merge binary
 public/assets/vegetation.png -filter -diff -merge binary
 public/assets/route.png -filter -diff -merge binary
+public/briefing/suzzara/ramos-v6/* -filter -diff -merge binary

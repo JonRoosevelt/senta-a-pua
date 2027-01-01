@@ -152,8 +152,8 @@ describe('Wave 20 QA-1 regression: canopy-oil overlay never covers flashback/bri
     expect(overlay.isActive()).toBe(false);
     expect(rootEl.style.display).toBe('none');
     // Flashback slide plate is mounted and visible underneath (no overlay covering it).
-    expect(fbScreen.querySelector<HTMLImageElement>('.cutscene-plate.is-active')!.src).toMatch(
-      /flashback_01_blast\.webp$/,
+    expect(fbScreen.querySelector<HTMLImageElement>('.ramos-picture img')!.src).toMatch(
+      /blind\.jpg$/,
     );
 
     // Skip/natural end -> Suffolk briefing: overlay remains hidden and the briefing guard holds.

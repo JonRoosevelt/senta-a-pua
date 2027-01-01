@@ -1,3 +1,4 @@
+import { ramosCues } from '../src/ui/ramosFilm.ts';
 import { describe, expect, it } from 'vitest';
 import {
   BRIEFING_SLIDE_IDS,
@@ -7,7 +8,6 @@ import {
   PROLOGUE_BRIEFING_SLIDES,
   SUFFOLK_BRIEFING_SLIDES,
   SUFFOLK_REFLECTION,
-  SUFFOLK_JOIN_SEC,
   getCaptionAtTime,
   totalDurationSec,
 } from '../src/ui/briefingScript.ts';
@@ -262,11 +262,9 @@ describe('Briefing cutscene script (Wave 8 spoiler-free re-cut / pm_santa audio)
   });
 });
 
-it('keeps eight joins between the horizon and the final Suffolk order', () => {
-  const sequence = [...FLASHBACK_SLIDES, ...SUFFOLK_BRIEFING_SLIDES];
-  const horizon = sequence[0]!.captions[2]!.startSec;
-  expect(sequence).toHaveLength(9);
-  expect(sequence).not.toContain(SUFFOLK_REFLECTION);
-  expect(sequence.reduce((sum, slide) => sum + slide.durationSec, 0) - horizon + 8 * SUFFOLK_JOIN_SEC)
-    .toBeCloseTo(72.732141, 6);
+it('holds six caption gaps and returns from Suffolk before recovery', () => {
+  expect(ramosCues.filter((cue, i) => cue.endSec < (ramosCues[i + 1]?.startSec ?? 0))
+    .map(cue => cue.endSec)).toEqual([4.451, 10.501, 16.441, 21.491, 32.341, 40.971]);
+  expect(ramosCues[12]).toMatchObject({ startSec: 41.121, text: 'Saí do outro lado.' });
+  expect(ramosCues.at(-1)).toMatchObject({ endSec: 54.830, text: 'Foi difícil, mas voltei.' });
 });

@@ -621,8 +621,7 @@ async function boot(): Promise<void> {
         : undefined,
     });
     sound.syncMusic(document.hidden || contextLost || screens.isOpening() || screens.piave.scene !== null ? null : state.mission,
-      chapter === 'segunda' && (session.segunda.phase === 'intercept' || session.segunda.phase === 'braking'),
-      screens.flashbackSlideId);
+      chapter === 'segunda' && (session.segunda.phase === 'intercept' || session.segunda.phase === 'braking'));
     gameSir?.setVisible(
       !gamepadConnected &&
         !gym?.choosing &&
@@ -1756,7 +1755,7 @@ async function boot(): Promise<void> {
       state.player.velocity,
       session.isSegundaChapter() ? session.segunda.formation.wingmen : session.combat.wingmen,
       session.isSegundaChapter() ? null : session.combat.fighter,
-      state.mission.screen === 'mission' && !paused && !state.player.isDead && !memory.active,
+      state.mission.screen === 'mission' && !paused && !state.player.isDead && !memory.active && !session.isFlashbackActive(),
     );
     if (!paused && !contextLost && !document.hidden && state.mission.screen === 'mission' && !state.player.isDead &&
         !memory.active && session.isSegundaChapter() && session.segunda.isRailFlight) {

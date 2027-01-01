@@ -1,3 +1,4 @@
+import { playRamosFilm } from './ramosFilm.ts';
 import { clearVideo, pauseVideo, updateTacticalKey, syncTacticalKey, campaignFrame, captionStrip, frameControls, prepareFrame, preparePlate, prepareVideo, renderCaption, syncPicture } from './campaignFrame.ts';
 import { CAST } from '../audio/characters.ts';
 import { getTimedCaption, SEGUNDA_DIARY } from '../audio/segundaAudio.ts';
@@ -39,7 +40,6 @@ import {
   SEGUNDA_MAP,
   SUZZARA_MAP,
   SUZZARA_ORDERS,
-  SUZZARA_HORIZON,
   getBriefingSlides,
   getCaptionAtTime,
   type CampaignPassage,
@@ -408,6 +408,7 @@ export class AppScreens {
   private piaveChipsHtml = '';
   private piaveRulesHtml = '';
   private readonly blastCaptionEl = document.createElement('div');
+  private film?: ReturnType<typeof playRamosFilm>;
   private fbSlideIndex = 0;
   private fbElapsedSec = 0;
   private fbEndTailSec: number | null = null;
@@ -809,7 +810,6 @@ export class AppScreens {
               <span class="flashback-badge-label" data-role="fb-badge-label"></span>
             </div>
             <div class="flashback-chapter" data-role="fb-chapter"></div>
-            <div class="diary-credit">Narrativa inspirada no diário de Roberto Pessoa Ramos</div>
           </div>`);
 
     this.controlsView = new ControlsSettingsView({
@@ -1101,7 +1101,8 @@ export class AppScreens {
     const frame = this.campaignFrame;
     if (!frame) return;
     frame.classList.toggle('campaign-paused', this.campaignPaused);
-    if (this.campaignPaused) pauseVideo(frame);
+    if (this.film) this.film.pause(this.campaignPaused);
+    else if (this.campaignPaused) pauseVideo(frame);
     q(frame, '[data-action="campaign-pause"]').textContent = this.manualPause ? 'RETOMAR' : 'PAUSAR';
     q(frame, '[data-action="campaign-replay"]').hidden = !this.manualPause;
     this.callbacks.onPauseBriefing?.(this.campaignPaused);
@@ -1137,7 +1138,7 @@ export class AppScreens {
 
   private checkReadingSpace(): void {
     const frame = this.campaignFrame;
-    if (this.slideAtDecision()) return;
+    if (this.film || this.slideAtDecision()) return;
     if (!frame?.clientHeight || this.campaignPaused || !q(frame, '.campaign-reading').hidden) return;
     const picture = frame.querySelector<HTMLElement>(this.piave.scene !== null ? '.piave-stage' : '.cutscene-stage');
     const strip = q(frame, '.campaign-strip');
@@ -1168,7 +1169,8 @@ export class AppScreens {
       this.callbacks.onReplayBlast?.();
       return;
     }
-    if (this.active === 'flashback') this.enterFlashbackSlide(this.fbSlideIndex);
+    if (this.film) this.film.replay();
+    else if (this.active === 'flashback') this.enterFlashbackSlide(this.fbSlideIndex);
     else if (this.diaryElapsedSec !== null) {
       this.diaryElapsedSec = null;
       this.playSegundaDiary(this.epilogue);
@@ -1294,6 +1296,11 @@ export class AppScreens {
         }
         break;
       case 'cutscene-retry-audio':
+        if (this.film) {
+          this.film.mute(false);
+          this.focusElement(this.flashbackNextBtn);
+          break;
+        }
         this.callbacks.onRetryBriefingAudio?.(() => {
           this.cutsceneAudioPromptBtn.hidden = true;
           this.flashbackAudioPromptBtn.hidden = true;
@@ -1524,6 +1531,7 @@ export class AppScreens {
   }
 
   get flashbackSlideId(): string | undefined {
+    if (this.film) return 'ramos-v6';
     return this.active === 'flashback' && !this.fbCompleted ? this.flashbackSlides[this.fbSlideIndex]?.id : undefined;
   }
 
@@ -1638,6 +1646,7 @@ export class AppScreens {
 
   advanceFlashback(): void {
     if (this.active !== 'flashback' || this.fbCompleted) return;
+    if (this.film) return this.film.next();
     const lastIdx = this.flashbackSlides.length - 1;
     if (this.fbSlideIndex < lastIdx) {
       this.enterFlashbackSlide(this.fbSlideIndex + 1);
@@ -1649,6 +1658,8 @@ export class AppScreens {
   private finishFlashback(): void {
     if (this.fbCompleted) return;
     this.fbCompleted = true;
+    this.film?.close();
+    this.film = undefined;
     renderCaption(this.flashbackCaptionEl, null, '');
     this.fbEndTailSec = null;
     this.callbacks.onStopBriefingAudio?.();
@@ -1798,6 +1809,7 @@ export class AppScreens {
 
   private tickFlashback(dtSec: number): void {
     if (this.fbCompleted) return;
+    if (this.film) return this.film.tick(dtSec);
     const slide = this.flashbackSlides[this.fbSlideIndex];
     if (!slide) return;
     const audioTime = slide.audio ? this.callbacks.onGetBriefingAudioTime?.() ?? null : null;
@@ -1813,33 +1825,8 @@ export class AppScreens {
       this.fbElapsedSec += Math.max(0, dtSec);
     }
     syncPicture(this.flashbackPlates[this.fbActivePlateSlot], slide, this.fbElapsedSec);
-    if (slide.id === 'flashback_05_northbound') {
-      const arrived = this.fbElapsedSec >= slide.captions[1]!.startSec;
-      if (arrived === this.flashbackTitleCardEl.hidden) {
-        const plate = this.flashbackPlates[this.fbActivePlateSlot];
-        plate.src = resolvePublicUrl(arrived ? SUFFOLK_REFLECTION.image : slide.image);
-        plate.alt = arrived ? SUFFOLK_REFLECTION.titleCard! : slide.captions[0]!.text;
-        this.flashbackTitleCardEl.textContent = SUFFOLK_REFLECTION.titleCard;
-        this.flashbackTitleCardEl.hidden = !arrived;
-        updateTacticalKey(this.flashbackCutsceneEl, arrived ? undefined : slide.tacticalKey);
-      }
-    }
-    syncTacticalKey(this.flashbackCutsceneEl, slide, this.fbElapsedSec);
     const caption = getCaptionAtTime(slide, this.fbElapsedSec);
     if (caption !== this.fbLastCaption) {
-      if (slide.id === 'flashback_01_blast') {
-        const horizon = this.fbElapsedSec >= slide.captions[2]!.startSec;
-        this.flashbackCutsceneEl.classList.toggle('is-horizon', horizon);
-        const plate = this.flashbackPlates[this.fbActivePlateSlot];
-        const src = resolvePublicUrl(horizon ? SUZZARA_HORIZON : slide.image);
-        if (plate.getAttribute('src') !== src) {
-          plate.src = src;
-          plate.alt = horizon ? 'O horizonte reaparece além do arco da cabine.' : 'Clarão na cabine.';
-        }
-      } else if (slide.id === 'flashback_03_realengo') {
-        this.flashbackStampEl.textContent = this.fbElapsedSec >= slide.captions[1]!.startSec
-          ? 'Escola Militar de Aviação · 1939–1940' : slide.stamp;
-      }
       if (caption) this.callbacks.onVoiceCue?.();
       this.fbLastCaption = caption;
       renderCaption(this.flashbackCaptionEl, slide.audio ? slide.speaker : null, caption);
@@ -1864,8 +1851,6 @@ export class AppScreens {
   private preloadFlashbackImages(): void {
     if (typeof Image === 'undefined') return;
     const images = this.flashbackSlides.map(slide => slide.image);
-    if (this.flashbackSlides === FLASHBACK_SLIDES) images.push(SUZZARA_HORIZON, SUFFOLK_REFLECTION.image);
-    if (this.flashbackSlides === FLASHBACK_SLIDES && !this.replay) images.push(getBriefingSlides('suffolk')[0]!.image);
     for (const image of images) {
       const img = new Image();
       img.src = resolvePublicUrl(image);
@@ -1889,7 +1874,6 @@ export class AppScreens {
     this.flashbackCutsceneEl.dataset.slide = String(index);
     this.flashbackCutsceneEl.dataset.slideId = slide.id;
     this.flashbackCutsceneEl.classList.remove('media-pending');
-    q(this.flashbackCutsceneEl, '.diary-credit').hidden = slide !== FLASHBACK_SLIDES[0];
     updateTacticalKey(this.flashbackCutsceneEl, slide.tacticalKey);
     this.flashbackAudioPromptBtn.hidden = true;
     this.clearGamepadFocusClass();
@@ -1947,7 +1931,7 @@ export class AppScreens {
     this.focusElement(this.flashbackNextBtn);
 
     renderCaption(this.flashbackCaptionEl, null, '');
-    const nextAudio = this.flashbackSlides[index + 1]?.audio ?? (this.flashbackSlides === FLASHBACK_SLIDES && !this.replay ? getBriefingSlides('suffolk')[0]!.audio : '');
+    const nextAudio = this.flashbackSlides[index + 1]?.audio;
     if (!slide.audio) {
       this.callbacks.onStopBriefingAudio?.();
       if (nextAudio) this.callbacks.onPreloadBriefingAudio?.(resolvePublicUrl(nextAudio));
@@ -2418,6 +2402,8 @@ export class AppScreens {
       this.screens.briefing.classList.remove('is-cutscene');
     }
     if (prev === 'flashback' && screen !== 'flashback') {
+      this.film?.close();
+      this.film = undefined;
       clearVideo(this.flashbackCutsceneEl);
       this.epilogue = false;
       this.callbacks.onStopBriefingAudio?.();
@@ -2448,10 +2434,9 @@ export class AppScreens {
         this.focusElement(q<HTMLButtonElement>(pause, '[data-action="resume"]'), false);
       }
     } else if (screen === 'briefing') {
-      const apron = prev === 'flashback' && !this.flashbackTitleCardEl.hidden;
       if (this.cutsceneSlides.length) {
         const previous = prev === 'suffolk_debrief' ? q<HTMLImageElement>(this.screens.suffolk_debrief, '.suffolk-pencil').src
-          : apron ? this.flashbackPlates[this.fbActivePlateSlot].src : '';
+          : '';
         this.enterCutsceneSlide(0, previous, piaveScene);
       } else {
         this.skipCutscene();
@@ -2472,7 +2457,20 @@ export class AppScreens {
       }
       this.fbDots = dots;
       this.flashbackCutsceneEl.classList.add('is-cutscene');
-      this.enterFlashbackSlide(0);
+      if (this.flashbackSlides === FLASHBACK_SLIDES) {
+        this.callbacks.onStopBriefingAudio?.();
+        this.flashbackAudioPromptBtn.hidden = true;
+        this.flashbackTitleCardEl.hidden = this.flashbackStampEl.hidden = true;
+        this.flashbackChapterEl.textContent = 'A VIDA NUM INSTANTE';
+        this.film = playRamosFilm(this.flashbackCutsceneEl, this.lastMuted, () => this.finishFlashback());
+        this.film.pause(this.campaignPaused);
+        this.focusElement(this.flashbackNextBtn);
+        if (!this.replay) {
+          const orders = getBriefingSlides('suffolk')[0]!;
+          new Image().src = resolvePublicUrl(orders.image);
+          this.callbacks.onPreloadBriefingAudio?.(resolvePublicUrl(orders.audio));
+        }
+      } else this.enterFlashbackSlide(0);
     } else if (
       screen === 'menu' ||
       screen === 'game_over' ||
@@ -3295,6 +3293,7 @@ export class AppScreens {
   }
 
   private updateFlashback(muted: boolean): void {
+    this.film?.mute(muted);
     this.flashbackSoundBtn.textContent = muted ? 'SOM: MUDO' : 'SOM: LIGADO';
     this.flashbackSoundBtn.setAttribute('aria-pressed', String(muted));
   }

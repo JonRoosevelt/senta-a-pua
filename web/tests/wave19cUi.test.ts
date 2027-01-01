@@ -175,7 +175,7 @@ describe('Wave 19C identity emblems (happy-dom)', () => {
     root.remove();
   });
 
-  it('maps the four Luz flashback beats: blast watermark, Realengo Army+Brazil, FAB roundel, Suffolk title card', () => {
+  it('matches the film titles to passage navigation', () => {
     const root = makeRoot();
     const callbacks = makeCallbacks();
     const screens = new AppScreens(root, callbacks);
@@ -185,43 +185,11 @@ describe('Wave 19C identity emblems (happy-dom)', () => {
     setChapter(state, 'prologue');
     screens.sync(state, null, false, null, null, { flashbackActive: true });
     const fb = root.querySelector<HTMLElement>('[data-screen="flashback"]')!;
-    const emblem = () => fb.querySelector<HTMLImageElement>('[data-role="fb-emblem"]')!.getAttribute('src') ?? '';
-    const flag = () => fb.querySelector<HTMLImageElement>('[data-role="fb-flag"]')!;
-    const next = () => fb.querySelector<HTMLButtonElement>('[data-role="fb-next"]')!.click();
-    const slide = () => fb.querySelector('[data-role="flashback-cutscene"]')!.getAttribute('data-slide');
-
-    // Beat 1 — blast: Senta a Pua watermark pill.
-    expect(slide()).toBe('0');
-    expect(emblem()).toContain('/emblems/emblem_senta_a_pua.png');
-    expect(fb.querySelector('[data-role="fb-badge-label"]')!.textContent).toBe('SENTA A PUA!');
-    // Bottom subtitle zone present (safe-area container, separate from badges).
-    expect(fb.querySelector('.cutscene-bottom [data-role="fb-caption"]')).not.toBeNull();
-
-    // Beat 3 — Realengo: Exército Brasileiro 64 badge + Brazil flag pill.
-    next();
-    next();
-    expect(slide()).toBe('2');
-    expect(emblem()).toContain('/emblems/emblem_exercito_brasileiro.png');
-    expect(flag().hidden).toBe(false);
-    expect(flag().getAttribute('src')).toContain('/emblems/flag_brazil_1944.png');
-    expect(fb.querySelector('[data-role="fb-badge-label"]')!.textContent).toBe('ESCOLA MILITAR DE REALENGO · 1937');
-
-    next();
-    expect(slide()).toBe('3');
-    expect(fb.querySelector('[data-role="fb-badge-label"]')!.textContent).toBe('MARIA INAH');
-    next();
-    expect(emblem()).toContain('/emblems/emblem_fab_roundel.png');
-    expect(fb.querySelector('[data-role="fb-badge-label"]')!.textContent).toBe('FORÇA AÉREA BRASILEIRA');
-
-    next();
-    screens.tickBriefing(5.505);
-    expect(slide()).toBe('5');
-    expect(emblem()).toContain('/emblems/emblem_senta_a_pua.png');
-    expect(fb.querySelectorAll('[data-role="fb-titlecard"]:not([hidden])')).toHaveLength(1);
-    expect(fb.querySelector<HTMLDivElement>('[data-role="fb-titlecard"]')!.hidden).toBe(false);
-    expect(fb.querySelector('[data-role="fb-titlecard"]')!.textContent).toBe('Suffolk · Agosto de 1944');
-    expect(fb.querySelector<HTMLImageElement>('[data-role="fb-flag"]')!.hidden).toBe(false);
-    expect(fb.querySelector<HTMLImageElement>('[data-role="fb-flag2"]')!.hidden).toBe(false);
+    const title = fb.querySelector<HTMLImageElement>('.ramos-picture img:last-of-type')!;
+    for (const label of ['Roberto Pessoa Ramos', 'João Pessoa', 'Realengo', 'Casamento', 'Atlântico Sul', 'Long Island', 'Suzzara']) {
+      expect(title.alt).toContain(label);
+      screens.advanceFlashback();
+    }
     root.remove();
   });
 

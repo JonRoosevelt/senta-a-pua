@@ -488,3 +488,9 @@ A direção de arte do projeto segue o estilo **low-poly de alto contraste**:
 > - [x] Play the 36.5-second film only after the player confirms New Game. End on the emblem, then play the occupied formation and Ramos's diary once. Continue, mission selection, Gym and restart bypass the film.
 > - [x] Keep all eight captions clear of the emblem. Chrome showed 12 px of clearance at 568 × 320. All 1,377 tests, TypeScript diagnostics, three builds and both release checks passed against the candidate based on `a3201e1` (same tree as staging `6fdbb15`).
 > - [ ] Verify the protected staging revision and check audible playback on a phone before production approval.
+
+> **Web staging · Ramos after the Suzzara blast · 1 January 2027**
+>
+> - [x] Play the approved 54.830 s film after the live radio and metal strike. Start the memories at 4.601 s, return to the blind cockpit at 40.971 s and start clearing the glass at 41.121 s. Keep the 18 captions on the media clock and use the same timeline for stills.
+> - [x] Preserve passage replay, reading, pause, skip and the single save at Suffolk orders. TypeScript, 1,374 tests, three builds and both release checks passed locally.
+> - [ ] Check the full attack through Suffolk orders with audible playback, touch and controller input. Verify the deployed media on iPhone and in the installed PWA.

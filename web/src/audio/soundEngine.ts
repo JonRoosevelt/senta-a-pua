@@ -326,10 +326,10 @@ export class SoundEngine {
     this.music = undefined;
   }
 
-  syncMusic(mission: MissionRuntimeState | null, railAttack = false, flashbackSlideId?: string): void {
+  syncMusic(mission: MissionRuntimeState | null, railAttack = false): void {
     const { ctx, master } = this;
     if (!ctx || !master) return;
-    const track = mission && campaignMusic(mission.screen, mission.state, railAttack, this.memoryPlayback?.phase, flashbackSlideId);
+    const track = mission && campaignMusic(mission.screen, mission.state, railAttack, this.memoryPlayback?.phase);
     const speech = this.voicePlaying || this.radioSource || this.memoryPlayback?.cue;
     if (this.music && this.music.track !== track) this.stopMusic();
     if (!track) return;

@@ -166,31 +166,8 @@ describe('Wave 21 #2: flashback badge + chapter label restack', () => {
     expect(rule(css, '.campaign-frame .flashback-top-left')).toContain('max-width: none');
     expect(rule(css, '.campaign-frame .cutscene-topbar')).toContain('grid-row: 1');
 
-    const root = makeRoot();
-    const screens = new AppScreens(root, makeCallbacks());
-    const state = createInitialGameState();
-    state.mission.screen = 'mission';
-    state.mission.state = 'FLASHBACK_LIFE';
-    setChapter(state, 'prologue');
-    screens.sync(state, null, false, null, null, { flashbackActive: true });
-    const fb = root.querySelector<HTMLElement>('[data-screen="flashback"]')!;
-    const topbar = fb.querySelector('.cutscene-topbar')!;
-    const column = topbar.querySelector<HTMLElement>('.flashback-top-left')!;
-    expect(column).not.toBeNull();
-    expect(column.children[0]!.classList.contains('flashback-badge')).toBe(true);
-    const chapterEl = column.querySelector<HTMLElement>('[data-role="fb-chapter"]')!;
-    expect(column.children[1]).toBe(chapterEl);
-    expect(chapterEl.textContent).toBe('A VIDA NUM INSTANTE · I');
-    // Not a sibling of the topbar column anymore (old absolute placement removed).
-    expect(fb.querySelectorAll('[data-role="fb-chapter"]')).toHaveLength(1);
-    // Bottom subtitle container and caption remain in the safe bottom zone.
-    expect(fb.querySelector('.cutscene-bottom [data-role="fb-caption"]')).not.toBeNull();
     expect(rule(css, '\n.cutscene-stamp')).toContain('bottom: var(--scene-strip)');
     expect(css).toContain('--scene-strip: calc(var(--caption-bottom) + 4.05 * var(--caption-size)');
-    // Slide change updates the stacked chapter label.
-    fb.querySelector<HTMLButtonElement>('[data-role="fb-next"]')!.click();
-    expect(chapterEl.textContent).toBe('A VIDA NUM INSTANTE · II');
-    root.remove();
   });
 });
 
