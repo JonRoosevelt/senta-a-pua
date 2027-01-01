@@ -102,10 +102,25 @@ export function syncTacticalKey(frame: HTMLElement, slide: BriefingSlide, elapse
   }
 }
 
+export function clearVideo(frame: HTMLElement): void {
+  const video = frame.querySelector<HTMLVideoElement>('.campaign-video');
+  if (!video) return;
+  video.onloadeddata = video.onerror = null;
+  video.pause();
+  video.removeAttribute('src');
+  video.load?.();
+  video.remove();
+}
+
+export function pauseVideo(frame: HTMLElement): void {
+  const video = frame.querySelector<HTMLVideoElement>('.campaign-video');
+  if (video && !video.paused) video.pause();
+}
+
 export function prepareFrame(frame: HTMLElement, passage: CampaignPassage, sequence: readonly CampaignPassage[]): void {
   frame.dataset.template = passage.template;
   frame.classList.toggle('is-briefing-map', passage.template === 'briefing' && !!passage.map);
-  frame.querySelector('.campaign-video')?.remove();
+  clearVideo(frame);
   const measure = frame.querySelector<HTMLElement>('.cue-measure')!;
   const reading = frame.querySelector<HTMLElement>('.campaign-reading')!;
   measure.replaceChildren();
@@ -133,18 +148,37 @@ export function prepareFrame(frame: HTMLElement, passage: CampaignPassage, seque
   reading.scrollTop = 0;
 }
 
+const VIDEO_DRIFT_TOLERANCE_SEC = 0.35;
+
+function canSeekTo(video: HTMLVideoElement, target: number): boolean {
+  const { seekable } = video;
+  if (!seekable) return false;
+  for (let i = 0; i < seekable.length; i += 1) {
+    if (target >= seekable.start(i) - 0.05 && target <= seekable.end(i) + 0.05) return true;
+  }
+  return false;
+}
+
 export function prepareVideo(frame: HTMLElement, slide: BriefingSlide, url: (src: string) => string): void {
   if (!slide.video || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   const video = document.createElement('video');
   video.className = 'campaign-video';
   video.setAttribute('aria-hidden', 'true');
+  // Keep laid out (opacity: 0 until loadeddata) because WebKit defers preload on display:none media.
+  video.setAttribute('muted', '');
+  video.setAttribute('playsinline', '');
   video.muted = true;
+  video.defaultMuted = true;
   video.playsInline = true;
-  video.hidden = true;
-  video.onloadeddata = () => { video.hidden = false; };
-  video.onerror = () => video.remove();
+  video.preload = 'auto';
+  video.disableRemotePlayback = true;
+  const reveal = () => { video.classList.add('is-ready'); };
+  video.onloadeddata = reveal;
+  video.onerror = () => clearVideo(frame);
   video.src = url(slide.video);
   frame.querySelector('.cutscene-vignette')!.before(video);
+  video.load?.();
+  if (video.readyState >= 2) reveal();
 }
 
 export function preparePlate(plate: HTMLImageElement, slide: BriefingSlide): void {
@@ -161,9 +195,19 @@ export function preparePlate(plate: HTMLImageElement, slide: BriefingSlide): voi
 }
 
 export function syncPicture(plate: HTMLImageElement, slide: BriefingSlide, elapsed: number): void {
-  const video = slide.video && plate.parentElement!.querySelector<HTMLVideoElement>('.campaign-video');
-  if (video && !video.hidden && !video.seeking && Math.abs(video.currentTime - elapsed) > 1 / 30) {
-    video.currentTime = Math.min(elapsed, video.duration);
+  const video = slide.video ? plate.parentElement!.querySelector<HTMLVideoElement>('.campaign-video') : null;
+  if (video && video.readyState >= 2) {
+    video.classList.add('is-ready');
+    const target = Math.min(elapsed, slide.durationSec);
+    // WebKit can stall indefinitely on a paused sub-frame seek.
+    if (video.paused && !video.ended) {
+      void video.play().catch(error => {
+        if (error.name !== 'AbortError' && video.parentElement) clearVideo(video.parentElement);
+      });
+    } else if (!video.ended && !video.seeking && canSeekTo(video, target) &&
+      (Math.abs(video.currentTime - target) > VIDEO_DRIFT_TOLERANCE_SEC || elapsed >= slide.durationSec)) {
+      video.currentTime = target;
+    }
   }
   const { from, to } = slide.kenBurns;
   if (from === to) return;

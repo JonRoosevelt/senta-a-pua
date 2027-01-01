@@ -2,10 +2,32 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 
 const retired = new Set(readFileSync('retired-assets.txt', 'utf8').trim().split(/\r?\n/));
-assert.equal(retired.size, 62);
+assert.equal(retired.size, 63);
 for (const path of retired) {
   assert(existsSync('public/' + path), path);
   assert(!existsSync('dist/' + path), path);
+}
+assert(retired.has('briefing/suzzara/07-pisa.webp'));
+for (const file of ['formation.mp4', 'diary.mp4', 'formation.webp', 'diary.webp', '04-ruth.webp', '05-horizon.webp', 'suzzara-map.svg']) {
+  assert(existsSync('dist/briefing/suzzara/' + file), 'dist/briefing/suzzara/' + file);
+}
+for (const clip of ['formation.mp4', 'diary.mp4']) {
+  const bytes = readFileSync('dist/briefing/suzzara/' + clip);
+  const atoms = [];
+  let offset = 0;
+  while (offset + 8 <= bytes.length) {
+    let size = bytes.readUInt32BE(offset);
+    const type = bytes.toString('ascii', offset + 4, offset + 8);
+    if (size === 1) size = Number(bytes.readBigUInt64BE(offset + 8));
+    assert(size >= 8, clip + ' invalid MP4 box');
+    atoms.push(type);
+    offset += size;
+  }
+  assert.equal(atoms[0], 'ftyp', clip + ' missing ftyp');
+  const moov = atoms.indexOf('moov');
+  const mdat = atoms.indexOf('mdat');
+  assert(moov > 0 && mdat > moov, clip + ' is not faststart');
+  assert(!bytes.includes(Buffer.from('soun', 'ascii')), clip + ' must not contain audio');
 }
 assert(retired.has('audio/briefing/intro_01.mp3'));
 assert(existsSync('dist/audio/suzzara/intro_01.mp3'));

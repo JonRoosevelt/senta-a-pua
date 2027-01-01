@@ -3630,8 +3630,8 @@ body.input-keyboard-nav .cutscene-ctrl-btn:focus-visible {
 
 .campaign-frame .cutscene-eyebrow { padding: 3px 6px; flex: 0 1 auto; }
 .campaign-frame :is(.cutscene-stamp, .flashback-title-card) { justify-self: start; }
-.campaign-frame[data-slide-id="intro_01"] :is(.cutscene-plate, .campaign-video) { object-position: 40% 58%; }
-.campaign-frame:is([data-slide-id="intro_05"], [data-slide-id="ring"]) :is(.cutscene-plate, .campaign-video) { object-position: 38% 58%; }
+.campaign-frame[data-slide-id="intro_01"] :is(.cutscene-plate, .campaign-video) { object-position: 50% 50%; }
+.campaign-frame[data-slide-id="ring"] :is(.cutscene-plate, .campaign-video) { object-position: 38% 58%; }
 .campaign-frame[data-slide-id="flashback_02_roots_inah"] :is(.cutscene-plate, .campaign-video) { object-position: 72% 45%; }
 .campaign-frame[data-slide-id="flashback_03_realengo"] :is(.cutscene-plate, .campaign-video) { object-position: 38% 28%; }
 
@@ -3657,6 +3657,48 @@ body.input-keyboard-nav .cutscene-ctrl-btn:focus-visible {
   .campaign-frame .cutscene-pause-hint { grid-area: 1 / 1 / 2 / -1; max-width: none; }
   .campaign-frame .campaign-strip { grid-area: 2 / 1; min-width: 0; }
   .campaign-frame .cutscene-bottom .screen-btn { grid-area: 2 / 2; min-width: 0; padding-inline: 8px; }
+}
+
+@media (orientation: landscape) {
+  .campaign-frame[data-slide-id="intro_05"]:has(.campaign-reading[hidden]) {
+    .cutscene-art::before {
+      content: '';
+      position: absolute;
+      inset: -20px;
+      background: url('/briefing/suzzara/diary.webp') center / cover;
+      filter: blur(14px);
+    }
+
+    :is(.cutscene-plate, .campaign-video) {
+      object-fit: contain;
+      background: transparent;
+    }
+
+    .cutscene-vignette { background: none; }
+    .cutscene-controls {
+      position: absolute;
+      top: var(--caption-top);
+      right: var(--caption-right);
+      max-width: 26%;
+    }
+
+    .cutscene-eyebrow { max-width: 47%; }
+    .cutscene-bottom { display: contents; }
+    .campaign-strip {
+      grid-area: 4 / 1;
+      align-self: start;
+      width: 44%;
+      margin: 6px 0 0;
+      z-index: 4;
+    }
+
+    .cutscene-bottom-actions {
+      display: flex;
+      grid-area: 5 / 1;
+      justify-self: end;
+      z-index: 4;
+    }
+  }
 }
 
 .campaign-frame .cutscene-bottom-actions { min-height: 46px; }
@@ -3794,8 +3836,11 @@ body.input-keyboard-nav .cutscene-ctrl-btn:focus-visible {
   height: 100%;
   object-fit: cover;
   background: #0d1115;
+  opacity: 0;
   pointer-events: none;
 }
+
+.campaign-video.is-ready { opacity: 1; }
 
 @media (prefers-reduced-motion: no-preference) {
   .campaign-frame:not(.is-briefing-map, .is-tactical-plate, .is-horizon) .cutscene-plate.is-animating {

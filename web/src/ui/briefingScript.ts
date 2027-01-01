@@ -269,7 +269,8 @@ export const PROLOGUE_BRIEFING_SLIDES: ReadonlyArray<BriefingSlide> = [
   {
     template: 'cutscene',
     id: 'intro_01',
-    image: '/briefing/suzzara/07-pisa.webp',
+    image: '/briefing/suzzara/formation.webp',
+    video: '/briefing/suzzara/formation.mp4',
     imageAlt: 'Dois caças sobrevoam os campos à tarde.',
     speaker: CAST.ramos.name,
     audio: '/audio/suzzara/intro_01.mp3',
@@ -282,8 +283,9 @@ export const PROLOGUE_BRIEFING_SLIDES: ReadonlyArray<BriefingSlide> = [
   {
     template: 'cutscene',
     id: 'intro_05',
-    image: '/briefing/suzzara/04-ruth.webp',
-    imageAlt: 'Mão de Ramos sobre o diário, com a aliança à vista.',
+    image: '/briefing/suzzara/diary.webp',
+    video: '/briefing/suzzara/diary.mp4',
+    imageAlt: 'Piloto à mesa com o diário aberto, aliança na mão esquerda e luvas de voo ao lado.',
     speaker: CAST.ramos.name,
     audio: '/audio/suzzara/intro_05-ruth.mp3',
     durationSec: 6.8,
@@ -607,7 +609,7 @@ export const MARCH_EPILOGUE: readonly FlashbackSlide[] = [
   },
   {
     ...FLASHBACK_SLIDES[0]!, clearCaptionOnEnd: false, id: 'ring', chapterLabel: 'Livorno', stamp: 'Livorno · 4 de março de 1945',
-    image: PROLOGUE_BRIEFING_SLIDES[1]!.image, kenBurns: { from: stillPose, to: stillPose },
+    image: '/briefing/suzzara/04-ruth.webp', kenBurns: { from: stillPose, to: stillPose },
     audio: '', durationSec: 4, ttsText: '',
     captions: [{ startSec: 0, endSec: 4, text: 'Foi nesse dia que soube do nascimento da Ruth.' }],
   },

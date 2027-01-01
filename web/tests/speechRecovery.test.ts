@@ -201,6 +201,38 @@ it('plays preloaded WebAudio voiceover across pause/resume, fences stale ends an
   fallback.stopVoiceover();
 });
 
+it('waits for decoding but releases a started voice when the running audio clock stays frozen', async () => {
+  vi.useFakeTimers();
+  let resolve!: (buffer: { duration: number }) => void;
+  const decoded = new Promise<{ duration: number }>(done => { resolve = done; });
+  vi.stubGlobal('fetch', async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) }));
+  const sound = new SoundEngine();
+  const ctx = {
+    state: 'running', currentTime: 0.0058, decodeAudioData: () => decoded,
+    createBufferSource: () => ({ connect: vi.fn(), start: vi.fn(), stop: vi.fn(), disconnect: vi.fn() }),
+    createGain: () => ({ gain: {}, connect: vi.fn(), disconnect: vi.fn() }),
+  };
+  Object.assign(sound, { ctx, master: {} });
+  const onBlocked = vi.fn();
+  sound.playVoiceover('/diary.mp3', { onBlocked });
+  await vi.advanceTimersByTimeAsync(SPEECH_WAIT_SEC * 1000 - 1);
+  expect(sound.getVoiceoverTimeSec()).toBe('pending');
+  resolve({ duration: 6.8 });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(sound.getVoiceoverTimeSec()).toBe(0);
+  vi.advanceTimersByTime(1000);
+  expect(onBlocked).toHaveBeenCalledOnce();
+  expect(sound.getVoiceoverTimeSec()).toBeNull();
+
+  sound.playVoiceover('/next.mp3', { onBlocked });
+  await vi.advanceTimersByTimeAsync(0);
+  ctx.currentTime += 1;
+  vi.advanceTimersByTime(1000);
+  expect(sound.getVoiceoverTimeSec()).toBeCloseTo(1);
+  expect(onBlocked).toHaveBeenCalledOnce();
+  sound.stopVoiceover();
+});
+
 it('bounds retained WebAudio voiceBuffers to active and next including late decode responses', async () => {
   const sources: Array<{ onended: (() => void) | null; stop: ReturnType<typeof vi.fn> }> = [];
   const deferred = new Map<string, (buf: { duration: number }) => void>();

@@ -1,4 +1,4 @@
-import { updateTacticalKey, syncTacticalKey, campaignFrame, captionStrip, frameControls, prepareFrame, preparePlate, prepareVideo, renderCaption, syncPicture } from './campaignFrame.ts';
+import { clearVideo, pauseVideo, updateTacticalKey, syncTacticalKey, campaignFrame, captionStrip, frameControls, prepareFrame, preparePlate, prepareVideo, renderCaption, syncPicture } from './campaignFrame.ts';
 import { CAST } from '../audio/characters.ts';
 import { getTimedCaption, SEGUNDA_DIARY } from '../audio/segundaAudio.ts';
 import type { OrdnanceStatus } from '../combat/ordnance.ts';
@@ -1101,6 +1101,7 @@ export class AppScreens {
     const frame = this.campaignFrame;
     if (!frame) return;
     frame.classList.toggle('campaign-paused', this.campaignPaused);
+    if (this.campaignPaused) pauseVideo(frame);
     q(frame, '[data-action="campaign-pause"]').textContent = this.manualPause ? 'RETOMAR' : 'PAUSAR';
     q(frame, '[data-action="campaign-replay"]').hidden = !this.manualPause;
     this.callbacks.onPauseBriefing?.(this.campaignPaused);
@@ -1261,10 +1262,12 @@ export class AppScreens {
       case 'launch':
         if (this.active !== 'briefing' || button.matches(':disabled')) return;
         if (button === this.cutsceneLaunchBtn && (!this.slideRevealShown || this.briefingCutsceneEl.dataset.template !== 'briefing')) return;
+        clearVideo(this.briefingCutsceneEl);
         this.callbacks.onStopBriefingAudio?.();
         this.callbacks.onLaunch();
         break;
       case 'back':
+        clearVideo(this.briefingCutsceneEl);
         this.callbacks.onStopBriefingAudio?.();
         this.callbacks.onBackToMenu();
         break;
@@ -1556,6 +1559,7 @@ export class AppScreens {
 
   private showBriefingCard(mapFailed = false): void {
     this.resetPlayback();
+    clearVideo(this.briefingCutsceneEl);
     this.callbacks.onStopBriefingAudio?.();
     this.piave.cancel();
     this.briefingMode = 'card';
@@ -1709,6 +1713,7 @@ export class AppScreens {
     }
     this.briefingCutsceneEl.classList.toggle('media-pending', audioTime === 'pending');
     if (audioTime === 'pending') {
+      pauseVideo(this.briefingCutsceneEl);
       this.lastCaptionText = renderCaption(this.cutsceneCaptionEl, null, '');
       return;
     }
@@ -1798,6 +1803,7 @@ export class AppScreens {
     const audioTime = slide.audio ? this.callbacks.onGetBriefingAudioTime?.() ?? null : null;
     this.flashbackCutsceneEl.classList.toggle('media-pending', audioTime === 'pending');
     if (audioTime === 'pending') {
+      pauseVideo(this.flashbackCutsceneEl);
       this.fbLastCaption = renderCaption(this.flashbackCaptionEl, null, '');
       return;
     }
@@ -2405,12 +2411,14 @@ export class AppScreens {
     this.clearGamepadFocusClass();
     this.callbacks.onScreenTransition?.();
     if (prev === 'briefing' && screen !== 'briefing') {
+      clearVideo(this.briefingCutsceneEl);
       this.piave.cancel();
       this.callbacks.onStopBriefingAudio?.();
       this.slideEndTailSec = null;
       this.screens.briefing.classList.remove('is-cutscene');
     }
     if (prev === 'flashback' && screen !== 'flashback') {
+      clearVideo(this.flashbackCutsceneEl);
       this.epilogue = false;
       this.callbacks.onStopBriefingAudio?.();
       this.fbEndTailSec = null;

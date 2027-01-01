@@ -474,3 +474,11 @@ A direção de arte do projeto segue o estilo **low-poly de alto contraste**:
 >
 > - [x] Unificar legendas, leitura, pausa e repetição nas cenas e nos briefings dos quatro capítulos. Atualizar as falas e o diário de Ramos.
 > - [x] Reservar a abertura do Piave com Ramos para a campanha. A seleção de missão começa nas ordens do comandante.
+
+> **Prévia web · Abertura de Suzzara em vídeo · 01/01/2027**
+>
+> - [x] Substituir a abertura de Suzzara pelos dois clipes H.264 mudos em `faststart` (`formation.mp4` e `diary.mp4`, sem faixa de áudio) sincronizados com a narração em português, legendas, pausa, leitura, repetição, pulo e ordens interativas no mapa, usando os quadros estáticos aprovados (`formation.webp` e `diary.webp`) como fallback de erro ou movimento reduzido e preservando `04-ruth.webp` no epílogo da aliança.
+> - [x] Corrigir o pré-carregamento oculto e o seek em subquadro pausado para compatibilidade com WebKit, aposentar `07-pisa.webp` do build de produção e validar análise de tipos, 1.369 testes em 107 arquivos, builds de QA, prévia e produção sem vazamentos.
+> - [x] Conferir movimento em Chrome e WebKit a 844 × 390 sobre `688fe33`. Os dois vídeos chegaram ao fim (2,420 s e 6,800 s). A pausa sem legenda durou cerca de 0,5 s antes do mapa.
+> - [x] Move diary captions over the window and keep the ring, gloves, book and face visible in landscape. Chrome and WebKit passed at 640 × 320, 844 × 390 and 1280 × 720. After playback starts, a frozen narration clock now triggers fallback after 500 ms. Loading still allows six seconds. All 1,370 tests and the QA, preview and production builds passed.
+> - [ ] Validar sincronização com áudio audível em staging e no celular antes da aprovação para `main`. No teste local sem interface, o relógio de áudio travou e a abertura usou o temporizador de contingência.
