@@ -1,3 +1,4 @@
+import { playHistoricalIntro } from './ui/historicalIntro.ts';
 import { PROLOGUE_CONFIG } from './mission/prologueConfig.ts';
 import { SoundEngine } from './audio/soundEngine.ts';
 import { clearRadio } from './mission/missionFlow.ts';
@@ -556,8 +557,10 @@ async function boot(): Promise<void> {
     sound.syncMemory(frame);
   });
 
+  let intro: ReturnType<typeof playHistoricalIntro> | null = null;
   let piaveReturnPreloaded = false;
   const syncScreens = (piaveReturn = false): void => {
+    if (intro) return;
     const chapter = getChapter(state);
     const inPiaveReturn = chapter === 'piave' && state.mission.screen === 'mission' &&
       state.mission.state === 'RETURN_TO_BASE';
@@ -756,7 +759,8 @@ async function boot(): Promise<void> {
       session.continueFromMenu();
       enterChapter();
     },
-    onNewGame: () => {
+    onNewGame: source => {
+      if (intro) return;
       sound.unlock();
       sound.handleEvents([{ type: 'ui_confirm' }]);
       endReconIfActive();
@@ -764,7 +768,17 @@ async function boot(): Promise<void> {
       sound.setBlastMuffle(false);
       canopyOil.reset();
       session.newCampaign();
-      enterChapter();
+      if (source !== 'menu' || gymModule || exercise) return enterChapter();
+      sound.stopMusic(0);
+      gamepadUi.requireRelease();
+      intro = playHistoricalIntro(resolvePublicUrl('/briefing/historical-intro.mp4'), sound.isMuted,
+        () => sound.toggleMute(), () => {
+          intro = null;
+          resetInputs();
+          keyboard.waitForNeutralGamepad();
+          gamepadUi.requireRelease();
+          enterChapter();
+        });
     },
     onQuit: () => {
       // Farewell panel is local to AppScreens; nothing to reset.
@@ -1285,6 +1299,11 @@ async function boot(): Promise<void> {
     if (ui.anyFreshInput) {
       deviceTracker.onFreshGamepadInput();
     }
+    if (intro) {
+      if (ui.pause) intro.togglePause();
+      else if (ui.confirm || ui.cancel) intro.finish();
+      return;
+    }
     if (memory.active) {
       memory.gamepad(ui);
       return;
@@ -1325,6 +1344,7 @@ async function boot(): Promise<void> {
   });
   document.addEventListener('visibilitychange', () => {
     memory.suspend(document.hidden || contextLost || !!gym?.choosing);
+    intro?.suspend(document.hidden || contextLost);
     screens.suspendCampaign(document.hidden || contextLost || !!gym?.choosing);
     if (document.visibilityState === 'hidden') {
       sound.syncMusic(null);
@@ -1397,6 +1417,7 @@ async function boot(): Promise<void> {
     ) {
       deviceTracker.onKeyboardNav();
     }
+    if (intro) return intro.key(event);
     if (screens.isOpening() && event.key === 'Enter') {
       event.preventDefault();
       if (!event.repeat) screens.handleKeyboardConfirm();
@@ -1524,6 +1545,7 @@ async function boot(): Promise<void> {
     if (entry?.phase === 'rendered') entry.phase = 'draw';
     sound.syncMusic(null);
     memory.suspend(true);
+    intro?.suspend(true);
     screens.suspendCampaign(true);
     sound.clearSegundaEffects();
     session.segunda.clearLook();
@@ -1531,6 +1553,7 @@ async function boot(): Promise<void> {
   canvas.addEventListener('webglcontextrestored', () => {
     contextLost = false;
     memory.suspend(document.hidden);
+    intro?.suspend(document.hidden);
     screens.suspendCampaign(document.hidden || !!gym?.choosing);
     handleViewportChange(true);
   });
@@ -1585,6 +1608,12 @@ async function boot(): Promise<void> {
       (uiActions.pause || uiActions.confirm || uiActions.cancel || uiActions.navX !== 0 || uiActions.navY !== 0)
     ) {
       handleGamepadUi(uiActions);
+    }
+
+    if (intro) {
+      intro.tick(nowMs);
+      requestAnimationFrame(frame);
+      return;
     }
 
     const checkpoint = state.mission.checkpointId;

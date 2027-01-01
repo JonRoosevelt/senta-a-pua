@@ -482,3 +482,9 @@ A direção de arte do projeto segue o estilo **low-poly de alto contraste**:
 > - [x] Conferir movimento em Chrome e WebKit a 844 × 390 sobre `688fe33`. Os dois vídeos chegaram ao fim (2,420 s e 6,800 s). A pausa sem legenda durou cerca de 0,5 s antes do mapa.
 > - [x] Move diary captions over the window and keep the ring, gloves, book and face visible in landscape. Chrome and WebKit passed at 640 × 320, 844 × 390 and 1280 × 720. After playback starts, a frozen narration clock now triggers fallback after 500 ms. Loading still allows six seconds. All 1,370 tests and the QA, preview and production builds passed.
 > - [ ] Validar sincronização com áudio audível em staging e no celular antes da aprovação para `main`. No teste local sem interface, o relógio de áudio travou e a abertura usou o temporizador de contingência.
+
+> **Web staging · Historical opening · 1 January 2027**
+>
+> - [x] Play the 36.5-second film only after the player confirms New Game. End on the emblem, then play the occupied formation and Ramos's diary once. Continue, mission selection, Gym and restart bypass the film.
+> - [x] Keep all eight captions clear of the emblem. Chrome showed 12 px of clearance at 568 × 320. All 1,377 tests, TypeScript diagnostics, three builds and both release checks passed against the candidate based on `a3201e1` (same tree as staging `6fdbb15`).
+> - [ ] Verify the protected staging revision and check audible playback on a phone before production approval.

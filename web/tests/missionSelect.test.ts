@@ -11,6 +11,7 @@ import { stateIndex } from '../src/mission/states.ts';
 import { SaveManager } from '../src/save/saveManager.ts';
 import type { SaveSnapshotV1 } from '../src/save/saveSchema.ts';
 import { MemoryStorage } from '../src/save/storage.ts';
+import { playHistoricalIntro } from '../src/ui/historicalIntro.ts';
 import { AppScreens, type ScreenCallbacks } from '../src/ui/screens.ts';
 
 function legacyPiave(missionIndex: number): SaveSnapshotV1 {
@@ -69,11 +70,88 @@ function mountMenu(session: MissionSession, onStart?: () => void) {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   document.body.replaceChildren();
 });
 
 describe('mission selection', () => {
+  it('plays the historical film only after accepting replacement and hands off once', () => {
+    const storage = new MemoryStorage();
+    const save = new SaveManager(storage);
+    storage.setItem(save.key, JSON.stringify(legacyPiave(0)));
+    const session = createMissionSession(createInitialGameState(), { saveManager: save });
+    session.bootToMenu();
+    const ui = mountMenu(session);
+    const before = storage.dump();
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+    const done = vi.fn(ui.render);
+    let intro!: ReturnType<typeof playHistoricalIntro>;
+    ui.callbacks.onNewGame = vi.fn(source => {
+      expect(source).toBe('menu');
+      session.newCampaign();
+      intro = playHistoricalIntro('/briefing/historical-intro.mp4', true, () => false, done);
+    });
+    ui.click('[data-action="start"]');
+    ui.click('[data-action="new-game"]');
+    ui.click('[data-action="confirm-cancel"]');
+    expect(storage.dump()).toEqual(before);
+    expect(ui.callbacks.onNewGame).not.toHaveBeenCalled();
+    ui.click('[data-action="new-game"]');
+    ui.button('[data-action="confirm-accept"]').click();
+    expect(ui.callbacks.onNewGame).toHaveBeenCalledOnce();
+    expect(save.hasSave()).toBe(false);
+    const dialog = document.querySelector('dialog.historical-intro')!;
+    const video = dialog.querySelector('video')!;
+    expect(video.muted).toBe(true);
+    dialog.querySelector<HTMLButtonElement>('[data-action="toggle-sound"]')!.click();
+    expect(video.muted).toBe(false);
+    intro.togglePause();
+    intro.suspend(true);
+    intro.suspend(false);
+    expect(play).toHaveBeenCalledOnce();
+    intro.togglePause();
+    expect(play).toHaveBeenCalledTimes(2);
+    const caption = dialog.querySelector('.cutscene-caption')!;
+    for (const [time, text] of [[21.42, 'A bordo dos seus P-47,'], [23.5, ''], [33.23, 'Senta a Pua!'], [34.155, '']] as const) {
+      Object.defineProperty(video, 'currentTime', { configurable: true, value: time });
+      intro.tick(performance.now());
+      expect(caption.textContent).toBe(text);
+    }
+    dialog.querySelector<HTMLButtonElement>('[data-action="intro-skip"]')!.click();
+    video.dispatchEvent(new Event('ended'));
+    expect(done).toHaveBeenCalledOnce();
+    expect(dialog.isConnected).toBe(false);
+    expect(getChapter(session.state)).toBe('prologue');
+    expect(ui.root.querySelector('.campaign-video')?.getAttribute('src')).toContain('suzzara/formation.mp4');
+  });
+
+  it('retries blocked playback muted and exits if the retry fails', async () => {
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play')
+      .mockRejectedValueOnce(new DOMException('Gesture required', 'NotAllowedError'))
+      .mockRejectedValueOnce(new Error('Unavailable'));
+    const done = vi.fn();
+    playHistoricalIntro('/briefing/historical-intro.mp4', false, () => true, done);
+    const video = document.querySelector('dialog video') as HTMLVideoElement;
+    await vi.waitFor(() => expect(done).toHaveBeenCalledOnce());
+    expect(play).toHaveBeenCalledTimes(2);
+    expect(video.muted).toBe(true);
+  });
+
+  it.each(['ended', 'error', 'stall', 'Escape'])('clears the historical film once on %s', reason => {
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+    const done = vi.fn();
+    const intro = playHistoricalIntro('/briefing/historical-intro.mp4', false, () => true, done);
+    const video = document.querySelector('dialog video')!;
+    if (reason === 'stall') intro.tick(performance.now() + 11000);
+    else if (reason === 'Escape') intro.key(new KeyboardEvent('keydown', { key: reason }));
+    else video.dispatchEvent(new Event(reason));
+    expect(done).toHaveBeenCalledOnce();
+    expect(video.isConnected).toBe(false);
+    intro.finish();
+    expect(done).toHaveBeenCalledOnce();
+  });
+
   it.each([false, true])('opens once and focuses the first available action with save=%s', saved => {
     const storage = new MemoryStorage();
     const save = new SaveManager(storage);

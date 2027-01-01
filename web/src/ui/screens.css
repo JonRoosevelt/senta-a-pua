@@ -3847,3 +3847,32 @@ body.input-keyboard-nav .cutscene-ctrl-btn:focus-visible {
     animation: cutscene-ken-burns var(--kb-dur) linear paused forwards;
   }
 }
+
+dialog.historical-intro[open] {
+  position: fixed;
+  inset: 0;
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  border: 0;
+  box-sizing: border-box;
+  background: #0d1115;
+  padding: var(--caption-top) var(--caption-right) var(--caption-bottom) var(--caption-left);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  isolation: isolate;
+}
+
+.historical-intro .campaign-video { object-fit: contain; z-index: -1; }
+.historical-intro .cutscene-controls { align-self: end; max-width: 100%; }
+.historical-intro .campaign-strip { min-height: 0; }
+.historical-intro .campaign-strip:has(.cutscene-caption:empty) { padding: 0; }
+
+@media (orientation: landscape) and (max-height: 560px) {
+  .historical-intro .campaign-video {
+    height: calc(100% - env(safe-area-inset-bottom) - 1.5rem);
+  }
+}
