@@ -1162,7 +1162,7 @@ async function boot(): Promise<void> {
       }
       gym?.tick(input.fire);
       const call = session.prologue.flow.radio;
-      if (call?.id === 'pro_hit_blind') call.playing = sound.isBlastRadioPlaying;
+      if (call?.id === 'pro_hit_blind') call.playing = sound.tickBlastRadio(dt);
       session.step(dt, input, startRecon);
       if (suffolkSpawnRevision !== session.suffolk.runwaySpawnRevision ||
           piaveRunwaySpawnRevision !== session.piaveRunwaySpawnRevision) {

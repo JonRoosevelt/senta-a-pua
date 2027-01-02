@@ -39,6 +39,19 @@ function makeCallbacks() {
   return { callbacks, played };
 }
 
+function watchFilm(frame: HTMLElement) {
+  const video = frame.querySelector('video')!;
+  const request = vi.fn((_callback: () => void) => 7);
+  const cancel = vi.fn();
+  Object.defineProperties(video, {
+    paused: { value: false, configurable: true },
+    seeking: { value: false, configurable: true },
+    requestVideoFrameCallback: { value: request, configurable: true },
+    cancelVideoFrameCallback: { value: cancel },
+  });
+  return { video, request, cancel };
+}
+
 function makeRoot(): HTMLElement {
   const root = document.createElement('div');
   document.body.appendChild(root);
@@ -696,6 +709,118 @@ describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', ()
     expect(root.querySelector<HTMLVideoElement>('.ramos-stage video')!.muted).toBe(true);
     expect(played).toEqual([]);
     root.remove();
+  });
+
+  it('offers retry when captions advance for ten seconds without another presented frame', () => {
+    const root = makeRoot();
+    const { callbacks } = makeCallbacks();
+    const screens = new AppScreens(root, callbacks);
+    screens.sync(flashbackState(), null, false, null, null, { flashbackActive: true });
+    const frame = screens.campaignFrame!;
+    const retry = frame.querySelector<HTMLButtonElement>('[data-action="campaign-retry"]')!;
+    const first = watchFilm(frame);
+    first.video.currentTime = 1;
+    screens.tickBriefing(1);
+    first.request.mock.calls[0]![0]();
+    first.video.currentTime = 10;
+    screens.tickBriefing(9);
+    expect(retry.hidden).toBe(true);
+    first.video.currentTime = 11;
+    screens.tickBriefing(1);
+    expect(retry.hidden).toBe(false);
+    expect(first.cancel).toHaveBeenCalledWith(7);
+    expect(first.video.hasAttribute('src')).toBe(false);
+    retry.click();
+    const fresh = watchFilm(frame);
+    expect(fresh.video.currentTime).toBeCloseTo(10.651);
+    expect(frame.querySelectorAll('video')).toHaveLength(1);
+    fresh.video.currentTime = 19;
+    screens.tickBriefing(9);
+    expect(retry.hidden).toBe(true);
+    first.request.mock.calls[1]![0]();
+    fresh.video.currentTime = 20;
+    screens.tickBriefing(1);
+    expect(retry.hidden).toBe(false);
+    expect(callbacks.onFlashbackComplete).not.toHaveBeenCalled();
+    screens.skipCutscene();
+    root.remove();
+  });
+
+  it.each([true, false])('recovers ten seconds after Next without clock progress (seeking at timeout: %s)', seeking => {
+    const root = makeRoot();
+    const { callbacks } = makeCallbacks();
+    const screens = new AppScreens(root, callbacks);
+    screens.sync(flashbackState(), null, false, null, null, { flashbackActive: true });
+    const frame = screens.campaignFrame!;
+    const retry = frame.querySelector<HTMLButtonElement>('[data-action="campaign-retry"]')!;
+    const photos = frame.querySelector<HTMLButtonElement>('[data-action="campaign-stills"]')!;
+    const { video } = watchFilm(frame);
+    frame.querySelector<HTMLButtonElement>('[data-action="flashback-next"]')!.click();
+    expect(video.currentTime).toBeCloseTo(4.601, 3);
+    Object.defineProperty(video, 'seeking', { value: true });
+    screens.tickBriefing(9);
+    expect(retry.hidden).toBe(true);
+    Object.defineProperty(video, 'seeking', { value: seeking });
+    screens.tickBriefing(1);
+    expect(retry.hidden).toBe(false);
+    expect(photos.hidden).toBe(false);
+    expect(frame.querySelector('video')).toBeNull();
+    screens.tickBriefing(10);
+    retry.click();
+    expect(frame.querySelectorAll('video')).toHaveLength(1);
+    const fresh = watchFilm(frame);
+    expect(fresh.video.currentTime).toBeCloseTo(4.601, 3);
+    Object.defineProperty(fresh.video, 'seeking', { value: true });
+    screens.tickBriefing(0.1);
+    Object.defineProperty(fresh.video, 'seeking', { value: false });
+    fresh.video.currentTime += 0.1;
+    screens.tickBriefing(0.1);
+    fresh.request.mock.calls[0]![0]();
+    screens.tickBriefing(9.9);
+    expect(retry.hidden).toBe(true);
+    expect(photos.hidden).toBe(true);
+    expect(frame.querySelector('video')).toBe(fresh.video);
+    screens.skipCutscene();
+    root.remove();
+  });
+
+  it('counts only visible, active motion and cancels the last frame request on skip', () => {
+    const root = makeRoot();
+    const media = vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: true } as MediaQueryList);
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    try {
+      const { callbacks } = makeCallbacks();
+      const screens = new AppScreens(root, callbacks);
+      screens.sync(flashbackState(), null, false, null, null, { flashbackActive: true });
+      const frame = screens.campaignFrame!;
+      const { video, request, cancel } = watchFilm(frame);
+      const advance = (dt: number) => {
+        video.currentTime += dt;
+        screens.tickBriefing(dt);
+        expect(frame.querySelector('video')).toBe(video);
+      };
+      advance(10);
+      frame.querySelector<HTMLButtonElement>('[data-action="campaign-animate"]')!.click();
+      hidden.mockReturnValue(true);
+      advance(10);
+      hidden.mockReturnValue(false);
+      for (const key of ['paused', 'seeking']) {
+        Object.defineProperty(video, key, { value: true });
+        advance(10);
+        Object.defineProperty(video, key, { value: false });
+      }
+      expect(request).not.toHaveBeenCalled();
+      Object.defineProperty(video, 'requestVideoFrameCallback', { value: undefined });
+      advance(10);
+      Object.defineProperty(video, 'requestVideoFrameCallback', { value: request });
+      advance(1);
+      screens.skipCutscene();
+      expect(cancel).toHaveBeenCalledWith(7);
+    } finally {
+      hidden.mockRestore();
+      media.mockRestore();
+      root.remove();
+    }
   });
 
   it.each(['error', 'stall'])('keeps the cockpit blind before and after the memories and finishes once after media %s', reason => {

@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { afterEach, expect, it, vi } from 'vitest';
+import { FIXED_DT } from '../src/core/clock.ts';
+import { PROLOGUE_CONFIG } from '../src/mission/prologueConfig.ts';
+import { createPrologueFlowState, stepPrologueFlow } from '../src/mission/prologueFlow.ts';
 import { RADIO_DUCK_FACTOR } from '../src/audio/radioQueue.ts';
 import { MEMORY_LINES, SEGUNDA_DIARY, SEGUNDA_MEMORY_MASTERS, SEGUNDA_RADIO, type MemoryCue, type MemoryMasters } from '../src/audio/segundaAudio.ts';
 import { SoundEngine } from '../src/audio/soundEngine.ts';
@@ -57,6 +60,49 @@ function fixture(masters: MemoryMasters = {}) {
     cue: MemoryPlayback['cue'] = null, seconds = 0) => sound.syncMemory({ phase, fadeSeconds, paused, cue, seconds });
   return { sound, aircraft, radioDuck, master, wakeGain, wakeDuck, sources, decode, ctx, fetchWake, publish };
 }
+
+it.each(['frozen', 'slow'])('finishes the blast once with a %s running audio clock', speed => {
+  const { sound, ctx, sources } = fixture();
+  const flow = createPrologueFlowState();
+  flow.phase = 'HANGAR_ATTACK';
+  const inputs = { playerX: 0, playerZ: 0, flakDestroyed: 2, trucksDestroyed: 2, hangarDestroyed: true, playerDead: false };
+  stepPrologueFlow(flow, inputs, FIXED_DT);
+  const duration = PROLOGUE_CONFIG.metalStrikeSec;
+  const effectsGain = ctx.createGain();
+  Object.assign(sound, { effectsGain, radioBuffers: new Map([['pro_hit_blind', { duration }]]),
+    sprint2SfxBuffers: new Map([['oilCanopyHit', buffer]]) });
+  sound.syncRadio(flow.radio);
+  const impact = sources[0]!;
+  expect(impact.start).toHaveBeenCalledOnce();
+  const endsAt = ctx.currentTime + duration;
+  const transitions = [];
+  for (let t = 0; t < PROLOGUE_CONFIG.blastDurationSec + duration + 1; t += FIXED_DT) {
+    if (speed === 'slow') {
+      ctx.currentTime += FIXED_DT / 2;
+      if (ctx.currentTime < endsAt && t > duration) expect(flow.radio?.id).toBe('pro_hit_blind');
+      if (ctx.currentTime >= endsAt) impact.onended?.();
+    }
+    if (flow.radio && flow.radio.remainingSec <= 0 && !ctx.suspend.mock.calls.length) {
+      sound.setPaused(true);
+      expect(sound.tickBlastRadio(10)).toBe(true);
+      expect(impact.stop).not.toHaveBeenCalled();
+      sound.setPaused(false);
+    }
+    if (flow.radio) flow.radio.playing = sound.tickBlastRadio(FIXED_DT);
+    const { transition } = stepPrologueFlow(flow, inputs, FIXED_DT);
+    if (transition) transitions.push(transition);
+    sound.syncRadio(flow.radio);
+  }
+  expect(transitions).toEqual(['FLASHBACK_LIFE']);
+  expect(flow.radio).toBeNull();
+  expect(impact.stop).toHaveBeenCalledTimes(speed === 'frozen' ? 1 : 0);
+  expect(effectsGain.disconnect).toHaveBeenCalledTimes(speed === 'frozen' ? 1 : 0);
+  sound.playSfx('oilCanopyHit');
+  expect(sources).toHaveLength(speed === 'frozen' ? 1 : 2);
+  ctx.currentTime += 1;
+  sound.playSfx('oilCanopyHit');
+  expect(sources).toHaveLength(speed === 'frozen' ? 2 : 3);
+});
 
 it.each(['pro_hit_blind', 'first_hit', 'german_response', 'suf_rings'])(
   'ducks ongoing effects only while %s is audible', id => {

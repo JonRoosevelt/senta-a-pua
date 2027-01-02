@@ -83,6 +83,8 @@ export function playRamosFilm(frame: HTMLElement, muted: boolean, done: () => vo
   let time = 0;
   let index = 0;
   let stalled = 0;
+  let frameStall = 0;
+  let frameRequest: number | undefined;
   let fallback = false;
   let paused = false;
   let closed = false;
@@ -118,12 +120,34 @@ export function playRamosFilm(frame: HTMLElement, muted: boolean, done: () => vo
     renderCaption(caption, null, time < cue.endSec ? cue.text : '');
   }
 
+  function stopVideo() {
+    if (frameRequest !== undefined) video.cancelVideoFrameCallback?.(frameRequest);
+    frameRequest = undefined;
+    clearVideo(frame);
+  }
+
+  function watchFrames(dt: number) {
+    if (reduced || document.hidden || video.paused || video.seeking || !video.requestVideoFrameCallback) {
+      frameStall = 0;
+      return;
+    }
+    if (frameRequest === undefined) {
+      const current = video;
+      frameRequest = current.requestVideoFrameCallback(() => {
+        if (closed || fallback || current !== video) return;
+        frameRequest = undefined;
+        frameStall = 0;
+      });
+    }
+    frameStall += dt;
+  }
+
   function fail() {
     if (closed || fallback) return;
     fallback = true;
     if (!reduced) preloadStills();
     frame.classList.remove('media-pending');
-    clearVideo(frame);
+    stopVideo();
     retry.hidden = photos.hidden = false;
     draw();
   }
@@ -138,7 +162,7 @@ export function playRamosFilm(frame: HTMLElement, muted: boolean, done: () => vo
 
   function seek(target: number) {
     time = target;
-    stalled = 0;
+    stalled = frameStall = 0;
     if (!fallback) {
       video.currentTime = target;
       if (!video.readyState) {
@@ -166,7 +190,7 @@ export function playRamosFilm(frame: HTMLElement, muted: boolean, done: () => vo
     video.src = directory + 'film.mp4';
     if (target) seek(target);
     else draw();
-    stalled = 0;
+    stalled = frameStall = 0;
     play();
   }
 
@@ -192,6 +216,7 @@ export function playRamosFilm(frame: HTMLElement, muted: boolean, done: () => vo
     pause(value: boolean) {
       if (value === paused) return;
       paused = value;
+      stalled = frameStall = 0;
       if (paused) video.pause();
       else play();
     },
@@ -200,21 +225,22 @@ export function playRamosFilm(frame: HTMLElement, muted: boolean, done: () => vo
       if (fallback && !photos.hidden) return;
       if (fallback) time += dt;
       else {
-        stalled = time === video.currentTime ? stalled + dt : 0;
+        watchFrames(dt);
+        stalled = !document.hidden && time === video.currentTime ? stalled + dt : 0;
         time = video.currentTime;
         if (!reduced && !revealed && video.readyState >= 2) {
           video.classList.add('is-ready');
           revealed = true;
         }
         frame.classList.toggle('media-pending', stalled > 1);
-        if (stalled >= 10) return fail();
+        if (Math.max(stalled, frameStall) >= 10) return fail();
       }
       if (time >= duration) done();
       else draw();
     },
     close() {
       closed = true;
-      clearVideo(frame);
+      stopVideo();
       bottom.prepend(strip);
       stage.remove();
       frame.classList.remove('ramos-film', 'media-pending');
