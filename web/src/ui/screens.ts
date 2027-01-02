@@ -1,5 +1,5 @@
 import { retryVideo } from './videoRecovery.ts';
-import { playRamosFilm } from './ramosFilm.ts';
+import { playRamosFilm, type FilmExit } from './ramosFilm.ts';
 import { clearVideo, failPicture, pauseVideo, updateTacticalKey, syncTacticalKey, campaignFrame, captionStrip, frameControls, prepareFrame, preparePlate, prepareVideo, renderCaption, syncPicture } from './campaignFrame.ts';
 import { CAST } from '../audio/characters.ts';
 import { getTimedCaption, SEGUNDA_DIARY } from '../audio/segundaAudio.ts';
@@ -34,7 +34,6 @@ import {
   SUFFOLK_GATES,
   CUTSCENE_TAIL_SEC,
   EMBLEM_ASSETS,
-  FLASHBACK_SLIDES,
   MARCH_EPILOGUE,
   SUFFOLK_JOIN_SEC,
   SUFFOLK_REFLECTION,
@@ -114,6 +113,7 @@ export interface ScreenCallbacks {
   onRetryBriefingAudio?: (onPlaying: () => void) => void;
   onGetBriefingAudioTime?: () => number | null | 'pending';
   onBriefingSlideChime?: () => void;
+  onFilmExit?: (exit: FilmExit) => void;
   onFlashbackComplete?: () => void;
   onSuffolkContinue?: () => void;
   onPiaveContinue?: () => void;
@@ -421,7 +421,7 @@ export class AppScreens {
   private fbActivePlateSlot: 0 | 1 = 0;
   private fbCompleted = false;
   private fbDots: HTMLSpanElement[] = [];
-  private flashbackSlides = FLASHBACK_SLIDES;
+  private flashbackSlides: readonly FlashbackSlide[] = [];
   private replay = false;
   private epilogue = false;
   private diaryElapsedSec: number | null = null;
@@ -1664,6 +1664,7 @@ export class AppScreens {
   advanceFlashback(): void {
     if (this.active !== 'flashback' || this.fbCompleted) return;
     if (this.film) return this.film.next();
+    if (!this.flashbackSlides.length) return;
     const lastIdx = this.flashbackSlides.length - 1;
     if (this.fbSlideIndex < lastIdx) {
       this.enterFlashbackSlide(this.fbSlideIndex + 1);
@@ -1672,10 +1673,10 @@ export class AppScreens {
     this.finishFlashback();
   }
 
-  private finishFlashback(): void {
+  private finishFlashback(reason: FilmExit['reason'] = 'skip'): void {
     if (this.fbCompleted) return;
     this.fbCompleted = true;
-    this.film?.close();
+    this.film?.close(reason, this.callbacks.onFilmExit);
     this.film = undefined;
     renderCaption(this.flashbackCaptionEl, null, '');
     this.fbEndTailSec = null;
@@ -2473,7 +2474,7 @@ export class AppScreens {
       }
     } else if (screen === 'flashback') {
       this.flashbackSlides = this.epilogue ? MARCH_EPILOGUE
-        : this.chapter === 'suffolk' ? [SUFFOLK_REFLECTION] : FLASHBACK_SLIDES;
+        : this.chapter === 'suffolk' ? [SUFFOLK_REFLECTION] : [];
       this.fbCompleted = false;
       this.fbSlideIndex = 0;
       const dotsWrap = this.flashbackDotsWrap;
@@ -2487,12 +2488,12 @@ export class AppScreens {
       }
       this.fbDots = dots;
       this.flashbackCutsceneEl.classList.add('is-cutscene');
-      if (this.flashbackSlides === FLASHBACK_SLIDES) {
+      if (!this.flashbackSlides.length) {
         this.callbacks.onStopBriefingAudio?.();
         this.flashbackAudioPromptBtn.hidden = true;
         this.flashbackTitleCardEl.hidden = this.flashbackStampEl.hidden = true;
         this.flashbackChapterEl.textContent = 'A VIDA NUM INSTANTE';
-        this.film = playRamosFilm(this.flashbackCutsceneEl, this.lastMuted, () => this.finishFlashback());
+        this.film = playRamosFilm(this.flashbackCutsceneEl, this.lastMuted, reason => this.finishFlashback(reason));
         this.film.pause(this.campaignPaused);
         this.focusElement(this.flashbackNextBtn);
         if (!this.replay) {

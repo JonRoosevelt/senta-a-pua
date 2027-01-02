@@ -42,7 +42,16 @@ export const ramosCues = shots.map(([startSec, source, shot, title]) => {
 const duration = 41.121;
 const passages = [0, 4.601, 10.651, 16.591, 21.641, 32.491];
 
-export function playRamosFilm(frame: HTMLElement, muted: boolean, done: () => void) {
+export interface FilmExit {
+  reason: 'ended' | 'continue' | 'skip' | 'stills';
+  position: number;
+  frames: number;
+  muted: boolean;
+  reduced: boolean;
+  failure?: 'blocked' | 'media' | 'stall' | 'early';
+}
+
+export function playRamosFilm(frame: HTMLElement, muted: boolean, done: (reason: FilmExit['reason']) => void) {
   const passage = { ...FLASHBACK_SLIDES[0]!, captions: ramosCues, durationSec: duration };
   prepareFrame(frame, passage, [passage]);
   const reading = frame.querySelector<HTMLElement>('.campaign-reading')!;
@@ -80,6 +89,8 @@ export function playRamosFilm(frame: HTMLElement, muted: boolean, done: () => vo
   let stalled = 0;
   let frameStall = 0;
   let frameRequest: number | undefined;
+  let frames = 0;
+  let failure: FilmExit['failure'];
   let fallback = false;
   let paused = false;
   let closed = false;
@@ -128,6 +139,7 @@ export function playRamosFilm(frame: HTMLElement, muted: boolean, done: () => vo
       const current = video;
       frameRequest = current.requestVideoFrameCallback(() => {
         if (closed || fallback || current !== video) return;
+        frames++;
         frameRequest = undefined;
         frameStall = 0;
       });
@@ -135,14 +147,15 @@ export function playRamosFilm(frame: HTMLElement, muted: boolean, done: () => vo
     frameStall += dt;
   }
 
-  function fail(reason: 'blocked' | 'media' | 'stall') {
+  function fail(reason: NonNullable<FilmExit['failure']>) {
     if (closed || fallback) return;
+    failure = reason;
     fallback = true;
     if (!reduced) preloadStills();
     frame.classList.remove('media-pending');
     const code = video.error?.code ?? 0;
     stopVideo();
-    offerRetry(frame, video, reason, code);
+    offerRetry(frame, video, reason === 'early' ? 'media' : reason, code);
     photos.hidden = false;
     draw();
   }
@@ -150,9 +163,13 @@ export function playRamosFilm(frame: HTMLElement, muted: boolean, done: () => vo
   function play() {
     if (closed || paused || fallback) return;
     const current = video;
-    void current.play().catch(error => {
-      if (current === video && !paused && error.name !== 'AbortError') fail(error.name === 'NotAllowedError' ? 'blocked' : 'media');
-    });
+    try {
+      void current.play().catch(error => {
+        if (current === video && !paused && error.name !== 'AbortError') fail(error.name === 'NotAllowedError' ? 'blocked' : 'media');
+      });
+    } catch {
+      fail('media');
+    }
   }
 
   function seek(target: number) {
@@ -170,6 +187,8 @@ export function playRamosFilm(frame: HTMLElement, muted: boolean, done: () => vo
   }
 
   function start(target: number, blob?: Blob) {
+    failure = undefined;
+    frames = 0;
     fallback = revealed = false;
     retry.hidden = photos.hidden = true;
     animate.hidden = !reduced;
@@ -181,7 +200,16 @@ export function playRamosFilm(frame: HTMLElement, muted: boolean, done: () => vo
     video.muted = muted;
     const current = video;
     video.onerror = () => { if (current === video) fail('media'); };
-    video.onended = () => { if (current === video && !fallback && !closed) done(); };
+    video.onended = () => {
+      if (current !== video || fallback || closed) return;
+      // Allow rounding of the media clock within the final silent hold.
+      const atEnd = (seconds: number) => Math.abs(seconds - duration) <= 0.05;
+      if (!atEnd(current.currentTime) || !atEnd(current.duration)) {
+        if (Number.isFinite(current.currentTime)) time = Math.min(duration, current.currentTime);
+        return fail('early');
+      }
+      done('ended');
+    };
     title.before(video);
     setVideoSource(video, base + 'ramos-v7.mp4', blob);
     if (target) seek(target);
@@ -205,7 +233,7 @@ export function playRamosFilm(frame: HTMLElement, muted: boolean, done: () => vo
       stopDownload(frame);
       photos.hidden = true;
     },
-    next: () => index + 1 < passages.length ? seek(passages[index + 1]!) : done(),
+    next: () => index + 1 < passages.length ? seek(passages[index + 1]!) : done('continue'),
     mute(value: boolean) {
       muted = value;
       if (!fallback) video.muted = value;
@@ -232,10 +260,11 @@ export function playRamosFilm(frame: HTMLElement, muted: boolean, done: () => vo
         frame.classList.toggle('media-pending', stalled > 1);
         if (Math.max(stalled, frameStall) >= 10) return fail('stall');
       }
-      if (fallback && time >= duration - 1e-9) done();
+      if (fallback && time >= duration - 1e-9) done('stills');
       else draw();
     },
-    close() {
+    close(reason?: FilmExit['reason'], report?: (exit: FilmExit) => void) {
+      if (reason) report?.({ reason, position: fallback ? time : video.currentTime, frames, muted, reduced, failure });
       closed = true;
       stopVideo();
       bottom.prepend(strip);

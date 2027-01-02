@@ -1060,7 +1060,9 @@ async function boot(): Promise<void> {
     initiallyVisible: false,
   });
 
-  const chapterGym = suzzaraExercise?.installSuzzaraGym(session, screenCallbacks, resetPrologueWorldState, snapView)
+  const chapterGym = suzzaraExercise?.installSuzzaraGym(session, screenCallbacks, resetPrologueWorldState, snapView, () => {
+    if (sound.isMuted) sound.toggleMute();
+  })
     ?? suffolkExercise?.installSuffolkGym(session, screenCallbacks, () => {
       resetInputs();
       resetSuffolkWorldState();

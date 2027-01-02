@@ -500,5 +500,7 @@ A direção de arte do projeto segue o estilo **low-poly de alto contraste**:
 > - [x] Give the Ramos recovery buttons their own row above the picture. The row collapses during ordinary playback.
 > - [x] Release the impact call after its full duration if the audio clock has stopped for at least 500 ms of active play. Drop queued effects and enter the flashback once. Let slower audio finish while its clock advances.
 > - [x] Offer retry and captioned stills after ten seconds without a new video frame during visible Ramos playback, even when captions advance. Count ten seconds of frozen media time even during a seek or on browsers without frame callbacks.
+> - [x] Keep the old cockpit captions out of the prologue even if film setup stops midway. Offer recovery when playback throws or the video ends before the Suffolk hold. Check the media position and duration against the 41.121 s cut.
+> - [x] Let testers start the narrated film directly in Suzzara Gym. Show the exit reason, position, frame reports and sound setting locally. Speaker output still needs a device check.
 > - [ ] Check Suzzara and Realengo at 844 × 390 in WebKit and Chrome. Verify that recovery controls clear the picture and paused controls.
 > - [ ] Check the full attack through Suffolk orders with audible playback, touch and controller input. Verify the deployed media on iPhone and in the installed PWA.

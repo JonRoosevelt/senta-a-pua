@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { installSuzzaraGym } from '../src/debug/suzzaraGym.ts';
 import { GamepadUiTracker } from '../src/core/input.ts';
 import { ramosCues } from '../src/ui/ramosFilm.ts';
 import { createInitialGameState, type GameState } from '../src/core/state.ts';
@@ -52,6 +53,12 @@ async function playDownload(retry: HTMLButtonElement) {
   retry.click();
   await vi.waitFor(() => expect(retry.textContent).toBe('REPRODUZIR'));
   retry.click();
+}
+
+function endFilm(video: HTMLVideoElement, position = 41.121, duration = 41.121) {
+  Object.defineProperty(video, 'duration', { value: duration, configurable: true });
+  video.currentTime = position;
+  video.dispatchEvent(new Event('ended'));
 }
 
 function watchFilm(frame: HTMLElement) {
@@ -511,6 +518,98 @@ describe('Sprint 2 UI: chapter briefings (briefingScript -> AppScreens DOM)', ()
 });
 
 describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', () => {
+  it.each([[0, 0], [4.451, 4.451], [2, 41.121], [41.121, NaN]])('recovers from ended at %s with duration %s', (position, duration) => {
+    const root = makeRoot();
+    const { callbacks } = makeCallbacks();
+    const screens = new AppScreens(root, callbacks);
+    screens.sync(flashbackState(), null, false, null, null, { flashbackActive: true });
+    const frame = screens.campaignFrame!;
+    endFilm(frame.querySelector('video')!, position, duration);
+    screens.tickBriefing(60);
+    expect(callbacks.onFlashbackComplete).not.toHaveBeenCalled();
+    expect(frame.querySelector<HTMLButtonElement>('[data-action="campaign-retry"]')!.hidden).toBe(false);
+    frame.querySelector<HTMLButtonElement>('[data-action="campaign-stills"]')!.click();
+    screens.tickBriefing(Math.max(0, 4.601 - position));
+    expect(frame.textContent).not.toContain('Saí do outro lado');
+    if (position < 4.601) expect(frame.querySelector('[data-role="fb-caption"]')!.textContent).toBe('Nasci em João Pessoa.');
+    screens.skipCutscene();
+    root.remove();
+  });
+
+  it('never ticks or replays the old blast slide during film setup', () => {
+    const root = makeRoot();
+    const { callbacks, played } = makeCallbacks();
+    const screens = new AppScreens(root, callbacks);
+    vi.mocked(callbacks.onStopBriefingAudio!).mockImplementationOnce(() => { throw new Error('interrupted'); });
+    expect(() => screens.sync(flashbackState(), null, false, null, null, { flashbackActive: true })).toThrow('interrupted');
+    screens.tickBriefing(4.5);
+    expect(root.textContent).not.toContain('Saí do outro lado');
+    screens.toggleCampaignPause();
+    screens.campaignFrame!.querySelector<HTMLButtonElement>('[data-action="campaign-replay"]')!.click();
+    screens.advanceFlashback();
+    expect(played).toEqual([]);
+    expect(callbacks.onFlashbackComplete).not.toHaveBeenCalled();
+    root.remove();
+  });
+
+  it('offers recovery when play throws during setup', () => {
+    const root = makeRoot();
+    const { callbacks, played } = makeCallbacks();
+    const screens = new AppScreens(root, callbacks);
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementationOnce(() => {
+      throw new DOMException('Unsupported', 'NotSupportedError');
+    });
+    try {
+      screens.sync(flashbackState(), null, false, null, null, { flashbackActive: true });
+      expect(play).toHaveBeenCalledOnce();
+      expect(played).toEqual([]);
+      expect(screens.flashbackSlideId).toBe('ramos-v7');
+      expect(screens.campaignFrame!.querySelector('video')).toBeNull();
+      expect(callbacks.onFlashbackComplete).not.toHaveBeenCalled();
+      screens.skipCutscene();
+    } finally {
+      play.mockRestore();
+      root.remove();
+    }
+  });
+
+  it('plays v7 on the Gym tap, reports the exit and can start again without a save', () => {
+    const root = makeRoot();
+    const { callbacks } = makeCallbacks();
+    const state = createInitialGameState();
+    const session = createMissionSession(state);
+    session.bootToMenu();
+    const screens = new AppScreens(root, callbacks);
+    let muted = true;
+    const snap = () => screens.sync(state, null, muted, null, null, { flashbackActive: session.isFlashbackActive() });
+    callbacks.onLaunch = () => session.launchMission();
+    callbacks.onFlashbackComplete = () => { session.returnToMenu(); snap(); };
+    const gym = installSuzzaraGym(session, callbacks, vi.fn(), snap, () => { muted = false; });
+    const button = document.querySelector<HTMLButtonElement>('#suzzara-gym [data-entry="film"]')!;
+    const result = document.querySelector('#suzzara-gym output')!;
+    button.click();
+    const { video, request } = watchFilm(screens.campaignFrame!);
+    expect(video.src).toContain('ramos-v7.mp4');
+    expect(video.muted).toBe(false);
+    expect(state.mission.campaignStarted).toBe(false);
+    video.currentTime = 3;
+    screens.tickBriefing(0.1);
+    request.mock.calls[0]![0]();
+    screens.campaignFrame!.querySelector<HTMLButtonElement>('[data-action="flashback-skip"]')!.click();
+    expect(gym.choosing()).toBe(true);
+    expect(result.textContent).toContain('Pular em 3,00 s');
+    expect(result.textContent).toContain('Quadros confirmados: 1');
+    expect(result.textContent).toContain('voz não verificada');
+    button.click();
+    endFilm(screens.campaignFrame!.querySelector('video')!);
+    expect(gym.choosing()).toBe(true);
+    expect(result.textContent).toContain('Fim do vídeo em 41,12 s');
+    expect(result.textContent).not.toContain('Pular');
+    document.querySelector('#suzzara-gym')!.remove();
+    document.querySelector('#suzzara-tools')!.remove();
+    root.remove();
+  });
+
   it('holds Suffolk through the silent tail until ended without a second voice', () => {
     const root = makeRoot();
     const { callbacks, played } = makeCallbacks();
@@ -546,7 +645,7 @@ describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', ()
     expect(title.alt).toContain('Suffolk');
     expect(played).toEqual([]);
     expect(callbacks.onFlashbackComplete).not.toHaveBeenCalled();
-    video.dispatchEvent(new Event('ended'));
+    endFilm(video);
     video.dispatchEvent(new Event('ended'));
     expect(callbacks.onFlashbackComplete).toHaveBeenCalledOnce();
     expect(video.hasAttribute('src')).toBe(false);
@@ -795,7 +894,7 @@ describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', ()
       expect(still.src).toContain('map.jpg');
       video.dispatchEvent(new Event('ended'));
       expect(callbacks.onFlashbackComplete).not.toHaveBeenCalled();
-      retry.dispatchEvent(new Event('ended'));
+      endFilm(retry);
       expect(callbacks.onFlashbackComplete).toHaveBeenCalledOnce();
     } finally {
       media.mockRestore();
@@ -1086,7 +1185,7 @@ describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', ()
     state.mission.screen = 'mission';
     screens.sync(state, null, false, null, null, { flashbackActive: true });
     if (exit === 'skip') screens.handleGamepadCancel();
-    else screens.campaignFrame!.querySelector('video')!.dispatchEvent(new Event('ended'));
+    else endFilm(screens.campaignFrame!.querySelector('video')!);
     expect(callbacks.onFlashbackComplete).toHaveBeenCalledOnce();
     setChapter(state, 'suffolk');
     state.mission.screen = 'briefing';

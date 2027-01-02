@@ -28,7 +28,7 @@ function open(entry: string) {
   const gym = installSuzzaraGym(session, {
     onNewGame: () => session.newCampaign(),
     onLaunch: () => session.launchMission(),
-  }, reset, vi.fn());
+  }, reset, vi.fn(), vi.fn());
   const menu = document.querySelector('dialog')!;
   const tools = document.querySelector('details')!;
   const select = (name: string) => menu.querySelector<HTMLButtonElement>(`[data-entry="${name}"]`)!.click();
@@ -74,7 +74,7 @@ it('keeps collateral, correction and remaining stores on the same roof run', () 
   expect(tools.textContent).toContain('Lançadas 1 · Com dano 1');
   expect(tools.textContent).toContain('Depósito intacto');
   expect(tools.textContent).toContain('Objetivo pendente');
-  expect(tools.textContent).toContain('Sem saída protegida');
+  expect(tools.textContent).toContain('Sem explosão');
   expect(combat.missReason).toBeTruthy();
   expect(combat.bombsRemaining).toBe(BOMB_CONFIG.count - 1);
   expect(session.prologue.phase).toBe('HANGAR_ATTACK');
@@ -95,7 +95,7 @@ it('plays the simulated blast into the diary and clears wrecks for the next appr
   expect(menu.textContent).toContain('Lançadas 0 · Com dano 0');
   expect(menu.textContent).toContain('Depósito destruído');
   expect(menu.textContent).toContain('Objetivo cumprido');
-  expect(menu.textContent).toContain('Saída protegida');
+  expect(menu.textContent).toContain('Explosão acionada');
   select('approach');
   expect(reset).toHaveBeenCalledTimes(2);
   expect(session.prologue.destroyedTargetIds.size).toBe(0);
