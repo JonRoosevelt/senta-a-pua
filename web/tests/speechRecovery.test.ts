@@ -224,12 +224,29 @@ it('waits for decoding but releases a started voice when the running audio clock
   expect(onBlocked).toHaveBeenCalledOnce();
   expect(sound.getVoiceoverTimeSec()).toBeNull();
 
+  const play = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal('Audio', class {
+    currentTime = 0;
+    setAttribute = vi.fn();
+    pause = vi.fn();
+    play = play;
+  });
+  vi.spyOn(sound, 'unlock').mockImplementation(() => {});
+  sound.retryVoiceover();
+  expect(play).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(sound.getVoiceoverTimeSec()).toBe(0);
+  vi.advanceTimersByTime(SPEECH_WAIT_SEC * 1000);
+  expect(sound.getVoiceoverTimeSec()).toBeNull();
+  expect(onBlocked).toHaveBeenCalledTimes(2);
+  onBlocked.mockClear();
+
   sound.playVoiceover('/next.mp3', { onBlocked });
   await vi.advanceTimersByTimeAsync(0);
   ctx.currentTime += 1;
   vi.advanceTimersByTime(1000);
   expect(sound.getVoiceoverTimeSec()).toBeCloseTo(1);
-  expect(onBlocked).toHaveBeenCalledOnce();
+  expect(onBlocked).not.toHaveBeenCalled();
   sound.stopVoiceover();
 });
 

@@ -181,7 +181,8 @@ export class SoundEngine {
   private radioLoads = new Map<string, Promise<AudioBuffer | null>>();
   private radioCue: RadioPlaybackCue | null = null;
   private pendingRadio: { buffer?: AudioBuffer; loading?: boolean } | null = null;
-  private radioSource: { src: AudioBufferSourceNode; gain: GainNode } | null = null;
+  private radioSource: { src: AudioBufferSourceNode; gain: GainNode; endsAt: number; lastTime: number; stalledSec: number } | null = null;
+  private frozenBlastTime?: number;
   private memoryPlayback: MemoryPlayback | null = null;
   private memoryWakeBuffers = new Map<string, AudioBuffer>();
   private memoryWakeLoad: Promise<void> | null = null;
@@ -250,8 +251,22 @@ export class SoundEngine {
     return this.ctx !== null && this.ctx.state === 'running';
   }
 
-  get isBlastRadioPlaying(): boolean {
-    return this.radioCue?.id === 'pro_hit_blind' && !!this.radioSource && this.ctx?.state === 'running';
+  tickBlastRadio(dt: number): boolean {
+    const source = this.radioSource;
+    if (this.radioCue?.id !== 'pro_hit_blind' || !source || !this.ctx) return false;
+    if (this.paused) return true;
+    const now = this.ctx.currentTime;
+    source.stalledSec = now === source.lastTime ? source.stalledSec + dt : 0;
+    source.lastTime = now;
+    if (this.radioCue.remainingSec > 0) return true;
+    if (now >= source.endsAt) return false;
+    if (source.stalledSec < VOICE_CLOCK_START_MS / 1000) return true;
+
+    // A running context can freeze with the entire effects bus queued behind the impact.
+    this.frozenBlastTime = now;
+    this.stopRadioSource(0);
+    this.resetWeaponEffects();
+    return false;
   }
 
   get isPaused(): boolean {
@@ -326,10 +341,10 @@ export class SoundEngine {
     this.music = undefined;
   }
 
-  syncMusic(mission: MissionRuntimeState | null, railAttack = false, flashbackSlideId?: string): void {
+  syncMusic(mission: MissionRuntimeState | null, railAttack = false): void {
     const { ctx, master } = this;
     if (!ctx || !master) return;
-    const track = mission && campaignMusic(mission.screen, mission.state, railAttack, this.memoryPlayback?.phase, flashbackSlideId);
+    const track = mission && campaignMusic(mission.screen, mission.state, railAttack, this.memoryPlayback?.phase);
     const speech = this.voicePlaying || this.radioSource || this.memoryPlayback?.cue;
     if (this.music && this.music.track !== track) this.stopMusic();
     if (!track) return;
@@ -625,6 +640,7 @@ export class SoundEngine {
   /** One-shot Sprint 2 SFX sample (hangar blast, oil canopy hit, ring pass, bullseye). */
   playSfx(key: Sprint2SfxKey, gainPeak = 1): void {
     if (!this.ctx || !this.master) return;
+    if (key === 'oilCanopyHit' && this.ctx.currentTime === this.frozenBlastTime) return;
     const buffer = this.sprint2SfxBuffers.get(key);
     if (buffer) this.playSampleBuffer(buffer, gainPeak, 1, null, 0);
   }
@@ -1662,7 +1678,10 @@ export class SoundEngine {
 
   clearSegundaEffects(resetWeapons = false): void {
     this.segundaEffects?.clear();
-    if (!resetWeapons) return;
+    if (resetWeapons) this.resetWeaponEffects();
+  }
+
+  private resetWeaponEffects(): void {
     this.releaseGunBurst(0);
     this.lastVolleyAt = -1;
     this.consecutiveVolleys = 0;
@@ -1740,7 +1759,7 @@ export class SoundEngine {
       } else {
         src.start(t0, offsetSec, end - offsetSec);
       }
-      this.radioSource = { src, gain };
+      this.radioSource = { src, gain, endsAt: t0 + end - offsetSec, lastTime: t0, stalledSec: 0 };
       this.syncRadioDuck();
     } catch {
       // ignore

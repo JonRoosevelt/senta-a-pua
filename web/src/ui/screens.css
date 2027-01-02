@@ -3682,6 +3682,7 @@ body.input-keyboard-nav .cutscene-ctrl-btn:focus-visible {
       max-width: 26%;
     }
 
+    .campaign-recovery { grid-area: 5 / 1; place-self: center start; }
     .cutscene-eyebrow { max-width: 47%; }
     .cutscene-bottom { display: contents; }
     .campaign-strip {
@@ -3829,6 +3830,29 @@ body.input-keyboard-nav .cutscene-ctrl-btn:focus-visible {
 .campaign-frame .campaign-reading:focus-visible { outline: 2px solid #ffda79; outline-offset: -2px; }
 .campaign-frame .cutscene-topbar:has([data-action="campaign-replay"]:not([hidden])) .cutscene-ctrl-btn--audio { display: none; }
 
+.campaign-recovery {
+  grid-area: 4 / 1 / 5 / -1;
+  place-self: start center;
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+.campaign-failure {
+  align-self: center;
+  font-size: 13px;
+  color: #fff;
+  background: #101820;
+}
+.campaign-recovery .cutscene-ctrl-btn {
+  min-height: 44px;
+  background: #101820;
+  color: #ffda79;
+  border: 1px solid currentColor;
+}
+.campaign-frame:has(.campaign-reading:not([hidden])) .campaign-recovery { display: none; }
+
 .campaign-video {
   position: absolute;
   inset: 0;
@@ -3874,5 +3898,68 @@ dialog.historical-intro[open] {
 @media (orientation: landscape) and (max-height: 560px) {
   .historical-intro .campaign-video {
     height: calc(100% - env(safe-area-inset-bottom) - 1.5rem);
+  }
+}
+
+.campaign-frame.briefing-cutscene.ramos-film:not([hidden]) {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto 0 auto minmax(0, 1fr) 0;
+  background: #0d1115;
+  gap: 0;
+}
+
+.ramos-film :is(.flashback-top-left, .cutscene-stage, .screen-prompt-bar, .cue-measure) { display: none; }
+.ramos-film .cutscene-controls { max-width: 100%; justify-content: start; }
+.ramos-film .cutscene-topbar { grid-area: 1 / 1; align-self: center; }
+.campaign-frame.briefing-cutscene.ramos-film .cutscene-bottom { grid-area: 1 / 2; display: flex; }
+.ramos-film .cutscene-bottom .screen-btn { min-width: 0; padding-inline: 8px; }
+.ramos-film .campaign-recovery { grid-row: 3; }
+.ramos-film .campaign-reading { grid-column: 1 / -1; }
+.ramos-film:has(.campaign-reading:not([hidden])) :is(.ramos-stage, .cutscene-bottom) { visibility: hidden; }
+
+.ramos-stage {
+  grid-area: 4 / 1 / 5 / -1;
+  container-type: size;
+  display: grid;
+  place-items: center;
+}
+
+.ramos-picture {
+  width: min(100cqw, 177.7778cqh);
+  aspect-ratio: 16 / 9;
+  position: relative;
+  container-type: inline-size;
+}
+
+.ramos-picture img { position: absolute; inset: 0; width: 100%; height: 100%; }
+.ramos-picture .campaign-strip {
+  --caption-size: max(1rem, 2.95cqw);
+  position: absolute;
+  bottom: 7%;
+  right: 3%;
+  width: max-content;
+  max-width: 94%;
+  min-height: 0;
+  margin: 0;
+  padding: 0.8cqw 1.4cqw;
+  border-left: 0.4cqw solid #f5cb77;
+  background: rgb(12 26 34 / 89%);
+}
+
+.ramos-picture .campaign-strip:has(.cutscene-caption:empty) { visibility: hidden; }
+.ramos-picture:is([data-shot="rio"], [data-shot="school"]) .campaign-strip { bottom: auto; top: 47%; max-width: 49%; }
+.ramos-picture:is([data-shot="wedding"], [data-shot="mail"]) .campaign-strip { right: auto; left: 3%; max-width: 48%; }
+.ramos-picture[data-shot="mail"] .campaign-strip { bottom: 43%; }
+.ramos-picture:is([data-shot="training"], [data-shot="map"], [data-shot="natal"]) .campaign-strip {
+  inset-inline: 0;
+  margin: auto;
+  max-width: 64%;
+}
+
+@container (max-width: 490px) {
+  .ramos-stage .ramos-picture[data-shot] .campaign-strip {
+    inset: auto 0 1%;
+    margin: auto;
+    max-width: 96%;
   }
 }

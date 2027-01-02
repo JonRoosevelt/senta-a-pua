@@ -488,3 +488,20 @@ A direção de arte do projeto segue o estilo **low-poly de alto contraste**:
 > - [x] Play the 36.5-second film only after the player confirms New Game. End on the emblem, then play the occupied formation and Ramos's diary once. Continue, mission selection, Gym and restart bypass the film.
 > - [x] Keep all eight captions clear of the emblem. Chrome showed 12 px of clearance at 568 × 320. All 1,377 tests, TypeScript diagnostics, three builds and both release checks passed against the candidate based on `a3201e1` (same tree as staging `6fdbb15`).
 > - [ ] Verify the protected staging revision and check audible playback on a phone before production approval.
+
+> **Web staging · Ramos after the Suzzara blast · 2 January 2027**
+>
+> - [x] Play the 41.121 s film after the live radio and metal strike. Start the memories at 4.601 s. End caption 12 at 40.971 s and hold Suffolk for 150 ms in silence. Open the interactive Commander briefing when playback ends or the stills reach 41.121 s. The player starts training manually.
+> - [x] Hold the clear cockpit image from the live strike until the first video frame is ready during normal playback.
+> - [x] Keep the windshield opaque during both opening lines when reduced motion is on or the film fails or stalls. End on the Suffolk taxi image.
+> - [x] Preserve passage replay, reading, pause, skip and the single save at Suffolk orders. Replay the sixth passage from 32.491 s.
+> - [x] Let players retry Livorno and the Ramos film after a playback failure or enable motion for one scene. Offer captioned stills when the film fails.
+> - [x] Retry blocked playback on a tap with the chosen sound setting. After a media error or stall in Livorno or the Ramos film, download the MP4 and let the player tap Reproduzir. Show a short failure reason and a diagnostic code on private staging. Cancel the download on skip or when the player chooses stills.
+> - [x] Ship the High 3.2 mobile export at `ramos-v7-mobile.mp4` with the original AAC mix and 12 captions. If the downloaded film fails or the browser blocks playback twice, let the player open the film in a new tab. Hold the game until the player chooses photos, advances or skips.
+> - [x] Give the Ramos recovery buttons their own row above the picture. The row collapses during ordinary playback.
+> - [x] Release the impact call after its full duration if the audio clock has stopped for at least 500 ms of active play. Drop queued effects and enter the flashback once. Let slower audio finish while its clock advances.
+> - [x] Offer retry and captioned stills after ten seconds without a new video frame during visible Ramos playback, even when captions advance. Count ten seconds of frozen media time even during a seek or on browsers without frame callbacks.
+> - [x] Keep the old cockpit captions out of the prologue even if film setup stops midway. Offer recovery when playback throws or the video ends before the Suffolk hold. Check the media position and duration against the 41.121 s cut.
+> - [x] Let testers start the narrated film directly in Suzzara Gym. Show the exit reason, position, frame reports and sound setting locally. Speaker output still needs a device check.
+> - [ ] Check Suzzara and Realengo at 844 × 390 in WebKit and Chrome. Verify that recovery controls clear the picture and paused controls.
+> - [ ] Check the full attack through Suffolk orders with audible playback, touch and controller input. Verify the deployed media on iPhone and in the installed PWA.

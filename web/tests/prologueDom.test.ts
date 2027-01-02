@@ -1,11 +1,12 @@
 // @vitest-environment happy-dom
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { installSuzzaraGym } from '../src/debug/suzzaraGym.ts';
 import { GamepadUiTracker } from '../src/core/input.ts';
-import { campaignMusic } from '../src/audio/music.ts';
+import { ramosCues } from '../src/ui/ramosFilm.ts';
 import { createInitialGameState, type GameState } from '../src/core/state.ts';
 import { setChapter } from '../src/mission/chapter.ts';
 import { createMissionSession } from '../src/mission/session.ts';
-import { CUTSCENE_TAIL_SEC, FLASHBACK_SLIDES, PROLOGUE_BRIEFING_SLIDES, SUZZARA_MAP, SUZZARA_ORDERS } from '../src/ui/briefingScript.ts';
+import { CUTSCENE_TAIL_SEC, PROLOGUE_BRIEFING_SLIDES, SUZZARA_MAP, SUZZARA_ORDERS } from '../src/ui/briefingScript.ts';
 import { AppScreens, type ScreenCallbacks } from '../src/ui/screens.ts';
 
 function makeCallbacks() {
@@ -39,6 +40,40 @@ function makeCallbacks() {
   return { callbacks, played };
 }
 
+afterEach(() => vi.unstubAllGlobals());
+
+function mockDownload() {
+  const fetch = vi.fn(async (_url: string, _options: RequestInit) =>
+    new Response('film', { headers: { 'Content-Type': 'video/mp4' } }));
+  vi.stubGlobal('fetch', fetch);
+  return fetch;
+}
+
+async function playDownload(retry: HTMLButtonElement) {
+  retry.click();
+  await vi.waitFor(() => expect(retry.textContent).toBe('REPRODUZIR'));
+  retry.click();
+}
+
+function endFilm(video: HTMLVideoElement, position = 41.121, duration = 41.121) {
+  Object.defineProperty(video, 'duration', { value: duration, configurable: true });
+  video.currentTime = position;
+  video.dispatchEvent(new Event('ended'));
+}
+
+function watchFilm(frame: HTMLElement) {
+  const video = frame.querySelector('video')!;
+  const request = vi.fn((_callback: () => void) => 7);
+  const cancel = vi.fn();
+  Object.defineProperties(video, {
+    paused: { value: false, configurable: true },
+    seeking: { value: false, configurable: true },
+    requestVideoFrameCallback: { value: request, configurable: true },
+    cancelVideoFrameCallback: { value: cancel },
+  });
+  return { video, request, cancel };
+}
+
 function makeRoot(): HTMLElement {
   const root = document.createElement('div');
   document.body.appendChild(root);
@@ -61,19 +96,18 @@ function flashbackState(): GameState {
 }
 
 describe('Sprint 2 UI: chapter briefings (briefingScript -> AppScreens DOM)', () => {
-  it.each([false, true])('holds pending speech and retries the current plate (flashback %s)', flashback => {
+  it('holds pending speech and retries the current plate', () => {
     const root = makeRoot();
     const { callbacks, played } = makeCallbacks();
     let time: number | null | 'pending' = 'pending';
     callbacks.onGetBriefingAudioTime = () => time;
     callbacks.onRetryBriefingAudio = vi.fn(playing => { time = 0; playing(); });
     const screens = new AppScreens(root, callbacks);
-    screens.sync(flashback ? flashbackState() : briefingState('prologue'), null, false, null, null,
-      { flashbackActive: flashback });
-    const prefix = flashback ? 'fb' : 'cutscene';
+    screens.sync(briefingState('prologue'), null);
+    const prefix = 'cutscene';
     const prompt = root.querySelector<HTMLButtonElement>(`[data-role="${prefix}-audio-prompt"]`)!;
     const caption = root.querySelector(`[data-role="${prefix}-caption"]`)!;
-    const first = (flashback ? FLASHBACK_SLIDES : PROLOGUE_BRIEFING_SLIDES)[0]!.captions[0]!.text;
+    const first = PROLOGUE_BRIEFING_SLIDES[0]!.captions[0]!.text;
     expect(caption.textContent).toBe('');
     screens.tickBriefing(12);
     expect(played).toHaveLength(1);
@@ -91,17 +125,16 @@ describe('Sprint 2 UI: chapter briefings (briefingScript -> AppScreens DOM)', ()
     root.remove();
   });
 
-  it.each([false, true])('selects narration retry with Up and keeps A and B available (diary %s)', diary => {
+  it('selects narration retry with Up and keeps A and B available', () => {
     const root = makeRoot();
     const { callbacks, played } = makeCallbacks();
     let time: number | null = null;
     callbacks.onGetBriefingAudioTime = () => time;
     callbacks.onRetryBriefingAudio = vi.fn(playing => { time = 0; playing(); });
     const screens = new AppScreens(root, callbacks);
-    screens.sync(diary ? flashbackState() : briefingState('prologue'), null, false, null, null,
-      { flashbackActive: diary });
-    if (!diary) screens.handleGamepadConfirm();
-    const prefix = diary ? 'fb' : 'cutscene';
+    screens.sync(briefingState('prologue'), null);
+    screens.handleGamepadConfirm();
+    const prefix = 'cutscene';
     const prompt = root.querySelector<HTMLButtonElement>(`[data-role="${prefix}-audio-prompt"]`)!;
     const caption = root.querySelector(`[data-role="${prefix}-caption"]`)!;
     const first = caption.textContent;
@@ -117,11 +150,9 @@ describe('Sprint 2 UI: chapter briefings (briefingScript -> AppScreens DOM)', ()
     expect(caption.textContent).toBe(first);
     expect(prompt.hidden).toBe(true);
     screens.handleGamepadConfirm();
-    if (diary) expect(played.at(-1)).toContain('flashback_02.mp3');
-    else expect(root.querySelector('[data-role="briefing-cutscene"]')?.getAttribute('data-slide')).toBe('2');
+    expect(root.querySelector('[data-role="briefing-cutscene"]')?.getAttribute('data-slide')).toBe('2');
     screens.handleGamepadCancel();
-    if (diary) expect(callbacks.onFlashbackComplete).toHaveBeenCalledOnce();
-    else expect(root.querySelector<HTMLElement>('[data-role="briefing-card"]')!.hidden).toBe(false);
+    expect(root.querySelector<HTMLElement>('[data-role="briefing-card"]')!.hidden).toBe(false);
     root.remove();
   });
 
@@ -264,12 +295,15 @@ describe('Sprint 2 UI: chapter briefings (briefingScript -> AppScreens DOM)', ()
     for (const slide of PROLOGUE_BRIEFING_SLIDES.slice(0, 2)) {
       expect(activePlate().src).toContain(slide.image);
       expect(played.at(-1)).toContain(slide.audio);
+      const video = briefingEl.querySelector('video')!;
       let local = 0;
       for (const cue of slide.captions) {
+        video.currentTime = cue.startSec;
         screens.tickBriefing(cue.startSec - local);
         local = cue.startSec;
         expect(briefingEl.querySelector('[data-role="cutscene-caption"]')!.textContent).toBe(cue.text);
       }
+      video.currentTime = slide.durationSec;
       screens.tickBriefing(slide.durationSec - local);
       elapsed += slide.durationSec;
     }
@@ -484,97 +518,469 @@ describe('Sprint 2 UI: chapter briefings (briefingScript -> AppScreens DOM)', ()
 });
 
 describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', () => {
-  it('plays Brazil from João Pessoa through Natal and switches back on departure', () => {
+  it.each([[0, 0], [4.451, 4.451], [2, 41.121], [41.121, NaN]])('recovers from ended at %s with duration %s', (position, duration) => {
     const root = makeRoot();
-    const screens = new AppScreens(root, makeCallbacks().callbacks);
-    const state = flashbackState();
-    const { mission } = state;
-    screens.sync(state, null, false, null, null, { flashbackActive: true });
-    const next = root.querySelector<HTMLButtonElement>('[data-role="fb-next"]')!;
-    const tracks = FLASHBACK_SLIDES.map(() => {
-      const track = campaignMusic(mission.screen, mission.state, false, undefined, screens.flashbackSlideId);
-      next.click();
-      return track;
-    });
-    expect(tracks).toEqual(['briefing', 'brazil', 'brazil', 'brazil', 'brazil', 'briefing']);
-    expect(screens.flashbackSlideId).toBeUndefined();
-  });
-
-  it('renders 6 emblem-mapped slides, advances by click, and completes on the final CONTINUAR', () => {
-    const root = makeRoot();
-    const { callbacks, played } = makeCallbacks();
+    const { callbacks } = makeCallbacks();
     const screens = new AppScreens(root, callbacks);
-    const state = flashbackState();
-    screens.sync(state, null, false, null, null, { flashbackActive: true });
-
-    const fb = root.querySelector<HTMLElement>('[data-screen="flashback"]')!;
-    expect(fb.classList.contains('is-visible')).toBe(true);
-    expect(screens.isCutsceneActive()).toBe(true);
-    expect(fb.querySelectorAll('[data-role="fb-dots"] .cutscene-dot')).toHaveLength(FLASHBACK_SLIDES.length);
-    expect(fb.querySelector('[data-role="fb-chapter"]')!.textContent).toBe('A VIDA NUM INSTANTE · I');
-    expect(fb.querySelector<HTMLImageElement>('.cutscene-plate.is-active')!.src).toMatch(
-      /\/briefing\/sprint2\/flashback_01_blast\.webp$/,
-    );
-    expect(played[played.length - 1]).toMatch(/\/suzzara\/flashback_01\.mp3$/);
-    const emblem = () => fb.querySelector<HTMLImageElement>('[data-role="fb-emblem"]')!.getAttribute('src') ?? '';
-    const label = () => fb.querySelector('[data-role="fb-badge-label"]')!.textContent;
-    const flag = () => fb.querySelector<HTMLImageElement>('[data-role="fb-flag"]')!;
-    const nextBtn = fb.querySelector<HTMLButtonElement>('[data-role="fb-next"]')!;
-
-    expect(emblem()).toMatch(/\/emblems\/emblem_senta_a_pua\.png$/);
-    expect(label()).toBe('SENTA A PUA!');
-    expect(flag().hidden).toBe(true);
-
-    nextBtn.click();
-    expect(fb.querySelector<HTMLImageElement>('.cutscene-plate.is-active')!.src).toMatch(
-      /flashback_02_roots_inah\.webp$/,
-    );
-    expect(emblem()).toMatch(/\/emblems\/emblem_fab_roundel\.png$/);
-    expect((flag() as HTMLImageElement).hidden).toBe(false);
-    expect(flag().getAttribute('src')).toContain('/emblems/flag_brazil_1944.png');
-    expect(played[played.length - 1]).toMatch(/flashback_02\.mp3$/);
-
-    nextBtn.click();
-    expect(emblem()).toMatch(/\/emblems\/emblem_exercito_brasileiro\.png$/);
-    expect(label()).toBe('ESCOLA MILITAR DE REALENGO · 1937');
-    expect(played[played.length - 1]).toMatch(/flashback_03\.mp3$/);
-
-    nextBtn.click();
-    expect(emblem()).toMatch(/\/emblems\/emblem_fab_roundel\.png$/);
-    expect(label()).toBe('MARIA INAH');
-    expect(played.at(-1)).toContain('/piave/ramos-inah.mp3');
-    nextBtn.click();
-    expect(label()).toBe('FORÇA AÉREA BRASILEIRA');
-
-    nextBtn.click();
-    expect(fb.querySelector<HTMLImageElement>('[data-role="fb-flag2"]')!.hidden).toBe(false);
-
-    screens.tickBriefing(5.504);
-    expect(fb.querySelector<HTMLImageElement>('.cutscene-plate.is-active')!.src).toContain('flashback_05');
-    screens.tickBriefing(0.001);
-    expect(fb.querySelector('[data-role="fb-chapter"]')!.textContent).toBe('Perdigão, Waldyr e Eustórgio');
-    expect(played.at(-1)).toContain('flashback_05.mp3');
-    expect(fb.querySelector<HTMLImageElement>('.cutscene-plate.is-active')!.src).toMatch(
-      /flashback_06_suffolk\.webp$/,
-    );
-    expect(emblem()).toMatch(/\/emblems\/emblem_senta_a_pua\.png$/);
-    expect(fb.querySelector<HTMLDivElement>('[data-role="fb-titlecard"]')!.hidden).toBe(false);
-    expect(fb.querySelector('[data-role="fb-titlecard"]')!.textContent).toBe(
-      'Suffolk · Agosto de 1944',
-    );
-    expect(fb.querySelector<HTMLElement>('[data-role="fb-stamp"]')!.hidden).toBe(true);
-    expect(nextBtn.textContent).toBe('CONTINUAR');
+    screens.sync(flashbackState(), null, false, null, null, { flashbackActive: true });
+    const frame = screens.campaignFrame!;
+    endFilm(frame.querySelector('video')!, position, duration);
+    screens.tickBriefing(60);
     expect(callbacks.onFlashbackComplete).not.toHaveBeenCalled();
-
-    nextBtn.click();
-    expect(callbacks.onFlashbackComplete).toHaveBeenCalledTimes(1);
-    // Destination is owned by the session callback; the UI must not fire it twice.
-    nextBtn.click();
-    expect(callbacks.onFlashbackComplete).toHaveBeenCalledTimes(1);
+    expect(frame.querySelector<HTMLButtonElement>('[data-action="campaign-retry"]')!.hidden).toBe(false);
+    frame.querySelector<HTMLButtonElement>('[data-action="campaign-stills"]')!.click();
+    screens.tickBriefing(Math.max(0, 4.601 - position));
+    expect(frame.textContent).not.toContain('Saí do outro lado');
+    if (position < 4.601) expect(frame.querySelector('[data-role="fb-caption"]')!.textContent).toBe('Nasci em João Pessoa.');
+    screens.skipCutscene();
     root.remove();
   });
 
-  it('shows one hit call, the metal cue, then Ramos and the horizon on his third caption', () => {
+  it('never ticks or replays the old blast slide during film setup', () => {
+    const root = makeRoot();
+    const { callbacks, played } = makeCallbacks();
+    const screens = new AppScreens(root, callbacks);
+    vi.mocked(callbacks.onStopBriefingAudio!).mockImplementationOnce(() => { throw new Error('interrupted'); });
+    expect(() => screens.sync(flashbackState(), null, false, null, null, { flashbackActive: true })).toThrow('interrupted');
+    screens.tickBriefing(4.5);
+    expect(root.textContent).not.toContain('Saí do outro lado');
+    screens.toggleCampaignPause();
+    screens.campaignFrame!.querySelector<HTMLButtonElement>('[data-action="campaign-replay"]')!.click();
+    screens.advanceFlashback();
+    expect(played).toEqual([]);
+    expect(callbacks.onFlashbackComplete).not.toHaveBeenCalled();
+    root.remove();
+  });
+
+  it('offers recovery when play throws during setup', () => {
+    const root = makeRoot();
+    const { callbacks, played } = makeCallbacks();
+    const screens = new AppScreens(root, callbacks);
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementationOnce(() => {
+      throw new DOMException('Unsupported', 'NotSupportedError');
+    });
+    try {
+      screens.sync(flashbackState(), null, false, null, null, { flashbackActive: true });
+      expect(play).toHaveBeenCalledOnce();
+      expect(played).toEqual([]);
+      expect(screens.flashbackSlideId).toBe('ramos-v7');
+      expect(screens.campaignFrame!.querySelector('video')).toBeNull();
+      expect(callbacks.onFlashbackComplete).not.toHaveBeenCalled();
+      screens.skipCutscene();
+    } finally {
+      play.mockRestore();
+      root.remove();
+    }
+  });
+
+  it('plays v7 on the Gym tap, reports the exit and can start again without a save', () => {
+    const root = makeRoot();
+    const { callbacks } = makeCallbacks();
+    const state = createInitialGameState();
+    const session = createMissionSession(state);
+    session.bootToMenu();
+    const screens = new AppScreens(root, callbacks);
+    let muted = true;
+    const snap = () => screens.sync(state, null, muted, null, null, { flashbackActive: session.isFlashbackActive() });
+    callbacks.onLaunch = () => session.launchMission();
+    callbacks.onFlashbackComplete = () => { session.returnToMenu(); snap(); };
+    const gym = installSuzzaraGym(session, callbacks, vi.fn(), snap, () => { muted = false; });
+    const button = document.querySelector<HTMLButtonElement>('#suzzara-gym [data-entry="film"]')!;
+    const result = document.querySelector('#suzzara-gym output')!;
+    button.click();
+    const { video, request } = watchFilm(screens.campaignFrame!);
+    expect(video.src).toContain('ramos-v7-mobile.mp4');
+    expect(video.muted).toBe(false);
+    expect(state.mission.campaignStarted).toBe(false);
+    video.currentTime = 3;
+    screens.tickBriefing(0.1);
+    request.mock.calls[0]![0]();
+    screens.campaignFrame!.querySelector<HTMLButtonElement>('[data-action="flashback-skip"]')!.click();
+    expect(gym.choosing()).toBe(true);
+    expect(result.textContent).toContain('Pular em 3,00 s');
+    expect(result.textContent).toContain('Quadros confirmados: 1');
+    expect(result.textContent).toContain('voz não verificada');
+    button.click();
+    endFilm(screens.campaignFrame!.querySelector('video')!);
+    expect(gym.choosing()).toBe(true);
+    expect(result.textContent).toContain('Fim do vídeo em 41,12 s');
+    expect(result.textContent).not.toContain('Pular');
+    document.querySelector('#suzzara-gym')!.remove();
+    document.querySelector('#suzzara-tools')!.remove();
+    root.remove();
+  });
+
+  it('holds Suffolk through the silent tail until ended without a second voice', () => {
+    const root = makeRoot();
+    const { callbacks, played } = makeCallbacks();
+    const screens = new AppScreens(root, callbacks);
+    expect(root.querySelector('.ramos-stage')).toBeNull();
+    screens.sync(flashbackState(), null, false, null, null, { flashbackActive: true });
+    const video = root.querySelector<HTMLVideoElement>('.ramos-stage video')!;
+    const caption = root.querySelector('[data-role="fb-caption"]')!;
+    const title = root.querySelector<HTMLImageElement>('.ramos-picture img:last-of-type')!;
+    const at = (time: number) => {
+      video.currentTime = time;
+      screens.tickBriefing(0.016);
+      return caption.textContent;
+    };
+    expect(video.src).toContain('/suzzara/ramos-v7-mobile.mp4');
+    expect(screens.flashbackSlideId).toBe('ramos-v7');
+    expect(ramosCues).toHaveLength(12);
+    for (const cue of ramosCues) {
+      expect(at(cue.startSec)).toBe(cue.text);
+      expect(at(cue.endSec - 0.001)).toBe(cue.text);
+    }
+    expect(at(4.451)).toBe('');
+    expect(at(4.601)).toBe('Nasci em João Pessoa.');
+    expect(at(6.673)).toContain('no Rio');
+    expect(title.alt).toBe('Rio de Janeiro');
+    at(32.491);
+    expect(title.alt).toContain('Natal → Miami → Nova Iorque → Suffolk Field, Long Island');
+    expect(at(37.996)).toContain('P-47');
+    expect(title.alt).toContain('Agosto de 1944');
+    expect(at(40.971)).toBe('');
+    expect(at(41.120)).toBe('');
+    expect(at(41.121)).toBe('');
+    expect(title.alt).toContain('Suffolk');
+    expect(played).toEqual([]);
+    expect(callbacks.onFlashbackComplete).not.toHaveBeenCalled();
+    endFilm(video);
+    video.dispatchEvent(new Event('ended'));
+    expect(callbacks.onFlashbackComplete).toHaveBeenCalledOnce();
+    expect(video.hasAttribute('src')).toBe(false);
+    root.remove();
+  });
+
+  it('recovers current MP4 after access and content failures without accepting stale events', async () => {
+    const download = mockDownload()
+      .mockResolvedValueOnce(new Response('', { status: 403 }))
+      .mockResolvedValueOnce(new Response('login', { headers: { 'Content-Type': 'text/html' } }));
+    const revoke = vi.spyOn(URL, 'revokeObjectURL');
+    const root = makeRoot();
+    try {
+      const { callbacks } = makeCallbacks();
+      const screens = new AppScreens(root, callbacks);
+      screens.sync(flashbackState(), null, false, null, null, { flashbackActive: true });
+      const frame = screens.campaignFrame!;
+      const video = frame.querySelector('video')!;
+      const late = video.onerror!;
+      const retry = frame.querySelector<HTMLButtonElement>('[data-action="campaign-retry"]')!;
+      const status = frame.querySelector('.campaign-failure')!;
+      expect(download).not.toHaveBeenCalled();
+      video.dispatchEvent(new Event('error'));
+      for (const reason of ['Acesso negado', 'Vídeo inválido']) {
+        retry.click();
+        await vi.waitFor(() => expect(status.textContent).toContain(reason));
+        expect(frame.querySelector('video')).toBeNull();
+      }
+      await playDownload(retry);
+      expect(download).toHaveBeenCalledTimes(3);
+      expect(download).toHaveBeenCalledWith('/briefing/suzzara/ramos-v7-mobile.mp4', expect.objectContaining({
+        credentials: 'same-origin', mode: 'same-origin', cache: 'reload',
+      }));
+      const fresh = frame.querySelector('video')!;
+      const url = fresh.src;
+      expect(url).toMatch(/^blob:/);
+      late.call(video, new Event('error'));
+      expect(frame.querySelector('video')).toBe(fresh);
+      Object.defineProperty(fresh, 'error', { value: { code: 3 } });
+      fresh.dispatchEvent(new Event('error'));
+      expect(status.textContent).toContain('decodificar');
+      expect(revoke).toHaveBeenCalledWith(url);
+      screens.tickBriefing(60);
+      expect(download).toHaveBeenCalledTimes(3);
+      expect(callbacks.onFlashbackComplete).not.toHaveBeenCalled();
+      screens.skipCutscene();
+    } finally {
+      revoke.mockRestore();
+      root.remove();
+    }
+  });
+
+  it.each(['before', 'during', 'ready'])('keeps film recovery after Photos (%s download)', async phase => {
+    const download = mockDownload();
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(async function (this: HTMLMediaElement) {
+      if (!this.src.startsWith('blob:')) throw new DOMException('Unavailable', 'NotSupportedError');
+    });
+    const root = makeRoot();
+    const screens = new AppScreens(root, makeCallbacks().callbacks);
+    try {
+      screens.sync(flashbackState(), null, false, null, null, { flashbackActive: true });
+      const frame = screens.campaignFrame!;
+      const retry = frame.querySelector<HTMLButtonElement>('[data-action="campaign-retry"]')!;
+      await vi.waitFor(() => expect(retry.hidden).toBe(false));
+      if (phase !== 'before') retry.click();
+      if (phase === 'ready') await vi.waitFor(() => expect(retry.textContent).toBe('REPRODUZIR'));
+      frame.querySelector<HTMLButtonElement>('[data-action="campaign-stills"]')!.click();
+      frame.querySelector<HTMLButtonElement>('[data-action="flashback-next"]')!.click();
+      if (phase === 'ready') retry.click();
+      else await playDownload(retry);
+      expect(download).toHaveBeenCalledTimes(phase === 'during' ? 2 : 1);
+      const video = frame.querySelector('video')!;
+      expect(video.src).toMatch(/^blob:/);
+      expect(video.currentTime).toBeCloseTo(4.601, 3);
+      expect(play).toHaveBeenCalledTimes(2);
+    } finally {
+      screens.skipCutscene();
+      play.mockRestore();
+      root.remove();
+    }
+  });
+
+  it.each(['skip', 'stills'])('cancels a pending film download on %s', async action => {
+    const download = mockDownload();
+    const root = makeRoot();
+    const screens = new AppScreens(root, makeCallbacks().callbacks);
+    screens.sync(flashbackState(), null, false, null, null, { flashbackActive: true });
+    const frame = screens.campaignFrame!;
+    frame.querySelector('video')!.dispatchEvent(new Event('error'));
+    const retry = frame.querySelector<HTMLButtonElement>('[data-action="campaign-retry"]')!;
+    retry.click();
+    retry.click();
+    expect(download).toHaveBeenCalledOnce();
+    if (action === 'skip') screens.skipCutscene();
+    else frame.querySelector<HTMLButtonElement>('[data-action="campaign-stills"]')!.click();
+    expect(download.mock.calls[0]![1].signal?.aborted).toBe(true);
+    await Promise.resolve();
+    expect(frame.querySelector('video')).toBeNull();
+    expect(retry.textContent).toBe('TENTAR NOVAMENTE');
+    root.remove();
+  });
+
+  it('offers the browser after two blocked plays without downloading or opening automatically', async () => {
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockRejectedValue(new DOMException('Denied', 'NotAllowedError'));
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    const download = mockDownload();
+    const root = makeRoot();
+    const screens = new AppScreens(root, makeCallbacks().callbacks);
+    try {
+      screens.sync(flashbackState(), null, false, null, null, { flashbackActive: true });
+      const frame = screens.campaignFrame!;
+      const retry = frame.querySelector<HTMLButtonElement>('[data-action="campaign-retry"]')!;
+      const browser = frame.querySelector<HTMLButtonElement>('[data-action="campaign-browser"]')!;
+      await vi.waitFor(() => expect(retry.hidden).toBe(false));
+      expect(browser.hidden).toBe(true);
+      retry.click();
+      expect(play).toHaveBeenCalledTimes(2);
+      expect(frame.querySelector('video')!.muted).toBe(false);
+      await vi.waitFor(() => expect(browser.hidden).toBe(false));
+      expect(retry.hidden).toBe(true);
+      expect(download).not.toHaveBeenCalled();
+      expect(open).not.toHaveBeenCalled();
+      browser.click();
+      expect(open).toHaveBeenCalledWith('/briefing/suzzara/ramos-v7-mobile.mp4#t=0', '_blank', 'noopener');
+    } finally {
+      screens.skipCutscene();
+      open.mockRestore();
+      play.mockRestore();
+      root.remove();
+    }
+  });
+
+  it('retries blocked playback on tap, then holds the game when the downloaded passage fails', async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play')
+      .mockRejectedValueOnce(new DOMException('Denied', 'NotAllowedError')).mockResolvedValue();
+    const download = mockDownload();
+    const root = makeRoot();
+    try {
+      const { callbacks, played } = makeCallbacks();
+      const screens = new AppScreens(root, callbacks);
+      screens.sync(flashbackState(), null, false, null, null, { flashbackActive: true });
+      const frame = screens.campaignFrame!;
+      const retry = frame.querySelector<HTMLButtonElement>('[data-action="campaign-retry"]')!;
+      await vi.waitFor(() => expect(retry.hidden).toBe(false));
+      screens.tickBriefing(60);
+      expect(callbacks.onFlashbackComplete).not.toHaveBeenCalled();
+      expect(play).toHaveBeenCalledOnce();
+      screens.handleGamepadNav(-1);
+      screens.handleGamepadConfirm();
+      const video = frame.querySelector('video')!;
+      expect(download).not.toHaveBeenCalled();
+      expect(video.muted).toBe(false);
+      expect(video.playsInline).toBe(true);
+      expect(retry.hidden).toBe(true);
+      video.currentTime = 12;
+      screens.tickBriefing(0.1);
+      video.dispatchEvent(new Event('error'));
+      await playDownload(retry);
+      expect(download).toHaveBeenCalledOnce();
+      const fresh = frame.querySelector('video')!;
+      expect(fresh).not.toBe(video);
+      expect(fresh.currentTime).toBeCloseTo(10.651);
+      expect(fresh.muted).toBe(false);
+      fresh.currentTime = 12.5;
+      screens.tickBriefing(0.1);
+      fresh.dispatchEvent(new Event('error'));
+      const browser = frame.querySelector<HTMLButtonElement>('[data-action="campaign-browser"]')!;
+      expect(retry.hidden).toBe(true);
+      expect(browser.hidden).toBe(false);
+      expect(open).not.toHaveBeenCalled();
+      browser.click();
+      expect(open).toHaveBeenCalledWith('/briefing/suzzara/ramos-v7-mobile.mp4#t=12.5', '_blank', 'noopener');
+      screens.tickBriefing(60);
+      expect(callbacks.onFlashbackComplete).not.toHaveBeenCalled();
+      expect(frame.querySelector('video')).toBeNull();
+      for (const element of [video, fresh]) expect(element.hasAttribute('src')).toBe(false);
+      frame.querySelector<HTMLButtonElement>('[data-action="campaign-replay"]')!.click();
+      frame.querySelector<HTMLButtonElement>('[data-action="campaign-stills"]')!.click();
+      screens.tickBriefing(1);
+      browser.click();
+      expect(open).toHaveBeenCalledTimes(2);
+      expect(open).toHaveBeenLastCalledWith('/briefing/suzzara/ramos-v7-mobile.mp4#t=11.651', '_blank', 'noopener');
+      screens.tickBriefing(60);
+      expect(callbacks.onFlashbackComplete).not.toHaveBeenCalled();
+      expect(download).toHaveBeenCalledOnce();
+      expect(play).toHaveBeenCalledTimes(3);
+      expect(played).toEqual([]);
+      screens.skipCutscene();
+      expect(callbacks.onFlashbackComplete).toHaveBeenCalledOnce();
+    } finally {
+      open.mockRestore();
+      play.mockRestore();
+      root.remove();
+    }
+  });
+
+  it.each(['error', 'stall', 'blocked'])('restarts Livorno with one new narration after %s', async reason => {
+    const download = mockDownload();
+    const root = makeRoot();
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+    try {
+      const { callbacks, played } = makeCallbacks();
+      const screens = new AppScreens(root, callbacks);
+      screens.sync(briefingState('prologue'), null);
+      if (reason === 'blocked') play.mockRejectedValueOnce(new DOMException('Denied', 'NotAllowedError'));
+      screens.showBriefingSlide(1);
+      const frame = screens.campaignFrame!;
+      const video = frame.querySelector('video')!;
+      if (reason === 'error') video.dispatchEvent(new Event('error'));
+      if (reason === 'stall') screens.tickBriefing(2);
+      const retry = frame.querySelector<HTMLButtonElement>('[data-action="campaign-retry"]')!;
+      await vi.waitFor(() => expect(retry.hidden).toBe(false));
+      screens.tickBriefing(9);
+      expect(frame.dataset.slideId).toBe('intro_05');
+      if (reason === 'blocked') retry.click();
+      else await playDownload(retry);
+      expect(download).toHaveBeenCalledTimes(reason === 'blocked' ? 0 : 1);
+      if (reason !== 'blocked') expect(download.mock.calls[0]![0]).toContain('/diary.mp4');
+      const fresh = frame.querySelector('video')!;
+      expect(fresh).not.toBe(video);
+      expect(video.hasAttribute('src')).toBe(false);
+      expect(fresh.muted).toBe(true);
+      expect(fresh.playsInline).toBe(true);
+      expect(played.slice(1)).toEqual([played[1], played[1]]);
+      expect(played[1]).toContain('intro_05-ruth.mp3');
+      expect(play.mock.instances.at(-1)).toBe(fresh);
+      expect(frame.querySelector('.cutscene-caption')!.textContent).toContain('Livorno');
+      screens.skipCutscene();
+      expect(fresh.hasAttribute('src')).toBe(false);
+    } finally {
+      play.mockRestore();
+      root.remove();
+    }
+  });
+
+  it.each(['diary', 'film'])('opts into %s motion without changing reduced motion or doubling audio', scene => {
+    const root = makeRoot();
+    const media = vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: true } as MediaQueryList);
+    try {
+      const { callbacks, played } = makeCallbacks();
+      const screens = new AppScreens(root, callbacks);
+      if (scene === 'film') screens.sync(flashbackState(), null, false, null, null, { flashbackActive: true });
+      else {
+        screens.sync(briefingState('prologue'), null);
+        screens.showBriefingSlide(1);
+      }
+      const frame = screens.campaignFrame!;
+      const before = frame.querySelector('video');
+      if (scene === 'film') expect(before?.muted).toBe(false);
+      else expect(before).toBeNull();
+      const animate = frame.querySelector<HTMLButtonElement>('[data-action="campaign-animate"]')!;
+      expect(animate.hidden).toBe(false);
+      animate.click();
+      expect(animate.hidden).toBe(true);
+      const video = frame.querySelector('video')!;
+      if (scene === 'film') expect(video).toBe(before);
+      Object.defineProperty(video, 'readyState', { value: 2 });
+      screens.tickBriefing(0.1);
+      expect(video.classList.contains('is-ready')).toBe(true);
+      expect(played).toHaveLength(scene === 'film' ? 0 : 3);
+      screens.skipCutscene();
+      expect(video.hasAttribute('src')).toBe(false);
+    } finally {
+      media.mockRestore();
+      root.remove();
+    }
+  });
+
+  it('holds the taxi still in reduced motion and retries the final passage from the map', async () => {
+    const download = mockDownload();
+    const root = makeRoot();
+    const media = vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: true } as MediaQueryList);
+    try {
+      const { callbacks } = makeCallbacks();
+      const screens = new AppScreens(root, callbacks);
+      screens.sync(flashbackState(), null, false, null, null, { flashbackActive: true });
+      const frame = screens.campaignFrame!;
+      const video = frame.querySelector('video')!;
+      video.currentTime = 41.1;
+      screens.tickBriefing(0.016);
+      const still = frame.querySelector<HTMLImageElement>('.ramos-picture img')!;
+      expect(still.src).toContain('taxi.jpg');
+      video.dispatchEvent(new Event('error'));
+      await playDownload(frame.querySelector<HTMLButtonElement>('[data-action="campaign-retry"]')!);
+      expect(download).toHaveBeenCalledOnce();
+      const retry = frame.querySelector('video')!;
+      expect(retry.currentTime).toBe(32.491);
+      expect(still.src).toContain('map.jpg');
+      video.dispatchEvent(new Event('ended'));
+      expect(callbacks.onFlashbackComplete).not.toHaveBeenCalled();
+      endFilm(retry);
+      expect(callbacks.onFlashbackComplete).toHaveBeenCalledOnce();
+    } finally {
+      media.mockRestore();
+      root.remove();
+    }
+  });
+
+  it('seeks six passages, reads in film order, pauses, mutes and replays the journey to Suffolk', () => {
+    const root = makeRoot();
+    const { callbacks } = makeCallbacks();
+    const screens = new AppScreens(root, callbacks);
+    const state = flashbackState();
+    const sync = (mute: boolean) => screens.sync(state, null, mute, null, null, { flashbackActive: true });
+    sync(false);
+    const frame = screens.campaignFrame!;
+    const video = frame.querySelector('video')!;
+    const click = (action: string) => frame.querySelector<HTMLButtonElement>('[data-action="' + action + '"]')!.click();
+    sync(true);
+    expect(video.muted).toBe(true);
+    sync(false);
+    expect(video.muted).toBe(false);
+    for (const start of [4.601, 10.651, 16.591, 21.641, 32.491]) {
+      screens.handleGamepadConfirm();
+      expect(video.currentTime).toBeCloseTo(start, 3);
+    }
+    expect(frame.querySelector('[data-role="fb-next"]')!.textContent).toBe('CONTINUAR');
+    click('campaign-read');
+    expect(screens.campaignPaused).toBe(true);
+    expect(frame.querySelector('.campaign-reading')!.textContent).toMatch(/era o fim.*Nasci.*Suffolk.*voar o P-47\.$/);
+    screens.suspendCampaign(true);
+    screens.suspendCampaign(false);
+    expect(video.paused).toBe(true);
+    click('campaign-read');
+    video.currentTime = 41.1;
+    click('campaign-replay');
+    expect(video.currentTime).toBeCloseTo(32.491, 3);
+    click('flashback-next');
+    click('flashback-next');
+    expect(callbacks.onFlashbackComplete).toHaveBeenCalledOnce();
+    root.remove();
+  });
+
+  it('shows one hit call, the metal cue, then Ramos before the memories', () => {
     const root = makeRoot();
     const { callbacks, played } = makeCallbacks();
     const screens = new AppScreens(root, callbacks);
@@ -595,36 +1001,165 @@ describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', ()
     screens.sync(state, null, true, null, null, { flashbackActive: true });
     expect(overlay.hidden).toBe(true);
     const caption = root.querySelector('[data-role="fb-caption"]')!;
-    const plate = root.querySelector<HTMLImageElement>('[data-screen="flashback"] .cutscene-plate.is-active')!;
     expect(caption.textContent).toBe('Ouvi um barulho de lata.');
-    screens.tickBriefing(4.451);
-    expect(plate.src).toContain('05-horizon.webp');
-    expect(caption.textContent).toBe('Saí do outro lado.');
-    screens.tickBriefing(13.7);
-    expect(caption.textContent).toBe('Foi difícil, mas voltei.');
-    screens.advanceFlashback();
-    screens.advanceFlashback();
-    screens.advanceFlashback();
-    expect(root.querySelector('[data-role="fb-stamp"]')!.textContent).toBe('Casamento · 12 de janeiro de 1941');
+    expect(root.querySelector<HTMLVideoElement>('.ramos-stage video')!.muted).toBe(true);
+    expect(played).toEqual([]);
     root.remove();
   });
 
-  it.each(['next', 'skip'])('clears the previous voice on %s and leaves replay clean', action => {
+  it('offers retry when captions advance for ten seconds without another presented frame', async () => {
+    const download = mockDownload();
     const root = makeRoot();
-    const { callbacks, played } = makeCallbacks();
+    const { callbacks } = makeCallbacks();
     const screens = new AppScreens(root, callbacks);
-    const state = flashbackState();
-    screens.sync(state, null, false, null, null, { flashbackActive: true });
-    root.querySelector<HTMLButtonElement>(`[data-role="fb-${action}"]`)!.click();
-    if (action === 'next') expect(played.at(-1)).toContain('flashback_02.mp3');
-    else {
-      expect(callbacks.onFlashbackComplete).toHaveBeenCalledOnce();
-      expect(root.querySelector('[data-role="fb-caption"]')!.textContent).toBe('');
+    screens.sync(flashbackState(), null, false, null, null, { flashbackActive: true });
+    const frame = screens.campaignFrame!;
+    const retry = frame.querySelector<HTMLButtonElement>('[data-action="campaign-retry"]')!;
+    const first = watchFilm(frame);
+    first.video.currentTime = 1;
+    screens.tickBriefing(1);
+    first.request.mock.calls[0]![0]();
+    first.video.currentTime = 10;
+    screens.tickBriefing(9);
+    expect(retry.hidden).toBe(true);
+    first.video.currentTime = 11;
+    screens.tickBriefing(1);
+    expect(retry.hidden).toBe(false);
+    expect(first.cancel).toHaveBeenCalledWith(7);
+    expect(first.video.hasAttribute('src')).toBe(false);
+    await playDownload(retry);
+    expect(download).toHaveBeenCalledOnce();
+    const fresh = watchFilm(frame);
+    expect(fresh.video.currentTime).toBeCloseTo(10.651);
+    expect(frame.querySelectorAll('video')).toHaveLength(1);
+    fresh.video.currentTime = 19;
+    screens.tickBriefing(9);
+    expect(retry.hidden).toBe(true);
+    first.request.mock.calls[1]![0]();
+    fresh.video.currentTime = 20;
+    screens.tickBriefing(1);
+    expect(retry.hidden).toBe(true);
+    expect(frame.querySelector<HTMLButtonElement>('[data-action="campaign-browser"]')!.hidden).toBe(false);
+    expect(callbacks.onFlashbackComplete).not.toHaveBeenCalled();
+    screens.skipCutscene();
+    root.remove();
+  });
+
+  it.each([true, false])('recovers ten seconds after Next without clock progress (seeking at timeout: %s)', async seeking => {
+    const download = mockDownload();
+    const root = makeRoot();
+    const { callbacks } = makeCallbacks();
+    const screens = new AppScreens(root, callbacks);
+    screens.sync(flashbackState(), null, false, null, null, { flashbackActive: true });
+    const frame = screens.campaignFrame!;
+    const retry = frame.querySelector<HTMLButtonElement>('[data-action="campaign-retry"]')!;
+    const photos = frame.querySelector<HTMLButtonElement>('[data-action="campaign-stills"]')!;
+    const { video } = watchFilm(frame);
+    frame.querySelector<HTMLButtonElement>('[data-action="flashback-next"]')!.click();
+    expect(video.currentTime).toBeCloseTo(4.601, 3);
+    Object.defineProperty(video, 'seeking', { value: true });
+    screens.tickBriefing(9);
+    expect(retry.hidden).toBe(true);
+    Object.defineProperty(video, 'seeking', { value: seeking });
+    screens.tickBriefing(1);
+    expect(retry.hidden).toBe(false);
+    expect(photos.hidden).toBe(false);
+    expect(frame.querySelector('video')).toBeNull();
+    screens.tickBriefing(10);
+    await playDownload(retry);
+    expect(download).toHaveBeenCalledOnce();
+    expect(frame.querySelectorAll('video')).toHaveLength(1);
+    const fresh = watchFilm(frame);
+    expect(fresh.video.currentTime).toBeCloseTo(4.601, 3);
+    Object.defineProperty(fresh.video, 'seeking', { value: true });
+    screens.tickBriefing(0.1);
+    Object.defineProperty(fresh.video, 'seeking', { value: false });
+    fresh.video.currentTime += 0.1;
+    screens.tickBriefing(0.1);
+    fresh.request.mock.calls[0]![0]();
+    screens.tickBriefing(9.9);
+    expect(retry.hidden).toBe(true);
+    expect(photos.hidden).toBe(true);
+    expect(frame.querySelector('video')).toBe(fresh.video);
+    screens.skipCutscene();
+    root.remove();
+  });
+
+  it('counts only visible, active motion and cancels the last frame request on skip', () => {
+    const root = makeRoot();
+    const media = vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: true } as MediaQueryList);
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    try {
+      const { callbacks } = makeCallbacks();
+      const screens = new AppScreens(root, callbacks);
+      screens.sync(flashbackState(), null, false, null, null, { flashbackActive: true });
+      const frame = screens.campaignFrame!;
+      const { video, request, cancel } = watchFilm(frame);
+      const advance = (dt: number) => {
+        video.currentTime += dt;
+        screens.tickBriefing(dt);
+        expect(frame.querySelector('video')).toBe(video);
+      };
+      advance(10);
+      frame.querySelector<HTMLButtonElement>('[data-action="campaign-animate"]')!.click();
+      hidden.mockReturnValue(true);
+      advance(10);
+      hidden.mockReturnValue(false);
+      for (const key of ['paused', 'seeking']) {
+        Object.defineProperty(video, key, { value: true });
+        advance(10);
+        Object.defineProperty(video, key, { value: false });
+      }
+      expect(request).not.toHaveBeenCalled();
+      Object.defineProperty(video, 'requestVideoFrameCallback', { value: undefined });
+      advance(10);
+      Object.defineProperty(video, 'requestVideoFrameCallback', { value: request });
+      advance(1);
+      screens.skipCutscene();
+      expect(cancel).toHaveBeenCalledWith(7);
+    } finally {
+      hidden.mockRestore();
+      media.mockRestore();
+      root.remove();
     }
-    screens.sync(state, null, false, null, null);
-    screens.sync(state, null, false, null, null, { flashbackActive: true, replay: true });
-    expect(played.at(-1)).toContain('flashback_01.mp3');
-    expect(root.querySelectorAll('[data-role="fb-dots"] .cutscene-dot')).toHaveLength(FLASHBACK_SLIDES.length);
+  });
+
+  it.each(['error', 'stall'])('starts blind and holds Suffolk to 41.121 after media %s', reason => {
+    const root = makeRoot();
+    const { callbacks } = makeCallbacks();
+    const screens = new AppScreens(root, callbacks);
+    screens.sync(flashbackState(), null, false, null, null, { flashbackActive: true });
+    const frame = screens.campaignFrame!;
+    const still = frame.querySelector<HTMLImageElement>('.ramos-picture img')!;
+    const video = frame.querySelector('video')!;
+    Object.defineProperty(video, 'readyState', { value: 1 });
+    screens.tickBriefing(1);
+    expect(video.classList.contains('is-ready')).toBe(false);
+    expect(still.src).toContain('blind.jpg');
+    if (reason === 'error') video.dispatchEvent(new Event('error'));
+    else screens.tickBriefing(9);
+    expect(frame.querySelector('video')).toBeNull();
+    expect(still.src).toContain('return.jpg');
+    screens.tickBriefing(60);
+    expect(callbacks.onFlashbackComplete).not.toHaveBeenCalled();
+    frame.querySelector<HTMLButtonElement>('[data-action="campaign-stills"]')!.click();
+    screens.tickBriefing(2.502);
+    expect(still.src).toContain('return.jpg');
+    screens.tickBriefing(4.601 - 2.502);
+    expect(still.src).toContain('beach.jpg');
+    screens.tickBriefing(40.971 - 4.601);
+    expect(still.src).toContain('taxi.jpg');
+    screens.toggleCampaignPause();
+    screens.tickBriefing(20);
+    expect(callbacks.onFlashbackComplete).not.toHaveBeenCalled();
+    screens.toggleCampaignPause();
+    screens.tickBriefing(0.149);
+    expect(still.src).toContain('taxi.jpg');
+    expect(callbacks.onFlashbackComplete).not.toHaveBeenCalled();
+    screens.tickBriefing(0.001);
+    expect(callbacks.onFlashbackComplete).toHaveBeenCalledOnce();
+    screens.tickBriefing(14);
+    expect(callbacks.onFlashbackComplete).toHaveBeenCalledOnce();
     root.remove();
   });
 
@@ -694,7 +1229,7 @@ describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', ()
     state.mission.screen = 'mission';
     screens.sync(state, null, false, null, null, { flashbackActive: true });
     if (exit === 'skip') screens.handleGamepadCancel();
-    else for (const slide of FLASHBACK_SLIDES) screens.tickBriefing(slide.durationSec + 0.6);
+    else endFilm(screens.campaignFrame!.querySelector('video')!);
     expect(callbacks.onFlashbackComplete).toHaveBeenCalledOnce();
     setChapter(state, 'suffolk');
     state.mission.screen = 'briefing';
@@ -704,8 +1239,7 @@ describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', ()
     expect(cut.dataset.target).toBe('');
     expect(cut.querySelector<HTMLImageElement>('.cutscene-plate.is-active')!.src).toContain('/suffolk/briefing.webp');
     const loading = cut.querySelector<HTMLElement>('.chapter-loading')!;
-    expect(loading.classList.contains('is-apron')).toBe(exit === 'natural');
-    if (exit === 'natural') expect(loading.style.background).toContain('flashback_06_suffolk');
+    expect(loading.classList.contains('is-apron')).toBe(false);
     screens.tickBriefing(1.6);
     expect(played.at(-1)).not.toContain('suffolk_brief_01.mp3');
     cut.querySelector('.cutscene-plate.is-active')!.dispatchEvent(new Event('load'));
@@ -730,33 +1264,6 @@ describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', ()
     pad.buttons[1] = { pressed: true, value: 1 };
     sample();
     expect(root.querySelector<HTMLElement>('[data-role="briefing-card"]')!.hidden).toBe(false);
-    root.remove();
-  });
-
-  it('auto-advances slides on audio duration and completes after the final slide', () => {
-    const root = makeRoot();
-    const { callbacks } = makeCallbacks();
-    const screens = new AppScreens(root, callbacks);
-    const state = flashbackState();
-    screens.sync(state, null, false, null, null, { flashbackActive: true });
-    const fb = root.querySelector<HTMLElement>('[data-screen="flashback"]')!;
-
-    expect(fb.querySelector('[data-role="flashback-cutscene"]')!.getAttribute('data-slide')).toBe('0');
-    screens.tickBriefing(FLASHBACK_SLIDES[0]!.durationSec + 0.6);
-    expect(fb.querySelector('[data-role="flashback-cutscene"]')!.getAttribute('data-slide')).toBe('1');
-
-    for (let i = 0; i < FLASHBACK_SLIDES.length - 2; i += 1) {
-      fb.querySelector<HTMLButtonElement>('[data-role="fb-next"]')!.click();
-    }
-    expect(fb.querySelector('[data-role="flashback-cutscene"]')!.getAttribute('data-slide')).toBe('5');
-    expect(callbacks.onFlashbackComplete).not.toHaveBeenCalled();
-    screens.tickBriefing(FLASHBACK_SLIDES.at(-1)!.durationSec);
-    expect(fb.querySelector('[data-role="fb-caption"]')!.textContent).toBe('');
-    expect(callbacks.onFlashbackComplete).not.toHaveBeenCalled();
-    screens.tickBriefing(0.149);
-    expect(callbacks.onFlashbackComplete).not.toHaveBeenCalled();
-    screens.tickBriefing(0.002);
-    expect(callbacks.onFlashbackComplete).toHaveBeenCalledTimes(1);
     root.remove();
   });
 

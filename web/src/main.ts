@@ -621,8 +621,7 @@ async function boot(): Promise<void> {
         : undefined,
     });
     sound.syncMusic(document.hidden || contextLost || screens.isOpening() || screens.piave.scene !== null ? null : state.mission,
-      chapter === 'segunda' && (session.segunda.phase === 'intercept' || session.segunda.phase === 'braking'),
-      screens.flashbackSlideId);
+      chapter === 'segunda' && (session.segunda.phase === 'intercept' || session.segunda.phase === 'braking'));
     gameSir?.setVisible(
       !gamepadConnected &&
         !gym?.choosing &&
@@ -1061,7 +1060,9 @@ async function boot(): Promise<void> {
     initiallyVisible: false,
   });
 
-  const chapterGym = suzzaraExercise?.installSuzzaraGym(session, screenCallbacks, resetPrologueWorldState, snapView)
+  const chapterGym = suzzaraExercise?.installSuzzaraGym(session, screenCallbacks, resetPrologueWorldState, snapView, () => {
+    if (sound.isMuted) sound.toggleMute();
+  })
     ?? suffolkExercise?.installSuffolkGym(session, screenCallbacks, () => {
       resetInputs();
       resetSuffolkWorldState();
@@ -1163,7 +1164,7 @@ async function boot(): Promise<void> {
       }
       gym?.tick(input.fire);
       const call = session.prologue.flow.radio;
-      if (call?.id === 'pro_hit_blind') call.playing = sound.isBlastRadioPlaying;
+      if (call?.id === 'pro_hit_blind') call.playing = sound.tickBlastRadio(dt);
       session.step(dt, input, startRecon);
       if (suffolkSpawnRevision !== session.suffolk.runwaySpawnRevision ||
           piaveRunwaySpawnRevision !== session.piaveRunwaySpawnRevision) {
@@ -1756,7 +1757,7 @@ async function boot(): Promise<void> {
       state.player.velocity,
       session.isSegundaChapter() ? session.segunda.formation.wingmen : session.combat.wingmen,
       session.isSegundaChapter() ? null : session.combat.fighter,
-      state.mission.screen === 'mission' && !paused && !state.player.isDead && !memory.active,
+      state.mission.screen === 'mission' && !paused && !state.player.isDead && !memory.active && !session.isFlashbackActive(),
     );
     if (!paused && !contextLost && !document.hidden && state.mission.screen === 'mission' && !state.player.isDead &&
         !memory.active && session.isSegundaChapter() && session.segunda.isRailFlight) {

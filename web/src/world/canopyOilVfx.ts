@@ -72,11 +72,13 @@ export class CanopyOilVfx {
     this.flame = plumeSprite(true);
     this.frame = new Image();
     this.frame.src = import.meta.env.BASE_URL + 'assets/wave25-sky/cockpit-frame.webp';
-    this.memory = new Image();
-    this.memory.src = import.meta.env.BASE_URL + 'briefing/sprint2/flashback_01_blast.webp';
   }
 
   trigger(): void {
+    if (this.ctx && !this.memory) {
+      this.memory = new Image();
+      this.memory.src = import.meta.env.BASE_URL + 'briefing/suzzara/ramos-v6/blind.jpg';
+    }
     this.active = true;
     this.reduced = !!globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     if (this.rootEl) this.rootEl.style.display = 'block';

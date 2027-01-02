@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 
@@ -11,7 +12,18 @@ assert(retired.has('briefing/suzzara/07-pisa.webp'));
 for (const file of ['formation.mp4', 'diary.mp4', 'formation.webp', 'diary.webp', '04-ruth.webp', '05-horizon.webp', 'suzzara-map.svg']) {
   assert(existsSync('dist/briefing/suzzara/' + file), 'dist/briefing/suzzara/' + file);
 }
-for (const clip of ['formation.mp4', 'diary.mp4']) {
+for (const root of ['public', 'dist', 'dist-preview', 'dist-qa']) {
+  const folder = root + '/briefing/suzzara/';
+  assert(!existsSync(folder + 'ramos-v6/film.mp4'));
+  assert(!existsSync(folder + 'ramos-v7.mp4'));
+  const film = readFileSync(folder + 'ramos-v7-mobile.mp4');
+  const avc = film.indexOf('avcC');
+  assert(avc > 0 && film[avc + 4] === 1 && film[avc + 5] === 100 && film[avc + 7] === 32,
+    root + ' requires H.264 High Level 3.2');
+  assert.equal(createHash('sha256').update(film).digest('hex'),
+    '3738f3a1d679d5017a2dfc2471f929d8b0a08874ab83d99af4b0ae479bc2b597', root);
+}
+for (const clip of ['formation.mp4', 'diary.mp4', 'ramos-v7-mobile.mp4']) {
   const bytes = readFileSync('dist/briefing/suzzara/' + clip);
   const atoms = [];
   let offset = 0;
@@ -27,7 +39,7 @@ for (const clip of ['formation.mp4', 'diary.mp4']) {
   const moov = atoms.indexOf('moov');
   const mdat = atoms.indexOf('mdat');
   assert(moov > 0 && mdat > moov, clip + ' is not faststart');
-  assert(!bytes.includes(Buffer.from('soun', 'ascii')), clip + ' must not contain audio');
+  assert.equal(bytes.includes(Buffer.from('soun', 'ascii')), clip === 'ramos-v7-mobile.mp4', clip + ' unexpected audio tracks');
 }
 assert(retired.has('audio/briefing/intro_01.mp3'));
 assert(existsSync('dist/audio/suzzara/intro_01.mp3'));
