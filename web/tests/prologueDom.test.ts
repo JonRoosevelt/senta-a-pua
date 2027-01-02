@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GamepadUiTracker } from '../src/core/input.ts';
 import { ramosCues } from '../src/ui/ramosFilm.ts';
 import { createInitialGameState, type GameState } from '../src/core/state.ts';
@@ -37,6 +37,21 @@ function makeCallbacks() {
     onFlashbackComplete: vi.fn(),
   };
   return { callbacks, played };
+}
+
+afterEach(() => vi.unstubAllGlobals());
+
+function mockDownload() {
+  const fetch = vi.fn(async (_url: string, _options: RequestInit) =>
+    new Response('film', { headers: { 'Content-Type': 'video/mp4' } }));
+  vi.stubGlobal('fetch', fetch);
+  return fetch;
+}
+
+async function playDownload(retry: HTMLButtonElement) {
+  retry.click();
+  await vi.waitFor(() => expect(retry.textContent).toBe('REPRODUZIR'));
+  retry.click();
 }
 
 function watchFilm(frame: HTMLElement) {
@@ -538,9 +553,106 @@ describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', ()
     root.remove();
   });
 
+  it('recovers current MP4 after access and content failures without accepting stale events', async () => {
+    const download = mockDownload()
+      .mockResolvedValueOnce(new Response('', { status: 403 }))
+      .mockResolvedValueOnce(new Response('login', { headers: { 'Content-Type': 'text/html' } }));
+    const revoke = vi.spyOn(URL, 'revokeObjectURL');
+    const root = makeRoot();
+    try {
+      const { callbacks } = makeCallbacks();
+      const screens = new AppScreens(root, callbacks);
+      screens.sync(flashbackState(), null, false, null, null, { flashbackActive: true });
+      const frame = screens.campaignFrame!;
+      const video = frame.querySelector('video')!;
+      const late = video.onerror!;
+      const retry = frame.querySelector<HTMLButtonElement>('[data-action="campaign-retry"]')!;
+      const status = frame.querySelector('.campaign-failure')!;
+      expect(download).not.toHaveBeenCalled();
+      video.dispatchEvent(new Event('error'));
+      for (const reason of ['Acesso negado', 'Vídeo inválido']) {
+        retry.click();
+        await vi.waitFor(() => expect(status.textContent).toContain(reason));
+        expect(frame.querySelector('video')).toBeNull();
+      }
+      await playDownload(retry);
+      expect(download).toHaveBeenCalledTimes(3);
+      expect(download).toHaveBeenCalledWith('/briefing/suzzara/ramos-v7.mp4', expect.objectContaining({
+        credentials: 'same-origin', mode: 'same-origin', cache: 'reload',
+      }));
+      const fresh = frame.querySelector('video')!;
+      const url = fresh.src;
+      expect(url).toMatch(/^blob:/);
+      late.call(video, new Event('error'));
+      expect(frame.querySelector('video')).toBe(fresh);
+      Object.defineProperty(fresh, 'error', { value: { code: 3 } });
+      fresh.dispatchEvent(new Event('error'));
+      expect(status.textContent).toContain('decodificar');
+      expect(revoke).toHaveBeenCalledWith(url);
+      screens.tickBriefing(60);
+      expect(download).toHaveBeenCalledTimes(3);
+      expect(callbacks.onFlashbackComplete).not.toHaveBeenCalled();
+      screens.skipCutscene();
+    } finally {
+      revoke.mockRestore();
+      root.remove();
+    }
+  });
+
+  it.each(['before', 'during', 'ready'])('keeps film recovery after Photos (%s download)', async phase => {
+    const download = mockDownload();
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(async function (this: HTMLMediaElement) {
+      if (!this.src.startsWith('blob:')) throw new DOMException('Unavailable', 'NotSupportedError');
+    });
+    const root = makeRoot();
+    const screens = new AppScreens(root, makeCallbacks().callbacks);
+    try {
+      screens.sync(flashbackState(), null, false, null, null, { flashbackActive: true });
+      const frame = screens.campaignFrame!;
+      const retry = frame.querySelector<HTMLButtonElement>('[data-action="campaign-retry"]')!;
+      await vi.waitFor(() => expect(retry.hidden).toBe(false));
+      if (phase !== 'before') retry.click();
+      if (phase === 'ready') await vi.waitFor(() => expect(retry.textContent).toBe('REPRODUZIR'));
+      frame.querySelector<HTMLButtonElement>('[data-action="campaign-stills"]')!.click();
+      frame.querySelector<HTMLButtonElement>('[data-action="flashback-next"]')!.click();
+      if (phase === 'ready') retry.click();
+      else await playDownload(retry);
+      expect(download).toHaveBeenCalledTimes(phase === 'during' ? 2 : 1);
+      const video = frame.querySelector('video')!;
+      expect(video.src).toMatch(/^blob:/);
+      expect(video.currentTime).toBeCloseTo(4.601, 3);
+      expect(play).toHaveBeenCalledTimes(2);
+    } finally {
+      screens.skipCutscene();
+      play.mockRestore();
+      root.remove();
+    }
+  });
+
+  it.each(['skip', 'stills'])('cancels a pending film download on %s', async action => {
+    const download = mockDownload();
+    const root = makeRoot();
+    const screens = new AppScreens(root, makeCallbacks().callbacks);
+    screens.sync(flashbackState(), null, false, null, null, { flashbackActive: true });
+    const frame = screens.campaignFrame!;
+    frame.querySelector('video')!.dispatchEvent(new Event('error'));
+    const retry = frame.querySelector<HTMLButtonElement>('[data-action="campaign-retry"]')!;
+    retry.click();
+    retry.click();
+    expect(download).toHaveBeenCalledOnce();
+    if (action === 'skip') screens.skipCutscene();
+    else frame.querySelector<HTMLButtonElement>('[data-action="campaign-stills"]')!.click();
+    expect(download.mock.calls[0]![1].signal?.aborted).toBe(true);
+    await Promise.resolve();
+    expect(frame.querySelector('video')).toBeNull();
+    expect(retry.textContent).toBe('TENTAR NOVAMENTE');
+    root.remove();
+  });
+
   it('holds blocked playback and retries the current passage on tap and Replay', async () => {
     const play = vi.spyOn(HTMLMediaElement.prototype, 'play')
       .mockRejectedValueOnce(new DOMException('Denied', 'NotAllowedError')).mockResolvedValue();
+    const download = mockDownload();
     const root = makeRoot();
     try {
       const { callbacks, played } = makeCallbacks();
@@ -555,13 +667,15 @@ describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', ()
       screens.handleGamepadNav(-1);
       screens.handleGamepadConfirm();
       const video = frame.querySelector('video')!;
+      expect(download).not.toHaveBeenCalled();
       expect(video.muted).toBe(false);
       expect(video.playsInline).toBe(true);
       expect(retry.hidden).toBe(true);
       video.currentTime = 12;
       screens.tickBriefing(0.1);
       video.dispatchEvent(new Event('error'));
-      retry.click();
+      await playDownload(retry);
+      expect(download).toHaveBeenCalledOnce();
       const fresh = frame.querySelector('video')!;
       expect(fresh).not.toBe(video);
       expect(fresh.currentTime).toBeCloseTo(10.651);
@@ -572,6 +686,8 @@ describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', ()
       screens.sync(flashbackState(), null, true, null, null, { flashbackActive: true });
       screens.toggleCampaignPause();
       frame.querySelector<HTMLButtonElement>('[data-action="campaign-replay"]')!.click();
+      await vi.waitFor(() => expect(retry.textContent).toBe('REPRODUZIR'));
+      retry.click();
       const replay = frame.querySelector('video')!;
       expect(replay.currentTime).toBeCloseTo(10.651);
       expect(replay.muted).toBe(true);
@@ -586,6 +702,7 @@ describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', ()
   });
 
   it.each(['error', 'stall', 'blocked'])('restarts Livorno with one new narration after %s', async reason => {
+    const download = mockDownload();
     const root = makeRoot();
     const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
     try {
@@ -602,7 +719,10 @@ describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', ()
       await vi.waitFor(() => expect(retry.hidden).toBe(false));
       screens.tickBriefing(9);
       expect(frame.dataset.slideId).toBe('intro_05');
-      retry.click();
+      if (reason === 'blocked') retry.click();
+      else await playDownload(retry);
+      expect(download).toHaveBeenCalledTimes(reason === 'blocked' ? 0 : 1);
+      if (reason !== 'blocked') expect(download.mock.calls[0]![0]).toContain('/diary.mp4');
       const fresh = frame.querySelector('video')!;
       expect(fresh).not.toBe(video);
       expect(video.hasAttribute('src')).toBe(false);
@@ -653,7 +773,8 @@ describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', ()
     }
   });
 
-  it('holds the taxi still in reduced motion and retries the final passage from the map', () => {
+  it('holds the taxi still in reduced motion and retries the final passage from the map', async () => {
+    const download = mockDownload();
     const root = makeRoot();
     const media = vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: true } as MediaQueryList);
     try {
@@ -667,7 +788,8 @@ describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', ()
       const still = frame.querySelector<HTMLImageElement>('.ramos-picture img')!;
       expect(still.src).toContain('taxi.jpg');
       video.dispatchEvent(new Event('error'));
-      frame.querySelector<HTMLButtonElement>('[data-action="campaign-retry"]')!.click();
+      await playDownload(frame.querySelector<HTMLButtonElement>('[data-action="campaign-retry"]')!);
+      expect(download).toHaveBeenCalledOnce();
       const retry = frame.querySelector('video')!;
       expect(retry.currentTime).toBe(32.491);
       expect(still.src).toContain('map.jpg');
@@ -743,7 +865,8 @@ describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', ()
     root.remove();
   });
 
-  it('offers retry when captions advance for ten seconds without another presented frame', () => {
+  it('offers retry when captions advance for ten seconds without another presented frame', async () => {
+    const download = mockDownload();
     const root = makeRoot();
     const { callbacks } = makeCallbacks();
     const screens = new AppScreens(root, callbacks);
@@ -762,7 +885,8 @@ describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', ()
     expect(retry.hidden).toBe(false);
     expect(first.cancel).toHaveBeenCalledWith(7);
     expect(first.video.hasAttribute('src')).toBe(false);
-    retry.click();
+    await playDownload(retry);
+    expect(download).toHaveBeenCalledOnce();
     const fresh = watchFilm(frame);
     expect(fresh.video.currentTime).toBeCloseTo(10.651);
     expect(frame.querySelectorAll('video')).toHaveLength(1);
@@ -778,7 +902,8 @@ describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', ()
     root.remove();
   });
 
-  it.each([true, false])('recovers ten seconds after Next without clock progress (seeking at timeout: %s)', seeking => {
+  it.each([true, false])('recovers ten seconds after Next without clock progress (seeking at timeout: %s)', async seeking => {
+    const download = mockDownload();
     const root = makeRoot();
     const { callbacks } = makeCallbacks();
     const screens = new AppScreens(root, callbacks);
@@ -798,7 +923,8 @@ describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', ()
     expect(photos.hidden).toBe(false);
     expect(frame.querySelector('video')).toBeNull();
     screens.tickBriefing(10);
-    retry.click();
+    await playDownload(retry);
+    expect(download).toHaveBeenCalledOnce();
     expect(frame.querySelectorAll('video')).toHaveLength(1);
     const fresh = watchFilm(frame);
     expect(fresh.video.currentTime).toBeCloseTo(4.601, 3);

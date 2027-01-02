@@ -1,3 +1,4 @@
+import { retryVideo } from './videoRecovery.ts';
 import { playRamosFilm } from './ramosFilm.ts';
 import { clearVideo, failPicture, pauseVideo, updateTacticalKey, syncTacticalKey, campaignFrame, captionStrip, frameControls, prepareFrame, preparePlate, prepareVideo, renderCaption, syncPicture } from './campaignFrame.ts';
 import { CAST } from '../audio/characters.ts';
@@ -1059,7 +1060,7 @@ export class AppScreens {
     });
     root.addEventListener('click', (event) => {
       const target = event.target as HTMLElement | null;
-      if (target?.closest('.cutscene-tactical-key, .campaign-reading')) return;
+      if (target?.closest('.cutscene-tactical-key, .campaign-reading, .campaign-failure')) return;
       const btn = target?.closest<HTMLElement>('[data-action]');
       if (btn) {
         event.preventDefault();
@@ -1177,6 +1178,8 @@ export class AppScreens {
     else if (this.diaryElapsedSec !== null) {
       this.diaryElapsedSec = null;
       this.playSegundaDiary(this.epilogue);
+    } else if (this.cutsceneSlides[this.slideIndex]?.id === 'intro_05') {
+      retryVideo(this.briefingCutsceneEl, blob => this.enterCutsceneSlide(this.slideIndex, '', this.slideIndex, blob));
     } else this.enterCutsceneSlide(this.slideIndex, '', this.piave.scene ?? this.slideIndex);
   }
 
@@ -1759,7 +1762,7 @@ export class AppScreens {
       if (video && !video.ended) {
         this.diaryStallSec = video.currentTime === this.diaryVideoTime ? this.diaryStallSec + dtSec : 0;
         this.diaryVideoTime = video.currentTime;
-        if (this.diaryStallSec >= 2) failPicture(video);
+        if (this.diaryStallSec >= 2) failPicture(video, 'stall');
       }
     }
     syncPicture(this.cutscenePlates[this.activePlateSlot], slide, this.slideElapsedSec);
@@ -1991,7 +1994,7 @@ export class AppScreens {
     if (nextAudio) this.callbacks.onPreloadBriefingAudio?.(resolvePublicUrl(nextAudio));
   }
 
-  private enterCutsceneSlide(index: number, apron = '', scene: PiaveScene = index): void {
+  private enterCutsceneSlide(index: number, apron = '', scene: PiaveScene = index, blob?: Blob): void {
     const slide = this.cutsceneSlides[index];
     if (!slide) return;
     if (this.chapter !== 'piave') this.preloadBriefingImages();
@@ -2046,7 +2049,7 @@ export class AppScreens {
       prepareFrame(this.briefingCutsceneEl, slide, this.cutsceneSlides);
       if (slide.id !== 'intro_05') this.animateDiary = false;
       this.diaryVideoTime = this.diaryStallSec = 0;
-      prepareVideo(this.briefingCutsceneEl, slide, resolvePublicUrl, this.animateDiary);
+      prepareVideo(this.briefingCutsceneEl, slide, resolvePublicUrl, this.animateDiary, blob);
     }
     q(this.briefingCutsceneEl, '[data-action="campaign-pause"]').hidden = false;
     if (piave) {

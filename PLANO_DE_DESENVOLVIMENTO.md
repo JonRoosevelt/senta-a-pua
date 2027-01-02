@@ -496,6 +496,7 @@ A direção de arte do projeto segue o estilo **low-poly de alto contraste**:
 > - [x] Keep the windshield opaque during both opening lines when reduced motion is on or the film fails or stalls. End on the Suffolk taxi image.
 > - [x] Preserve passage replay, reading, pause, skip and the single save at Suffolk orders. Replay the sixth passage from 32.491 s.
 > - [x] Let players retry Livorno and the Ramos film after a playback failure or enable motion for one scene. Offer captioned stills when the film fails.
+> - [x] Retry blocked playback on a tap with the chosen sound setting. After a media error or stall in Livorno or the Ramos film, download the MP4 once per retry and let the player tap Reproduzir. Show a short failure reason and a diagnostic code on private staging. Cancel the download on skip or when the player chooses stills.
 > - [x] Give the Ramos recovery buttons their own row above the picture. The row collapses during ordinary playback.
 > - [x] Release the impact call after its full duration if the audio clock has stopped for at least 500 ms of active play. Drop queued effects and enter the flashback once. Let slower audio finish while its clock advances.
 > - [x] Offer retry and captioned stills after ten seconds without a new video frame during visible Ramos playback, even when captions advance. Count ten seconds of frozen media time even during a seek or on browsers without frame callbacks.

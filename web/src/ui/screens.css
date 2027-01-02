@@ -3839,6 +3839,12 @@ body.input-keyboard-nav .cutscene-ctrl-btn:focus-visible {
   justify-content: center;
   gap: 6px;
 }
+.campaign-failure {
+  align-self: center;
+  font-size: 13px;
+  color: #fff;
+  background: #101820;
+}
 .campaign-recovery .cutscene-ctrl-btn {
   min-height: 44px;
   background: #101820;

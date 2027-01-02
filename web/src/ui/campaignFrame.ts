@@ -1,3 +1,4 @@
+import { cancelRecovery, offerRetry, setVideoSource } from './videoRecovery.ts';
 import type { BriefingSlide, CampaignPassage } from './briefingScript.ts';
 
 export function captionStrip(role: string): string {
@@ -55,6 +56,7 @@ export function campaignFrame(template: CampaignPassage['template'], heading: st
       <aside class="cutscene-tactical-key" aria-label="Legenda do diagrama" tabindex="0" hidden></aside>
     </div>
     <div class="campaign-recovery" role="group" aria-label="Reprodução">
+      <span class="campaign-failure" role="status" hidden></span>
       <button type="button" class="cutscene-ctrl-btn" data-action="campaign-retry" hidden>TENTAR NOVAMENTE</button>
       <button type="button" class="cutscene-ctrl-btn" data-action="campaign-animate" hidden>VER ANIMAÇÃO</button>
       <button type="button" class="cutscene-ctrl-btn" data-action="campaign-stills" hidden>SEGUIR COM FOTOS</button>
@@ -108,11 +110,13 @@ export function syncTacticalKey(frame: HTMLElement, slide: BriefingSlide, elapse
 }
 
 export function clearVideo(frame: HTMLElement): void {
+  cancelRecovery(frame);
   frame.querySelectorAll<HTMLButtonElement>('.campaign-recovery button').forEach(button => button.hidden = true);
   const video = frame.querySelector<HTMLVideoElement>('.campaign-video');
   if (!video) return;
   video.onended = video.onloadedmetadata = video.onloadeddata = video.onerror = null;
   video.pause();
+  if (video.src.startsWith('blob:')) URL.revokeObjectURL(video.src);
   video.removeAttribute('src');
   video.load?.();
   video.remove();
@@ -165,7 +169,7 @@ function canSeekTo(video: HTMLVideoElement, target: number): boolean {
   return false;
 }
 
-export function prepareVideo(frame: HTMLElement, slide: BriefingSlide, url: (src: string) => string, animate = false): void {
+export function prepareVideo(frame: HTMLElement, slide: BriefingSlide, url: (src: string) => string, animate = false, blob?: Blob): void {
   if (!slide.video) return;
   const diary = slide.id === 'intro_05';
   if (!animate && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
@@ -186,25 +190,26 @@ export function prepareVideo(frame: HTMLElement, slide: BriefingSlide, url: (src
   const reveal = () => { video.classList.add('is-ready'); };
   video.onloadeddata = reveal;
   video.onerror = () => failPicture(video);
-  video.src = url(slide.video);
+  setVideoSource(video, url(slide.video), blob);
   frame.querySelector('.cutscene-vignette')!.before(video);
   video.load?.();
   if (diary) playPicture(video);
   if (video.readyState >= 2) reveal();
 }
 
-export function failPicture(video: HTMLVideoElement): void {
+export function failPicture(video: HTMLVideoElement, reason: 'blocked' | 'media' | 'stall' = 'media'): void {
   const frame = video.closest<HTMLElement>('.campaign-frame');
   if (!frame) return;
+  const code = video.error?.code ?? 0;
   clearVideo(frame);
   if (frame.dataset.slideId === 'intro_05') {
-    frame.querySelector<HTMLButtonElement>('[data-action="campaign-retry"]')!.hidden = false;
+    offerRetry(frame, video, reason, code);
   }
 }
 
 function playPicture(video: HTMLVideoElement): void {
   void video.play().catch(error => {
-    if (error.name !== 'AbortError') failPicture(video);
+    if (error.name !== 'AbortError') failPicture(video, error.name === 'NotAllowedError' ? 'blocked' : 'media');
   });
 }
 
