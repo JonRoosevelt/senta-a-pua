@@ -1212,6 +1212,9 @@ export class AppScreens {
       case 'campaign-read':
         this.readCampaign();
         break;
+      case 'campaign-browser':
+        this.film?.openInBrowser();
+        break;
       case 'campaign-stills':
         this.resetPlayback();
         this.film?.stills();

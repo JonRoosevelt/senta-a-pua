@@ -589,7 +589,7 @@ describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', ()
     const result = document.querySelector('#suzzara-gym output')!;
     button.click();
     const { video, request } = watchFilm(screens.campaignFrame!);
-    expect(video.src).toContain('ramos-v7.mp4');
+    expect(video.src).toContain('ramos-v7-mobile.mp4');
     expect(video.muted).toBe(false);
     expect(state.mission.campaignStarted).toBe(false);
     video.currentTime = 3;
@@ -624,7 +624,7 @@ describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', ()
       screens.tickBriefing(0.016);
       return caption.textContent;
     };
-    expect(video.src).toContain('/suzzara/ramos-v7.mp4');
+    expect(video.src).toContain('/suzzara/ramos-v7-mobile.mp4');
     expect(screens.flashbackSlideId).toBe('ramos-v7');
     expect(ramosCues).toHaveLength(12);
     for (const cue of ramosCues) {
@@ -676,7 +676,7 @@ describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', ()
       }
       await playDownload(retry);
       expect(download).toHaveBeenCalledTimes(3);
-      expect(download).toHaveBeenCalledWith('/briefing/suzzara/ramos-v7.mp4', expect.objectContaining({
+      expect(download).toHaveBeenCalledWith('/briefing/suzzara/ramos-v7-mobile.mp4', expect.objectContaining({
         credentials: 'same-origin', mode: 'same-origin', cache: 'reload',
       }));
       const fresh = frame.querySelector('video')!;
@@ -748,7 +748,38 @@ describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', ()
     root.remove();
   });
 
-  it('holds blocked playback and retries the current passage on tap and Replay', async () => {
+  it('offers the browser after two blocked plays without downloading or opening automatically', async () => {
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockRejectedValue(new DOMException('Denied', 'NotAllowedError'));
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    const download = mockDownload();
+    const root = makeRoot();
+    const screens = new AppScreens(root, makeCallbacks().callbacks);
+    try {
+      screens.sync(flashbackState(), null, false, null, null, { flashbackActive: true });
+      const frame = screens.campaignFrame!;
+      const retry = frame.querySelector<HTMLButtonElement>('[data-action="campaign-retry"]')!;
+      const browser = frame.querySelector<HTMLButtonElement>('[data-action="campaign-browser"]')!;
+      await vi.waitFor(() => expect(retry.hidden).toBe(false));
+      expect(browser.hidden).toBe(true);
+      retry.click();
+      expect(play).toHaveBeenCalledTimes(2);
+      expect(frame.querySelector('video')!.muted).toBe(false);
+      await vi.waitFor(() => expect(browser.hidden).toBe(false));
+      expect(retry.hidden).toBe(true);
+      expect(download).not.toHaveBeenCalled();
+      expect(open).not.toHaveBeenCalled();
+      browser.click();
+      expect(open).toHaveBeenCalledWith('/briefing/suzzara/ramos-v7-mobile.mp4#t=0', '_blank', 'noopener');
+    } finally {
+      screens.skipCutscene();
+      open.mockRestore();
+      play.mockRestore();
+      root.remove();
+    }
+  });
+
+  it('retries blocked playback on tap, then holds the game when the downloaded passage fails', async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
     const play = vi.spyOn(HTMLMediaElement.prototype, 'play')
       .mockRejectedValueOnce(new DOMException('Denied', 'NotAllowedError')).mockResolvedValue();
     const download = mockDownload();
@@ -779,22 +810,34 @@ describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', ()
       expect(fresh).not.toBe(video);
       expect(fresh.currentTime).toBeCloseTo(10.651);
       expect(fresh.muted).toBe(false);
+      fresh.currentTime = 12.5;
+      screens.tickBriefing(0.1);
       fresh.dispatchEvent(new Event('error'));
+      const browser = frame.querySelector<HTMLButtonElement>('[data-action="campaign-browser"]')!;
+      expect(retry.hidden).toBe(true);
+      expect(browser.hidden).toBe(false);
+      expect(open).not.toHaveBeenCalled();
+      browser.click();
+      expect(open).toHaveBeenCalledWith('/briefing/suzzara/ramos-v7-mobile.mp4#t=12.5', '_blank', 'noopener');
       screens.tickBriefing(60);
-      expect(play).toHaveBeenCalledTimes(3);
-      screens.sync(flashbackState(), null, true, null, null, { flashbackActive: true });
-      screens.toggleCampaignPause();
+      expect(callbacks.onFlashbackComplete).not.toHaveBeenCalled();
+      expect(frame.querySelector('video')).toBeNull();
+      for (const element of [video, fresh]) expect(element.hasAttribute('src')).toBe(false);
       frame.querySelector<HTMLButtonElement>('[data-action="campaign-replay"]')!.click();
-      await vi.waitFor(() => expect(retry.textContent).toBe('REPRODUZIR'));
-      retry.click();
-      const replay = frame.querySelector('video')!;
-      expect(replay.currentTime).toBeCloseTo(10.651);
-      expect(replay.muted).toBe(true);
-      expect(play).toHaveBeenCalledTimes(4);
+      frame.querySelector<HTMLButtonElement>('[data-action="campaign-stills"]')!.click();
+      screens.tickBriefing(1);
+      browser.click();
+      expect(open).toHaveBeenCalledTimes(2);
+      expect(open).toHaveBeenLastCalledWith('/briefing/suzzara/ramos-v7-mobile.mp4#t=11.651', '_blank', 'noopener');
+      screens.tickBriefing(60);
+      expect(callbacks.onFlashbackComplete).not.toHaveBeenCalled();
+      expect(download).toHaveBeenCalledOnce();
+      expect(play).toHaveBeenCalledTimes(3);
       expect(played).toEqual([]);
       screens.skipCutscene();
-      for (const element of [video, fresh, replay]) expect(element.hasAttribute('src')).toBe(false);
+      expect(callbacks.onFlashbackComplete).toHaveBeenCalledOnce();
     } finally {
+      open.mockRestore();
       play.mockRestore();
       root.remove();
     }
@@ -995,7 +1038,8 @@ describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', ()
     first.request.mock.calls[1]![0]();
     fresh.video.currentTime = 20;
     screens.tickBriefing(1);
-    expect(retry.hidden).toBe(false);
+    expect(retry.hidden).toBe(true);
+    expect(frame.querySelector<HTMLButtonElement>('[data-action="campaign-browser"]')!.hidden).toBe(false);
     expect(callbacks.onFlashbackComplete).not.toHaveBeenCalled();
     screens.skipCutscene();
     root.remove();

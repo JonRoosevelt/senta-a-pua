@@ -58,6 +58,7 @@ export function campaignFrame(template: CampaignPassage['template'], heading: st
     <div class="campaign-recovery" role="group" aria-label="Reprodução">
       <span class="campaign-failure" role="status" hidden></span>
       <button type="button" class="cutscene-ctrl-btn" data-action="campaign-retry" hidden>TENTAR NOVAMENTE</button>
+      <button type="button" class="cutscene-ctrl-btn" data-action="campaign-browser" hidden>ABRIR NO NAVEGADOR</button>
       <button type="button" class="cutscene-ctrl-btn" data-action="campaign-animate" hidden>VER ANIMAÇÃO</button>
       <button type="button" class="cutscene-ctrl-btn" data-action="campaign-stills" hidden>SEGUIR COM FOTOS</button>
     </div>

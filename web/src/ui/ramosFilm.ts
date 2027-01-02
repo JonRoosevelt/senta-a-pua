@@ -4,6 +4,7 @@ import { FLASHBACK_SLIDES } from './briefingScript.ts';
 import { clearVideo, prepareFrame, renderCaption } from './campaignFrame.ts';
 
 const base = import.meta.env.BASE_URL + 'briefing/suzzara/';
+const filmUrl = base + 'ramos-v7-mobile.mp4';
 const directory = base + 'ramos-v6/';
 const suzzara = 'Suzzara · 4 de março de 1945';
 const titles: Record<number, string> = {
@@ -74,6 +75,7 @@ export function playRamosFilm(frame: HTMLElement, muted: boolean, done: (reason:
   const still = picture.querySelector('img')!;
   const title = picture.querySelectorAll('img')[1]!;
   const retry = frame.querySelector<HTMLButtonElement>('[data-action="campaign-retry"]')!;
+  const browser = frame.querySelector<HTMLButtonElement>('[data-action="campaign-browser"]')!;
   const animate = frame.querySelector<HTMLButtonElement>('[data-action="campaign-animate"]')!;
   const photos = frame.querySelector<HTMLButtonElement>('[data-action="campaign-stills"]')!;
   let reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -91,6 +93,7 @@ export function playRamosFilm(frame: HTMLElement, muted: boolean, done: (reason:
   let frameRequest: number | undefined;
   let frames = 0;
   let failure: FilmExit['failure'];
+  let blockedOnce = false;
   let fallback = false;
   let paused = false;
   let closed = false;
@@ -154,8 +157,11 @@ export function playRamosFilm(frame: HTMLElement, muted: boolean, done: (reason:
     if (!reduced) preloadStills();
     frame.classList.remove('media-pending');
     const code = video.error?.code ?? 0;
+    const external = video.src.startsWith('blob:') || (reason === 'blocked' && blockedOnce);
+    blockedOnce = reason === 'blocked';
     stopVideo();
-    offerRetry(frame, video, reason === 'early' ? 'media' : reason, code);
+    offerRetry(frame, video, reason === 'early' ? 'media' : reason, code, external);
+    browser.hidden = !external;
     photos.hidden = false;
     draw();
   }
@@ -167,8 +173,8 @@ export function playRamosFilm(frame: HTMLElement, muted: boolean, done: (reason:
       void current.play().catch(error => {
         if (current === video && !paused && error.name !== 'AbortError') fail(error.name === 'NotAllowedError' ? 'blocked' : 'media');
       });
-    } catch {
-      fail('media');
+    } catch (error) {
+      fail(error instanceof DOMException && error.name === 'NotAllowedError' ? 'blocked' : 'media');
     }
   }
 
@@ -211,7 +217,7 @@ export function playRamosFilm(frame: HTMLElement, muted: boolean, done: (reason:
       done('ended');
     };
     title.before(video);
-    setVideoSource(video, base + 'ramos-v7.mp4', blob);
+    setVideoSource(video, filmUrl, blob);
     if (target) seek(target);
     else draw();
     stalled = frameStall = 0;
@@ -221,8 +227,13 @@ export function playRamosFilm(frame: HTMLElement, muted: boolean, done: (reason:
   if (reduced) preloadStills();
   start(0);
   return {
+    openInBrowser() {
+      if (closed || browser.hidden) return;
+      photos.hidden = false;
+      window.open(filmUrl + '#t=' + time, '_blank', 'noopener');
+    },
     replay() {
-      if (fallback) retryVideo(frame, blob => start(passages[index]!, blob));
+      if (fallback && browser.hidden) retryVideo(frame, blob => start(passages[index]!, blob));
       else seek(passages[index]!);
     },
     animate() {

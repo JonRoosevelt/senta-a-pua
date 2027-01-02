@@ -33,14 +33,15 @@ export function setVideoSource(video: HTMLVideoElement, url: string, blob?: Blob
   video.src = blob ? URL.createObjectURL(blob) : url;
 }
 
-export function offerRetry(frame: HTMLElement, video: HTMLVideoElement, reason: 'blocked' | 'media' | 'stall', code: number) {
+export function offerRetry(frame: HTMLElement, video: HTMLVideoElement, reason: 'blocked' | 'media' | 'stall', code: number, external = false) {
   const { url, blob } = sources.get(video)!;
   sources.delete(video);
-  pending.set(frame, reason === 'blocked' ? { url: '', blob } : { url });
+  pending.set(frame, external ? { url: '' } : reason === 'blocked' ? { url: '', blob } : { url });
   const label = reason === 'blocked' ? 'Reprodução bloqueada' : reason === 'stall' ? 'Vídeo travado'
     : code === 3 ? 'Falha ao decodificar' : code === 2 ? 'Falha de rede' : 'Falha no vídeo';
-  message(frame, label, (blob ? 'B' : 'V') + (reason === 'blocked' ? 'P' : reason === 'stall' ? 'S' : code));
-  button(frame).hidden = false;
+  const text = external ? label + '. Depois de assistir, volte e toque em Pular.' : label;
+  message(frame, text, (blob ? 'B' : 'V') + (reason === 'blocked' ? 'P' : reason === 'stall' ? 'S' : code));
+  button(frame).hidden = external;
 }
 
 export function retryVideo(frame: HTMLElement, start: (blob?: Blob) => void) {
