@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { ramosCues } from '../src/ui/ramosFilm.ts';
 import { describe, expect, it } from 'vitest';
 import {
@@ -262,9 +263,9 @@ describe('Briefing cutscene script (Wave 8 spoiler-free re-cut / pm_santa audio)
   });
 });
 
-it('holds six caption gaps and returns from Suffolk before recovery', () => {
-  expect(ramosCues.filter((cue, i) => cue.endSec < (ramosCues[i + 1]?.startSec ?? 0))
-    .map(cue => cue.endSec)).toEqual([4.451, 10.501, 16.441, 21.491, 32.341, 40.971]);
-  expect(ramosCues[12]).toMatchObject({ startSec: 41.121, text: 'Saí do outro lado.' });
-  expect(ramosCues.at(-1)).toMatchObject({ endSec: 54.830, text: 'Foi difícil, mas voltei.' });
+it('matches every cue in the approved Suffolk SRT', () => {
+  const timestamp = (sec: number) => new Date(Math.round(sec * 1000)).toISOString().slice(11, 23).replace('.', ',');
+  const srt = ramosCues.map(({ startSec, endSec, text }, i) =>
+    [i + 1, timestamp(startSec) + ' --> ' + timestamp(endSec), text, ''].join('\n')).join('\n');
+  expect(createHash('sha256').update(srt).digest('hex')).toBe('f0ece1cbeca6628818cdb9efb4d422029a874a8f54a143f747ce5b8039da3103');
 });

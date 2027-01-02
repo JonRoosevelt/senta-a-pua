@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 
@@ -11,7 +12,13 @@ assert(retired.has('briefing/suzzara/07-pisa.webp'));
 for (const file of ['formation.mp4', 'diary.mp4', 'formation.webp', 'diary.webp', '04-ruth.webp', '05-horizon.webp', 'suzzara-map.svg']) {
   assert(existsSync('dist/briefing/suzzara/' + file), 'dist/briefing/suzzara/' + file);
 }
-for (const clip of ['formation.mp4', 'diary.mp4', 'ramos-v6/film.mp4']) {
+for (const root of ['public', 'dist', 'dist-preview', 'dist-qa']) {
+  const folder = root + '/briefing/suzzara/';
+  assert(!existsSync(folder + 'ramos-v6/film.mp4'));
+  assert.equal(createHash('sha256').update(readFileSync(folder + 'ramos-v7.mp4')).digest('hex'),
+    '4514a3abdaea312e36fd0681e3d44a9ae594d3292cbcbdf4143b149daf604ec5', root);
+}
+for (const clip of ['formation.mp4', 'diary.mp4', 'ramos-v7.mp4']) {
   const bytes = readFileSync('dist/briefing/suzzara/' + clip);
   const atoms = [];
   let offset = 0;
@@ -27,7 +34,7 @@ for (const clip of ['formation.mp4', 'diary.mp4', 'ramos-v6/film.mp4']) {
   const moov = atoms.indexOf('moov');
   const mdat = atoms.indexOf('mdat');
   assert(moov > 0 && mdat > moov, clip + ' is not faststart');
-  assert.equal(bytes.includes(Buffer.from('soun', 'ascii')), clip === 'ramos-v6/film.mp4', clip + ' unexpected audio tracks');
+  assert.equal(bytes.includes(Buffer.from('soun', 'ascii')), clip === 'ramos-v7.mp4', clip + ' unexpected audio tracks');
 }
 assert(retired.has('audio/briefing/intro_01.mp3'));
 assert(existsSync('dist/audio/suzzara/intro_01.mp3'));

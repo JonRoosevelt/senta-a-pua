@@ -496,7 +496,7 @@ describe('Sprint 2 UI: chapter briefings (briefingScript -> AppScreens DOM)', ()
 });
 
 describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', () => {
-  it('follows media time across both dream transitions without a second voice', () => {
+  it('holds Suffolk through the silent tail until ended without a second voice', () => {
     const root = makeRoot();
     const { callbacks, played } = makeCallbacks();
     const screens = new AppScreens(root, callbacks);
@@ -510,7 +510,9 @@ describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', ()
       screens.tickBriefing(0.016);
       return caption.textContent;
     };
-    expect(ramosCues).toHaveLength(18);
+    expect(video.src).toContain('/suzzara/ramos-v7.mp4');
+    expect(screens.flashbackSlideId).toBe('ramos-v7');
+    expect(ramosCues).toHaveLength(12);
     for (const cue of ramosCues) {
       expect(at(cue.startSec)).toBe(cue.text);
       expect(at(cue.endSec - 0.001)).toBe(cue.text);
@@ -524,11 +526,12 @@ describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', ()
     expect(at(37.996)).toContain('P-47');
     expect(title.alt).toContain('Agosto de 1944');
     expect(at(40.971)).toBe('');
-    expect(title.alt).toContain('Suzzara');
     expect(at(41.120)).toBe('');
-    expect(at(41.121)).toBe('Saí do outro lado.');
+    expect(at(41.121)).toBe('');
+    expect(title.alt).toContain('Suffolk');
     expect(played).toEqual([]);
-    at(54.830);
+    expect(callbacks.onFlashbackComplete).not.toHaveBeenCalled();
+    video.dispatchEvent(new Event('ended'));
     video.dispatchEvent(new Event('ended'));
     expect(callbacks.onFlashbackComplete).toHaveBeenCalledOnce();
     expect(video.hasAttribute('src')).toBe(false);
@@ -650,7 +653,35 @@ describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', ()
     }
   });
 
-  it('seeks seven passages, reads in film order, pauses, mutes and replays recovery', () => {
+  it('holds the taxi still in reduced motion and retries the final passage from the map', () => {
+    const root = makeRoot();
+    const media = vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: true } as MediaQueryList);
+    try {
+      const { callbacks } = makeCallbacks();
+      const screens = new AppScreens(root, callbacks);
+      screens.sync(flashbackState(), null, false, null, null, { flashbackActive: true });
+      const frame = screens.campaignFrame!;
+      const video = frame.querySelector('video')!;
+      video.currentTime = 41.1;
+      screens.tickBriefing(0.016);
+      const still = frame.querySelector<HTMLImageElement>('.ramos-picture img')!;
+      expect(still.src).toContain('taxi.jpg');
+      video.dispatchEvent(new Event('error'));
+      frame.querySelector<HTMLButtonElement>('[data-action="campaign-retry"]')!.click();
+      const retry = frame.querySelector('video')!;
+      expect(retry.currentTime).toBe(32.491);
+      expect(still.src).toContain('map.jpg');
+      video.dispatchEvent(new Event('ended'));
+      expect(callbacks.onFlashbackComplete).not.toHaveBeenCalled();
+      retry.dispatchEvent(new Event('ended'));
+      expect(callbacks.onFlashbackComplete).toHaveBeenCalledOnce();
+    } finally {
+      media.mockRestore();
+      root.remove();
+    }
+  });
+
+  it('seeks six passages, reads in film order, pauses, mutes and replays the journey to Suffolk', () => {
     const root = makeRoot();
     const { callbacks } = makeCallbacks();
     const screens = new AppScreens(root, callbacks);
@@ -664,20 +695,21 @@ describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', ()
     expect(video.muted).toBe(true);
     sync(false);
     expect(video.muted).toBe(false);
-    for (const start of [4.601, 10.651, 16.591, 21.641, 32.491, 40.971]) {
+    for (const start of [4.601, 10.651, 16.591, 21.641, 32.491]) {
       screens.handleGamepadConfirm();
       expect(video.currentTime).toBeCloseTo(start, 3);
     }
+    expect(frame.querySelector('[data-role="fb-next"]')!.textContent).toBe('CONTINUAR');
     click('campaign-read');
     expect(screens.campaignPaused).toBe(true);
-    expect(frame.querySelector('.campaign-reading')!.textContent).toMatch(/era o fim.*Nasci.*P-47.*Saí do outro lado/);
+    expect(frame.querySelector('.campaign-reading')!.textContent).toMatch(/era o fim.*Nasci.*Suffolk.*voar o P-47\.$/);
     screens.suspendCampaign(true);
     screens.suspendCampaign(false);
     expect(video.paused).toBe(true);
     click('campaign-read');
-    video.currentTime = 49;
+    video.currentTime = 41.1;
     click('campaign-replay');
-    expect(video.currentTime).toBeCloseTo(40.971, 3);
+    expect(video.currentTime).toBeCloseTo(32.491, 3);
     click('flashback-next');
     click('flashback-next');
     expect(callbacks.onFlashbackComplete).toHaveBeenCalledOnce();
@@ -823,7 +855,7 @@ describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', ()
     }
   });
 
-  it.each(['error', 'stall'])('keeps the cockpit blind before and after the memories and finishes once after media %s', reason => {
+  it.each(['error', 'stall'])('starts blind and holds Suffolk to 41.121 after media %s', reason => {
     const root = makeRoot();
     const { callbacks } = makeCallbacks();
     const screens = new AppScreens(root, callbacks);
@@ -847,13 +879,16 @@ describe('Sprint 2 UI: flashback cutscene "A Vida Num Instante" (happy-dom)', ()
     screens.tickBriefing(4.601 - 2.502);
     expect(still.src).toContain('beach.jpg');
     screens.tickBriefing(40.971 - 4.601);
-    expect(still.src).toContain('return.jpg');
+    expect(still.src).toContain('taxi.jpg');
     screens.toggleCampaignPause();
     screens.tickBriefing(20);
     expect(callbacks.onFlashbackComplete).not.toHaveBeenCalled();
     screens.toggleCampaignPause();
-    screens.tickBriefing(0.151);
-    expect(still.src).toContain('clearing.jpg');
+    screens.tickBriefing(0.149);
+    expect(still.src).toContain('taxi.jpg');
+    expect(callbacks.onFlashbackComplete).not.toHaveBeenCalled();
+    screens.tickBriefing(0.001);
+    expect(callbacks.onFlashbackComplete).toHaveBeenCalledOnce();
     screens.tickBriefing(14);
     expect(callbacks.onFlashbackComplete).toHaveBeenCalledOnce();
     root.remove();

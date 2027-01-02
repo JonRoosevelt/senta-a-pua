@@ -489,12 +489,12 @@ A direção de arte do projeto segue o estilo **low-poly de alto contraste**:
 > - [x] Keep all eight captions clear of the emblem. Chrome showed 12 px of clearance at 568 × 320. All 1,377 tests, TypeScript diagnostics, three builds and both release checks passed against the candidate based on `a3201e1` (same tree as staging `6fdbb15`).
 > - [ ] Verify the protected staging revision and check audible playback on a phone before production approval.
 
-> **Web staging · Ramos after the Suzzara blast · 1 January 2027**
+> **Web staging · Ramos after the Suzzara blast · 2 January 2027**
 >
-> - [x] Play the approved 54.830 s film after the live radio and metal strike. Start the memories at 4.601 s, return to the blind cockpit at 40.971 s and start clearing the glass at 41.121 s. Keep the 18 captions on the media clock and use the same timeline for stills.
+> - [x] Play the 41.121 s film after the live radio and metal strike. Start the memories at 4.601 s. End caption 12 at 40.971 s and hold Suffolk for 150 ms in silence. Open the interactive Commander briefing when playback ends or the stills reach 41.121 s. The player starts training manually.
 > - [x] Hold the clear cockpit image from the live strike until the first video frame is ready during normal playback.
-> - [x] Keep the windshield opaque during both opening lines and the blind return when reduced motion is on or the film fails or stalls. Show the first clearing still at 41.121 s.
-> - [x] Preserve passage replay, reading, pause, skip and the single save at Suffolk orders. TypeScript, 1,374 tests, three builds and both release checks passed locally.
+> - [x] Keep the windshield opaque during both opening lines when reduced motion is on or the film fails or stalls. End on the Suffolk taxi image.
+> - [x] Preserve passage replay, reading, pause, skip and the single save at Suffolk orders. Replay the sixth passage from 32.491 s.
 > - [x] Let players retry Livorno and the Ramos film after a playback failure or enable motion for one scene. Offer captioned stills when the film fails.
 > - [x] Give the Ramos recovery buttons their own row above the picture. The row collapses during ordinary playback.
 > - [x] Release the impact call after its full duration if the audio clock has stopped for at least 500 ms of active play. Drop queued effects and enter the flashback once. Let slower audio finish while its clock advances.

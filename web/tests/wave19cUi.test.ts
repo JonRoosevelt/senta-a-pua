@@ -186,7 +186,7 @@ describe('Wave 19C identity emblems (happy-dom)', () => {
     screens.sync(state, null, false, null, null, { flashbackActive: true });
     const fb = root.querySelector<HTMLElement>('[data-screen="flashback"]')!;
     const title = fb.querySelector<HTMLImageElement>('.ramos-picture img:last-of-type')!;
-    for (const label of ['Roberto Pessoa Ramos', 'João Pessoa', 'Realengo', 'Casamento', 'Atlântico Sul', 'Long Island', 'Suzzara']) {
+    for (const label of ['Roberto Pessoa Ramos', 'João Pessoa', 'Realengo', 'Casamento', 'Atlântico Sul', 'Long Island']) {
       expect(title.alt).toContain(label);
       screens.advanceFlashback();
     }

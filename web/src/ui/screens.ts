@@ -1545,7 +1545,7 @@ export class AppScreens {
   }
 
   get flashbackSlideId(): string | undefined {
-    if (this.film) return 'ramos-v6';
+    if (this.film) return 'ramos-v7';
     return this.active === 'flashback' && !this.fbCompleted ? this.flashbackSlides[this.fbSlideIndex]?.id : undefined;
   }
 

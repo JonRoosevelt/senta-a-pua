@@ -2,11 +2,11 @@ import { VOICEOVER_GAIN } from '../audio/soundEngine.ts';
 import { FLASHBACK_SLIDES } from './briefingScript.ts';
 import { clearVideo, prepareFrame, renderCaption } from './campaignFrame.ts';
 
-const directory = import.meta.env.BASE_URL + 'briefing/suzzara/ramos-v6/';
+const base = import.meta.env.BASE_URL + 'briefing/suzzara/';
+const directory = base + 'ramos-v6/';
 const suzzara = 'Suzzara · 4 de março de 1945';
 const titles: Record<number, string> = {
   0: suzzara + '. Narrativa inspirada no diário de Roberto Pessoa Ramos',
-  2: suzzara,
   8: 'João Pessoa · Paraíba',
   9: 'Rio de Janeiro',
   10: 'Realengo · 1937',
@@ -17,7 +17,7 @@ const titles: Record<number, string> = {
   17: 'Suffolk · Agosto de 1944',
 };
 
-// The recording includes the recovery immediately after "fim". The film resumes it after Suffolk.
+// The recording includes the recovery immediately after "fim". Skip those six lines.
 const original = FLASHBACK_SLIDES.flatMap(slide => slide.captions);
 const shots = [
   [0, 0, 'return', 0],
@@ -32,20 +32,14 @@ const shots = [
   [27.681, 15, 'patrol', 13],
   [32.491, 16, 'map', 16],
   [37.996, 17, 'taxi', 17],
-  [41.121, 2, 'clearing', 2],
-  [42.964, 3, 'flight', 2],
-  [45.085, 4, 'shake', 2],
-  [46.806, 5, 'recovery', 2],
-  [49.313, 6, 'recovery', 2],
-  [52.281, 7, 'recovery', 2],
 ] as const;
 export const ramosCues = shots.map(([startSec, source, shot, title]) => {
   const cue = original[source]!;
   const endSec = Math.round((startSec + cue.endSec - cue.startSec) * 1000) / 1000;
   return { text: cue.text, startSec, endSec, shot, title };
 });
-const duration = ramosCues.at(-1)!.endSec;
-const passages = [0, 4.601, 10.651, 16.591, 21.641, 32.491, 40.971];
+const duration = 41.121;
+const passages = [0, 4.601, 10.651, 16.591, 21.641, 32.491];
 
 export function playRamosFilm(frame: HTMLElement, muted: boolean, done: () => void) {
   const passage = { ...FLASHBACK_SLIDES[0]!, captions: ramosCues, durationSec: duration };
@@ -104,14 +98,12 @@ export function playRamosFilm(frame: HTMLElement, muted: boolean, done: () => vo
       next.textContent = index === passages.length - 1 ? 'CONTINUAR' : 'PRÓXIMO';
     }
     const cue = ramosCues.find((_, i) => (ramosCues[i + 1]?.startSec ?? Infinity) > time)!;
-    const blind = time >= 40.971 && time < 41.121;
-    const id = blind ? 0 : cue.title;
+    const { title: id, shot } = cue;
     if (title.dataset.id !== String(id)) {
       title.dataset.id = String(id);
       title.alt = titles[id]!;
       title.src = directory + 'title-' + id + '.png';
     }
-    const shot = blind ? 'return' : cue.shot;
     if ((fallback || reduced) && still.dataset.shot !== shot) {
       still.dataset.shot = shot;
       still.src = directory + shot + '.jpg';
@@ -187,7 +179,7 @@ export function playRamosFilm(frame: HTMLElement, muted: boolean, done: () => vo
     video.onerror = fail;
     video.onended = () => { if (!fallback && !closed) done(); };
     title.before(video);
-    video.src = directory + 'film.mp4';
+    video.src = base + 'ramos-v7.mp4';
     if (target) seek(target);
     else draw();
     stalled = frameStall = 0;
@@ -235,7 +227,7 @@ export function playRamosFilm(frame: HTMLElement, muted: boolean, done: () => vo
         frame.classList.toggle('media-pending', stalled > 1);
         if (Math.max(stalled, frameStall) >= 10) return fail();
       }
-      if (time >= duration) done();
+      if (fallback && time >= duration - 1e-9) done();
       else draw();
     },
     close() {
